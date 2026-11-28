@@ -4134,7 +4134,7 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 def input_name(name) -> str:
     """An input's name as the rules look it up: A to Z in lower case, every other character as
     written (the Kelvin sign is not `k`, and `\u017f` is not `s`)."""
-    return str(name).translate(_ASCII_LOWER)
+    return as_text(name).translate(_ASCII_LOWER)
 
 
 def _input_problem(step_raw: dict) -> str | None:

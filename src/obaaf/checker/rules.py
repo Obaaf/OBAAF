@@ -3770,7 +3770,7 @@ class WorkflowRules:
             conditions = tuple(c for reading in readings for c in reading.conditions)
             return Control(self.EGRESS_NAME, best.verdict, best.detail, self.EGRESS_ID, conditions), best.kind, best.values
         declared = job.env.get("OBAAF_EGRESS") or self.wf.env.get("OBAAF_EGRESS")
-        kind, values = ("declared", {"declared": str(declared)}) if declared else ("none", {})
+        kind, values = ("declared", {"declared": as_text(declared)}) if declared else ("none", {})
         if declared:
             return (Control(self.EGRESS_NAME, NOT_MET, "OBAAF_EGRESS is a declaration, and nothing in the job "
                                                        "enforces it", self.EGRESS_ID), kind, values)
@@ -3784,7 +3784,7 @@ class WorkflowRules:
 
     def _no_egress_kind(self, job: Job) -> tuple[str, dict]:
         declared = job.env.get("OBAAF_EGRESS") or self.wf.env.get("OBAAF_EGRESS")
-        return ("declared", {"declared": str(declared)}) if declared else ("none", {})
+        return ("declared", {"declared": as_text(declared)}) if declared else ("none", {})
 
     # ---- GitHub's native egress firewall
     def _native_firewall(self, job: Job) -> egress_mod.Reading | None:
@@ -4758,12 +4758,12 @@ class WorkflowRules:
                       f"{egress_mod.joined(unsure)}")
             return egress_mod.Reading(CANNOT_TELL, detail, "unverified-monitor", {"monitor": uses, "written": self._written()})
         if monitors:
-            condition = str(monitors[0].raw.get("if"))
+            condition = as_text(monitors[0].raw.get("if"))
             return egress_mod.Reading(NOT_MET, f"its blocking egress monitor runs only if {one_line(condition, 120)}",
                                       "conditional", {"condition": condition})
         unread = [step for step in known
                   if not isinstance(step.raw.get("with"), dict) and step.raw.get("with") is not None
-                  or "${{" in str(step.with_.get("egress-policy", ""))]
+                  or "${{" in as_text(step.with_.get("egress-policy", ""))]
         if unread:
             # The step is there and what it is set to is computed when the job runs. The finding is
             # the one reported before (no blocking monitor that can be read); the verdict says why.

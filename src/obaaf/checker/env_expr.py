@@ -309,10 +309,12 @@ def _number_text(value) -> str:
         try:
             return str(value)
         except ValueError:
-            # More digits than Python prints (YAML reads `0x` and thousands of hex digits as one integer): in
-            # hexadecimal, as `workflow.as_text` gives it (flagship slice 2d.29, #425: it ended the check in a
-            # traceback). No text a number makes, in any base, names an agent or holds an option's letters.
-            return hex(value)
+            # More digits than Python prints (YAML reads `0x` and thousands of hex digits as one integer). The
+            # text GitHub gives is not known: its YAML 1.2 reads `0x_FF...` as text where PyYAML reads a number, so
+            # a reading in hexadecimal could pass `${{ env.X == '0x_FF...' && '--flag' || '' }}` (found by the
+            # review of flagship slice 2d.29, #425; before, a traceback). Not worked out, as an expression the
+            # checker does not read: where it matters, an error of the file.
+            raise Unread("reads a number too long for the checker to print")
     if math.isnan(value):
         return "NaN"
     if math.isinf(value):
