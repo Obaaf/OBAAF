@@ -12,12 +12,14 @@ Each form is also run with bash (`ShellPremiseTest`), as GitHub runs a bash step
 records it ran: what the reading rests on is shown on this machine's bash, not assumed.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from helpers import TempDir
 from test_local_composite_actions import ACTION_DIR, composite, lane_of
@@ -187,9 +189,13 @@ class TheBoundTest(unittest.TestCase):
             result = checker.check(repo(tmp, {".github/workflows/w.yml": flow(run)}))
         self.assertTrue(any(bash_made.UNREAD in e for e in result.errors), result.errors)
 
-    def test_a_brace_that_makes_too_many_words_is_an_error_of_the_file(self):
-        run = "echo " + "{a,b}" * 7 + "\n"
-        self.assertEqual(bash_made.made_lines(run)[1], bash_made.UNREAD)
+    def test_a_brace_that_makes_too_many_words_is_read_group_by_group(self):
+        # 128 words: each group is given each alternative with the others at their first (found by the review:
+        # `{0..9}{0..9}` was an error of the file).
+        lines, why = bash_made.made_lines("{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{zz,cla}ude -p x\n")
+        self.assertIsNone(why)
+        self.assertIn("xxxxxxclaude", "\n".join(lines))
+        self.assertIsNone(bash_made.made_lines('for s in {0..9}{0..9}; do echo "shard-$s"; done')[1])
 
     def test_a_long_range_is_left_as_written(self):
         self.assertEqual(bash_made.made_lines("for i in {1..1000}; do echo $i; done")[1], None)
@@ -222,13 +228,40 @@ class TheBoundTest(unittest.TestCase):
         self.assertLess(times[1], times[0] * 8, times)
 
 
+# The first review of the slice tried 128 forms on its first head and got past it with 71 that bash runs; each is kept
+# here with whether bash runs `claude` in it (`agent`), and the lanes must agree. One is left out: it names the agent
+# through `sed`, a program that makes text of data, which the reading does not work out (D-157's stated limits).
+ATTEMPTS = json.loads((Path(__file__).parent / "fixtures" / "bash-made-attempts.json").read_text(encoding="utf-8"))
+
+
+def attempt_flow(case):
+    text = case["script"].replace("\n", "\n          ")
+    env = "".join(f"      {k}: {v}\n" for k, v in case["env"].items())
+    return (f"on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n"
+            f"      ANTHROPIC_API_KEY: {KEY}\n{env}    steps:\n      - run: |\n          {text}\n")
+
+
+class TheReviewsAttemptsTest(unittest.TestCase):
+
+    def test_the_lanes_agree_with_bash_on_each_attempt(self):
+        for name, case in sorted(ATTEMPTS.items()):
+            with self.subTest(name), TempDir() as tmp:
+                rows, _notes = lane_of(tmp, attempt_flow(case), case["files"] or None)
+                self.assertEqual(rows["a"][0] == "agent", case["agent"], case["script"])
+
+
 @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
 class ShellPremiseTest(unittest.TestCase):
     """Each form runs `claude` in bash 5 as GitHub runs a bash step (`bash --noprofile --norc -eo pipefail {0}`). A
     `claude` on the `PATH` writes its arguments to a file, so the test sees that it ran and with what."""
 
-    def runs_claude(self, script):
+    def runs_claude(self, script, files=None, env_extra=None):
         with TempDir() as tmp:
+            for rel, text in (files or {}).items():
+                path = tmp / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text.replace('"$AGENT_LOG"', '"$OUT"'))
+                path.chmod(0o755)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             fake = bin_dir / "claude"
@@ -236,7 +269,9 @@ class ShellPremiseTest(unittest.TestCase):
             fake.chmod(0o755)
             path = tmp / "s.sh"
             path.write_text(script + "\n")
-            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "OUT": str(tmp / "ran"), "HOME": str(tmp)}
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "OUT": str(tmp / "ran"), "AGENT_LOG": str(tmp / "ran"),
+                   "HOME": str(tmp),
+                   **{k: str(v) for k, v in (env_extra or {}).items()}}
             done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(path)], env=env,
                                   capture_output=True, timeout=10, cwd=tmp)
             ran = (tmp / "ran").read_text() if (tmp / "ran").exists() else None
@@ -251,6 +286,12 @@ class ShellPremiseTest(unittest.TestCase):
                 self.assertEqual(code, 0, run)
                 self.assertIsNotNone(ran, run)
                 self.assertIn("-p", ran.split(), run)
+
+    def test_bash_agrees_with_each_attempt(self):
+        for name, case in sorted(ATTEMPTS.items()):
+            with self.subTest(name):
+                self.assertEqual(self.runs_claude(case["script"], case["files"], case["env"])[1] is not None,
+                                 case["agent"], case["script"])
 
     def test_the_ordinary_scripts_do_not(self):
         for run in ORDINARY:

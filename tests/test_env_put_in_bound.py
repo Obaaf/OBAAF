@@ -496,12 +496,18 @@ def _old_agent_text(s: Step, commands) -> str:
                        for candidate in _first_word_forms(segment)):
                     found.append(variant)
                     break
+    # Since flagship slice 2d.31, also the commands of the words bash makes of the texts read, in their place after
+    # the others: what that reading adds is tested in test_bash_made_names.py, and here only that nothing else moved.
+    signature = tuple((p.pattern, p.flags) for p in commands)
+    for text_read in s._bash_texts(own, s.env_expressions_text(own), s.env_put_in(own)):
+        found.extend(wf._made_hits(s._bash_made(text_read)[0], signature, commands))
     text = "\n".join(p for p in [own, *found] if p)
     return "\n".join(dict.fromkeys(v for v in _readings(text) if v))
 
 
 class SameAsBeforeTest(unittest.TestCase):
-    """Within the bound, `agent_text` gives what it gave before, on 2,000 generated steps."""
+    """Within the bound, `agent_text` gives what it gave before (and, since slice 2d.31, the commands bash makes of
+    its words after), on 2,000 generated steps."""
 
     WORDS = ["$A", "${A}", "$B", "${B}", "$C", "$A_B", "$1", "-p", "x", '"$A"', "'$A'", "sudo", "npx", "echo", ";",
              "&&", "|", "\\\n", "bash -c", "$(", ")", "--print", "#", "cl$B", "$Aude"]

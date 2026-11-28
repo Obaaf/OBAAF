@@ -270,10 +270,14 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
         # one; bash refuses a script with one near its start, in which nothing runs, so dropping that one finds no
         # less.
         text = text.replace("\0", "")
-        # And with the words bash makes of it (flagship slice 2d.31, #434): `cla$''ude`, `x=claude; $x`. Past the
-        # reading's bound, what it made until then is read, as a script is read only to its first 200,000 characters.
-        found = wf_mod.matches_any(commands, text) or wf_mod.matches_any(
-            commands, "\n".join(bash_made.made_lines(text)[0]))
+        # And with the words bash makes of it (flagship slice 2d.31, #434): `cla$''ude`, `x=claude; $x`. A script
+        # the reading could not finish within its bound counts as one that runs an agent: what was not made may name
+        # one, and a repository script has no file of its own for an error to name.
+        found = wf_mod.matches_any(commands, text)
+        if not found:
+            lines, why = bash_made.made_lines(text, None, wf_mod._agent_program_names()[0])
+            signature = tuple((p.pattern, p.flags) for p in commands)
+            found = why is not None or bool(wf_mod._made_hits(lines, signature, commands))
         if memo is not None:
             memo[("script", str(path))] = found
         if found:

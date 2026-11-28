@@ -2506,12 +2506,11 @@ class Step:
                                 if matches_any(commands, line, anchored=True)][:1]
                 found.extend(ran[key])
         # What bash makes of the words of each text read here (flagship slice 2d.31, #434): `cla$''ude`, `$'\\x63laude'`,
-        # `cla${NOPE}ude`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x`, `"$(echo claude)"`. Read
-        # for every step, whatever its shell, the widest way: in another shell or language the lines add nothing that
-        # is not a word of its text. Before, each of these was in no agent lane.
-        from obaaf.checker import bash_made
-        for text_read in dict.fromkeys(t for t in (own, worked, put) if t):
-            found.extend(bash_made.made_lines(text_read)[0])
+        # `cla${NOPE}ude`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x`, `"$(echo claude)"`, with the
+        # `env` the step runs with. Before, each of these was in no agent lane. Not for a step only PowerShell or cmd
+        # runs, which read `$` and quotes otherwise (2d.25, 2d.27a read those shells).
+        for text_read in self._bash_texts(own, worked, put):
+            found.extend(_made_hits(self._bash_made(text_read)[0], patterns_key(), commands))
         text = "\n".join(p for p in [own, worked if worked != own else None, probe, *found] if p)
         return _joined_readings(text)
 
@@ -2810,17 +2809,32 @@ class Step:
         why = self._env_put_in_reading(self._command_text())[2]
         return why if why is not None else self._bash_made_why()
 
+    def _bash_texts(self, own, worked, put) -> list:
+        """The texts `agent_text` reads that bash may run, for `bash_made` (flagship slice 2d.31): `own` and
+        `worked` where they are texts, unless the step's `run` is given to PowerShell or cmd only (its `shell`,
+        or a Windows runner with no other)."""
+        if self.run and self.shell_family() is not None and not (
+                shell_env.explicit_shell(self.raw, self.inherited) is None
+                and "bash" in shell_env.runner_shells(self.job)):
+            return []
+        # `put` is `own` with the step's `env` put in, which `_bash_made` gives the reading as its names' values.
+        return list(dict.fromkeys(t for t in (own, worked) if t))
+
+    def _bash_made(self, text: str) -> tuple:
+        from obaaf.checker import bash_made
+        env = {k: v for k, v in self.run_env.items() if isinstance(k, str) and isinstance(v, str)}
+        return bash_made.made_lines(text, env, _agent_program_names()[0])
+
     def _bash_made_why(self) -> str | None:
         """`bash_made.UNREAD` where the words bash makes of a text `agent_text` reads went past their bound, so that
         an agent named in what was not made is not looked for (flagship slice 2d.31); None otherwise."""
         own = self._command_text()
         if not own:
             return None
-        from obaaf.checker import bash_made
         worked = self.env_expressions_text(own)
         put = self._env_put_in_reading(own)[1]
-        for text_read in dict.fromkeys(t for t in (own, worked, put) if t):
-            why = bash_made.made_lines(text_read)[1]
+        for text_read in self._bash_texts(own, worked, put):
+            why = self._bash_made(text_read)[1]
             if why is not None:
                 return why
         return None
@@ -3665,6 +3679,37 @@ def _command_reading(text: str, family: str | None, signature: tuple, commands) 
     if len(_COMMAND_READINGS) >= _COMMAND_READINGS_KEPT:
         _COMMAND_READINGS.clear()
     _COMMAND_READINGS[key] = out
+    return out
+
+
+_MADE_HITS: dict = {}
+
+
+def _made_hits(lines: tuple, signature: tuple, commands) -> tuple:
+    """The commands of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31) whose first word, after
+    assignments and wrappers, one of `commands` matches, as `_command_reading` reads a command: an agent made of a
+    script's words counts where it is a command's program, not in prose an `echo` prints or a label a word holds.
+    At most 16; kept by the lines and the patterns' signature."""
+    if not lines:
+        return ()
+    key = (lines, signature)
+    out = _MADE_HITS.get(key)
+    if out is None:
+        hits: list = []
+        # A pattern that matches at no place of the lines matches at no command's start (the common case, kept cheap).
+        candidates = [line for line in lines if matches_any(commands, line)] if matches_any(
+            commands, "\n".join(lines)) else []
+        for line in candidates:
+            for segment in command_segments(line):
+                if any(matches_any(commands, form, anchored=True) for form in _first_word_forms(segment)):
+                    hits.append(segment)
+                    break
+            if len(hits) >= 16:
+                break
+        out = tuple(dict.fromkeys(hits))
+        if len(_MADE_HITS) >= _COMMAND_READINGS_KEPT:
+            _MADE_HITS.clear()
+        _MADE_HITS[key] = out
     return out
 
 

@@ -134,8 +134,10 @@ jobs:
         (self.root / ".gitignore").write_text("review.sh\n")
         self.assertIn('+  .github/workflows/script.yml#review: agent', self.invoke()[1])
         (self.root / ".gitignore").unlink()
-        # Committed as an agent the checker cannot see, edited in the working tree into one it can.
-        script.write_text('A=codex; "$A" exec review\n')
+        # Committed as an agent the checker cannot see, edited in the working tree into one it can. (Since flagship
+        # slice 2d.31 the lanes read `A=codex; "$A" exec review`, which this test used before; a name a program makes
+        # of data, here `rev`, is still not read.)
+        script.write_text('A=$(echo xedoc | rev); "$A" exec review\n')
         git(self.root, "add", "review.sh")
         git(self.root, "commit", "-qm", "script")
         script.write_text("codex exec 'review'\n")
