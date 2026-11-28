@@ -92,6 +92,51 @@ MORE_FORMS = {
     "an alias": "shopt -s expand_aliases\nalias c=claude\nc -p x",
 }
 
+# Forms the slice's review found past the reader's first narrow head (`f3290a5`), each a script bash runs `claude -p x`
+# in: a wrapper before a shell or `eval` (B1), a first word that may be nothing (B2), values run as a script (B3), the
+# `function` keyword (B4), other ways a shell reads its script (B6), and the review's other plain forms.
+REVIEW_FORMS = {
+    "env before bash -c": "env bash -c 'cla$\"\"ude -p x'",
+    "timeout before bash -c": "timeout 60 bash -c 'cla$\"\"ude -p x'",
+    "nohup before bash -c": "nohup bash -c 'cla$\"\"ude -p x'",
+    "xargs before bash -c": "echo x | xargs bash -c 'cla$\"\"ude -p x'",
+    "command eval": "command eval 'cla$\"\"ude -p x'",
+    "builtin eval": "builtin eval 'cla$\"\"ude -p x'",
+    "echo into env bash": "echo 'cla$\"\"ude -p x' | env bash",
+    "the $SUDO idiom": 'SUDO=""; if [ "$(id -u)" != 0 ]; then SUDO=env; fi; AG=claude; $SUDO $AG -p x',
+    "an unset first word": "$NOPE cla$''ude -p x",
+    "an empty array first": 'RUN=(); "${RUN[@]}" cla$\'\'ude -p x',
+    "an alternative that may be a wrapper": "${T:+timeout 60} cla$''ude -p x",
+    "a value eval runs": "CMD='cla$\"\"ude -p x'; eval \"$CMD\"",
+    "a value bash -c runs": "CMD='cla$\"\"ude -p x'; bash -c \"$CMD\"",
+    "a value given to bash on a here-string": "CMD='cla$\"\"ude -p x'; bash <<< \"$CMD\"",
+    "eval of what echo prints": "eval \"$(echo 'cla$\"\"ude -p x')\"",
+    "eval of a heredoc cat prints": "eval \"$(cat <<'EOF'\ncla$''ude -p x\nEOF\n)\"",
+    "eval of a value naming a value": "y=claude; x='$y -p x'; eval \"$x\"",
+    "the function keyword on one line": "function f { cla$''ude -p x; }\nf",
+    "the function keyword with a value": "function f { $AG -p x; }; AG=claude; f",
+    "a group piped into bash": "{ echo 'cla$\"\"ude -p x'; } | bash",
+    "a subshell piped into bash": "(echo 'cla$\"\"ude -p x') | bash",
+    "bash reading a process substitution": "bash < <(echo 'cla$\"\"ude -p x')",
+    "source /dev/stdin": "source /dev/stdin <<< 'cla$\"\"ude -p x'",
+    "bash /dev/stdin": "bash /dev/stdin <<< 'cla$\"\"ude -p x'",
+    "bash with options before -c": "bash -e -u -x -o pipefail -c 'cla$\"\"ude -p x'",
+    "bash -c --": "bash -c -- 'cla$\"\"ude -p x'",
+    "$BASH -c": "\"$BASH\" -c 'cla$\"\"ude -p x'",
+    "an unquoted heredoc given to bash": "bash <<EOF\ncla\\$''ude -p x\nEOF",
+    "a pipe into read": "echo claude | while read -r t; do $t -p x; done",
+    "read from a process substitution": "read -r t < <(echo claude); $t -p x",
+    "a made name with a function's words": 'BIN=claude; f() { "$BIN" "$@"; }; f -p x',
+    "an array built over lines": 'cmd=(claude); cmd+=(-p x); "${cmd[@]}"',
+    "time -p": "time -p cla$''ude -p x",
+    "trap": "trap 'cla$\"\"ude -p x' EXIT",
+    "declare -l": "declare -l y=CLAUDE; $y -p x",
+    "declare -l, then a value": "declare -l y; y=CLAUDE; $y -p x",
+    "toggling a letter's case": "y=Claude; ${y~} -p x",
+    "an associative array's keys": "declare -A m=([claude]=1); ${!m[@]} -p x",
+    "coproc": "coproc C { cla$''ude -p x; }; wait",
+}
+
 # Ordinary scripts that run no agent: they stay out of the agent lane.
 ORDINARY = [
     'echo "$HOME"',
@@ -142,6 +187,11 @@ class TheIssueFormsTest(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(lane(run)[0], "agent", run)
 
+    def test_the_reviews_forms(self):
+        for what, run in REVIEW_FORMS.items():
+            with self.subTest(what):
+                self.assertEqual(lane(run)[0], "agent", run)
+
     def test_ordinary_scripts_stay_out_of_the_agent_lane(self):
         for run in ORDINARY:
             with self.subTest(run):
@@ -154,6 +204,24 @@ class WhereTheReadingAppliesTest(unittest.TestCase):
         files = {"run.sh": "#!/bin/bash\ncla$''ude -p x\n"}
         self.assertEqual(lane("bash ./run.sh", files)[0], "agent")
         self.assertEqual(lane("bash ./run.sh", {"run.sh": "#!/bin/bash\necho hi\n"})[0], "trusted")
+
+    def test_a_repository_script_reads_the_steps_env(self):
+        # Found by the review (B5): a repository script was read with no `env`, so `"$AGENT"` with the job's
+        # `AGENT: claude` was not read as claude.
+        files = {"run.sh": '#!/bin/bash\n"$AGENT" -p x\n'}
+        for env in ("    env:\n      AGENT: claude\n", ""):
+            text = (f"on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n"
+                    f"      ANTHROPIC_API_KEY: {KEY}\n" + ("      AGENT: claude\n" if env else "") +
+                    "    steps:\n      - run: bash ./run.sh\n")
+            with TempDir() as tmp:
+                rows, _notes = lane_of(tmp, text, files)
+            self.assertEqual(rows["a"][0], "agent" if env else "trusted")
+        text = (f"on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n"
+                f"      ANTHROPIC_API_KEY: {KEY}\n    steps:\n      - run: bash ./run.sh\n        env:\n"
+                "          SUF: ude\n")
+        with TempDir() as tmp:
+            rows, _notes = lane_of(tmp, text, {"run.sh": "#!/bin/bash\ncla$SUF -p x\n"})
+        self.assertEqual(rows["a"][0], "agent")
 
     def test_a_step_of_a_local_composite_action(self):
         action = composite("    - run: x=claude; $x -p review\n      shell: bash\n")
@@ -234,6 +302,29 @@ class TheBoundTest(unittest.TestCase):
                "b=ude\n$a$b -p x\n")
         self.assertTrue(is_agent(run))
         self.assertFalse(is_agent(run.replace("b=ude", "b=uda")))
+
+    def test_no_traceback(self):
+        # Found by the review (B7): each ended `obaaf check` in a traceback.
+        for run in ("$(printf '%*s' 99999999999999999999 x) -p x", "printf -v y '%.*s' \u00b2 claude; $y -p x",
+                    "f() { claude ${1\u00b2}; }; f x", "$(printf '%1500000000s' x) -p x"):
+            with self.subTest(run), TempDir() as tmp:
+                lines, why = made(run)
+                result = checker.check(repo(tmp, {".github/workflows/w.yml": flow(run)}))
+                self.assertIsInstance(result.findings, list)
+
+    def test_ordinary_appends_and_reads_stay_within_the_bound(self):
+        # Found by the review (B8): 100 `CMD+=(...)` lines, or a string's `+=`, made the reading quadratic, so a 2 KB
+        # script was an error inline and a false agent job as a repository script; and every `read` was given every
+        # heredoc's text.
+        arrays = "CMD=(docker run --rm)\n" + "".join(f"CMD+=(--label l{n})\n" for n in range(400)) + \
+            'CMD+=(alpine:3 true)\n"${CMD[@]}"\n'
+        strings = 'X="docker run"\n' + "".join(f'X+=" --label l{n}"\n' for n in range(400)) + "$X\n"
+        reads = "".join(f'read -rp "q{n}" a{n}\n' for n in range(200)) + "cat <<EOF\n" + "line\n" * 4000 + "EOF\n"
+        for run in (arrays, strings, reads):
+            with self.subTest(run[:20]):
+                lines, why = made(run)
+                self.assertIsNone(why)
+                self.assertFalse(is_agent(run))
 
     def test_the_reading_is_linear_in_the_scripts_length(self):
         # `${X}` and `$(...)` in every line, so every line is read; 4,000 then 16,000 lines.
@@ -337,7 +428,7 @@ class ShellPremiseTest(unittest.TestCase):
             return done.returncode, ran
 
     def test_each_form_runs_claude(self):
-        for what, run in {**ISSUE_FORMS, **MORE_FORMS}.items():
+        for what, run in {**ISSUE_FORMS, **MORE_FORMS, **REVIEW_FORMS}.items():
             if what == "a package put together":
                 continue        # names npx, not claude: the lanes' pattern is the package's name
             with self.subTest(what):
