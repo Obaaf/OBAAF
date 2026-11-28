@@ -144,8 +144,28 @@ REVIEW_FORMS = {
     "a value echoed into a group's read": 'A=claude; echo "$A" | { read -r t; $t -p x; }',
     "a value printed into a loop's read": "A=claude; printf '%s\\n' \"$A\" | while read -r t; do $t -p x; done",
     "through tee into bash": "echo 'cla$\"\"ude -p x' | tee /dev/null | bash",
+    # The third pass (T3).
+    "a here-string given to a read loop": 'L=claude; while read -r t; do $t -p x; done <<< "$L"',
+    "a for loop piped into bash": "for i in 1; do echo 'cla$\"\"ude -p x'; done | bash",
+    "an if piped into bash": "if true; then echo 'cla$\"\"ude -p x'; fi | bash",
     "a group late in a long script": "".join(f"echo l{n} >/dev/null\n" for n in range(300)) +
                                      "{ echo 'cla$\"\"ude -p x'; } | bash",
+}
+
+# Forms the third pass found, in which a package runner or `script` runs the agent: the lanes read them, and bash is not
+# asked here, as the runners are not installed where the tests run (the review ran each with a stand-in).
+RUNNER_FORMS = {
+    "conda run -n": "conda run -n base cla$''ude -p x",
+    "uvx --from": "uvx --from 'claude-x==1' cla$''ude -p x",
+    "pipx run --spec": "pipx run --spec pkg cla$''ude -p x",
+    "uv run --with": "uv run --with rich cla$''ude -p x",
+    "pnpm --filter before exec": "pnpm --filter web exec cla$''ude -p x",
+    "npm --prefix before exec": "npm --prefix web exec -- cla$''ude -p x",
+    "mise exec with tools": "mise exec node@20 -- cla$''ude -p x",
+    "script -qec": "script -qec 'cla$\"\"ude -p x' /dev/null",
+    "su -c": "su -c 'cla$\"\"ude -p x' runner",
+    "a duration after an empty option": "timeout $TO_OPTS 60 cla$''ude -p x",
+    "a wrapper's path from command -v": '"$(command -v timeout)" 60 cla$\'\'ude -p x',
 }
 
 # Ordinary scripts that run no agent: they stay out of the agent lane.
@@ -171,6 +191,14 @@ ORDINARY = [
     'MODEL=claude; timeout 600 python3 run_eval.py --model "$MODEL" -p 4',
     'echo "Supported: goose, kilo"\nwhile read -r r; do "$r" run --once; done < runners.txt',
     'DRY=""\n[ "${DRY_RUN:-}" = 1 ] && DRY=echo\nT=gemini\n$DRY ./scripts/check.sh "$T" -p',
+    # The third pass (T1): a quoted expansion is one word even when it is empty, and a name the script gives a
+    # value is not read as nothing.
+    'RUNNER=./scripts/bench.sh; for model in claude gemini; do "$RUNNER" "$model" -p 4; done',
+    'PY=python3; S=eval.py; for m in claude qwen; do $PY "$S" "$m" -p 2; done',
+    'PY=python3; for m in claude qwen; do $PY $m -p 2; done',
+    'BIN=./dist/tool; for sub in goose kilo; do "$BIN" "$sub" run; done',
+    'R=""; AG=claude; "$R" "$AG" -p x || true',
+    'AG=claude; "$NOPE" "$AG" -p x || true',
 ]
 
 
@@ -208,7 +236,7 @@ class TheIssueFormsTest(unittest.TestCase):
                 self.assertEqual(lane(run)[0], "agent", run)
 
     def test_the_reviews_forms(self):
-        for what, run in REVIEW_FORMS.items():
+        for what, run in {**REVIEW_FORMS, **RUNNER_FORMS}.items():
             with self.subTest(what):
                 self.assertEqual(lane(run)[0], "agent", run)
 

@@ -19,10 +19,13 @@ agent's package name after `npx`). The lanes match the agent patterns at the sta
   (its first `_BRACE_WORDS` words; the first is the name). A glob in a command's place names each agent program its
   last part matches, when that part has two characters of its own (`d/cla?de`, not `./*`).
 - **Where a name is.** After the reserved words and assignments before it (`then`, `!`, `time -p`, `function f {`,
-  `coproc NAME {`); in the word after one that may be nothing (`$DRY $AG`); and in the command a wrapper or a package
-  runner runs, after its own options, their values and the words it takes first (`sudo -u u $AG`, `timeout 60 $AG`,
-  `npm exec $AG`, `find -exec $AG`; `_operand`), the wrapper written or a value (`$SUDO $AG`, `"${SUDO[@]}" $AG`).
-  The wrapped program's own arguments are not names (`node eval.js --provider "$p"`).
+  `coproc NAME {`); in the word after one that may make no word at all (`may_vanish`: an unquoted expansion of a name
+  that is never given a value or is given an empty one, `$DRY $AG` with `DRY=""`; `"${RUN[@]}"`; not a quoted word,
+  which is one word even when empty); and in the command a wrapper or a package runner runs, after its own options,
+  their values (`_VALUE_OPTIONS`, `_RUNNER_VALUE_OPTIONS`) and the words it takes first (`sudo -u u $AG`, `timeout 60
+  $AG`, `conda run -n base $AG`, `pnpm --filter web exec $AG`, `find -exec $AG`; `_operand`), the wrapper written or
+  a value (`$SUDO $AG`, `"${SUDO[@]}" $AG`). The wrapped program's own arguments are not names (`node eval.js
+  --provider "$p"`). `script -c` and `su -c` run their string as a shell's `-c` does.
 - **Values.** An expansion in the name is each value it may have: nothing; each value the step's `env` gives the name;
   each value the script gives it (`NAME=value` and `+=` anywhere, `export`, `local`, `readonly` and `declare`
   included, with `-l` and `-u`, and `-n` references; an array's words and keys, `a+=(...)`; `for NAME in ...`;
@@ -45,7 +48,7 @@ agent's package name after `npx`). The lanes match the agent patterns at the sta
   its commands only, not for values it gives names, and its own values are not read again.
 
 Bounds: the reading counts its work (characters lexed, values made, steps of the walk) and stops past `_WORK` and
-`_WORK_TIMES` for each character of the script, or past scripts nested `MAX_DEPTH` deep; `made_lines` then gives
+`_WORK_TIMES` for each character of the script and of the `env` values it is given, or past scripts nested `MAX_DEPTH` deep; `made_lines` then gives
 `UNREAD`, and the step is an error of its file (`Step.env_put_in_why`). A reading this module did not foresee (an
 exception) gives `UNREAD` too. A corpus of real shell scripts reaches neither (`tests/test_bash_made_names.py`,
 `RealScriptsTest`). Past `_VALUES` texts of one computed value, each part of it is given each of its values with the
@@ -53,7 +56,9 @@ others at their first.
 
 Stated limits (D-157): a name a program makes of data (`rev`, `base64 -d`, `sed`); the output of any command but
 `echo`, `printf` and `cat` of a heredoc; a script written to a file and then run (`cat > s.sh <<EOF ... bash s.sh`),
-and a `read` from a file; a function piped into a shell (`gen | bash`);
+and a `read` from a file; a function piped into a shell (`gen | bash`) or given a pipe (`echo claude | f`), a
+`read` that is not the first command of the group a pipe feeds, and a group piped into a shell whose `echo` is more
+than 64 commands before the pipe; what a program does with its own arguments (`env -S 'cla${X}ude'`);
 a name whose own name is made (`declare "$n=claude"`, `eval "$n=claude"`) and the values a script made of values
 gives; `export -f` into another shell; a repository script's own arguments (`bash ./run.sh claude`); an option bash
 makes of a word after the name (`claude -$'p'`): the words after the name are read as written, with nothing put in
@@ -83,7 +88,8 @@ _BRACE_WORDS = 64
 _PATTERN_VALUE = 1024
 
 UNREAD = (f"the names bash makes of its commands took more work than the checker does ({_WORK_TIMES} steps for "
-          f"each character of the script and {_WORK:,} more) or scripts nested more than {MAX_DEPTH} deep")
+          f"each character of the script and of its env values, and {_WORK:,} more) or scripts nested more than "
+          f"{MAX_DEPTH} deep")
 
 _HOLE = af._HOLE
 _HOLE_RE = af._HOLE_RE
@@ -118,6 +124,22 @@ _VALUE_OPTIONS = {
 }
 # Wrappers that take one word before the command (`timeout 60 cmd`, `flock /tmp/l cmd`, `chrt 10 cmd`).
 _POSITIONALS = {"timeout": 1, "flock": 1, "chrt": 1, "taskset": 1, "faketime": 1}
+# Options of a package runner, before or after its subcommand, that take the next word as their value.
+_RUNNER_VALUE_OPTIONS = {
+    "npm": {"--prefix", "-w", "--workspace", "-p", "--package", "--userconfig", "--cache", "--registry"},
+    "pnpm": {"--filter", "-F", "-C", "--dir", "--package", "--reporter"},
+    "yarn": {"--cwd", "-p", "--package"},
+    "uv": {"--with", "-w", "--python", "-p", "--directory", "--project", "--from", "--with-requirements",
+           "--env-file", "--extra", "--group", "--index", "--package", "--with-editable", "--index-url"},
+    "uvx": {"--from", "--with", "-w", "--python", "-p", "--index", "--index-url", "--with-requirements"},
+    "poetry": {"-C", "--directory", "-P", "--project"}, "hatch": {"-e", "--env"}, "pdm": {"-p", "--project"},
+    "pixi": {"-e", "--environment", "--manifest-path"}, "rye": {"--pyproject"},
+    "conda": {"-n", "--name", "-p", "--prefix", "--cwd"}, "mamba": {"-n", "--name", "-p", "--prefix", "--cwd"},
+    "micromamba": {"-n", "--name", "-p", "--prefix", "--cwd"}, "mise": {"-C", "--cd", "-E", "--env"},
+    "pipx": {"--spec", "--python", "--index-url", "--pip-args"}, "op": {"--env-file", "--account"},
+    "doppler": {"-p", "--project", "-c", "--config"}, "infisical": {"--env", "--projectId", "--path"},
+    "bun": set(), "asdf": set(), "pipenv": set(),
+}
 # Package runners and their subcommands that run a command (`npm exec claude`, `uv run claude`, `pnpm dlx ...`).
 _RUNNERS = {"npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "uv": {"run", "tool"},
             "poetry": {"run"}, "pipenv": {"run"}, "hatch": {"run"}, "pdm": {"run"}, "rye": {"run"}, "pixi": {"run"},
@@ -168,7 +190,9 @@ def made_lines(text: str, env: dict | None = None, programs=()) -> tuple:
     out = _MADE.get(key)
     if out is not None:
         return out
-    reader = _Reader(env, tuple(p for p in programs if isinstance(p, str) and p), len(text))
+    # The `env` values are read as the script is, so the work they take is in the bound as the script's is.
+    reader = _Reader(env, tuple(p for p in programs if isinstance(p, str) and p),
+                     len(text) + sum(len(v) for v in env.values()))
     why = None
     try:
         reader.read(_clean(text))
@@ -329,7 +353,9 @@ class _Reader:
             w = words[i]
             names = self.word_names(w, valued)
             out.append((i, names))
-            rest = [_literal(x) for x in words[i + 1:]]
+            # The words after it as `_operand` reads them: one bash makes stands as a word, unless it may make none.
+            rest = [("" if valued and self.may_vanish(x) else _literal(x) or "\x01") if _made(x) else _literal(x)
+                    for x in words[i + 1:]]
             if not _made(w):
                 k = _operand([_literal(w), *rest])
                 if k is not None:
@@ -340,8 +366,8 @@ class _Reader:
                 continue
             if not valued:
                 continue
-            if "" in names or not names:
-                todo.append(i + 1)              # the word may be nothing: the next one is the name
+            if self.may_vanish(w):
+                todo.append(i + 1)              # the word may make no word at all: the next one is the name
             if not names & (_WRAPPERS | set(_RUNNERS)):
                 continue
             for fields in self.prefix_values(w):
@@ -353,8 +379,39 @@ class _Reader:
                 if k is not None and k >= len(fields):
                     todo.append(i + 1 + k - len(fields))
                 elif k is not None:
-                    self.line(fields[k], " ".join([*fields[k + 1:], *rest]))
+                    self.line(fields[k], " ".join([*fields[k + 1:], *rest]).replace("\x01", ""))
         return out
+
+    def may_vanish(self, word) -> bool:
+        """Whether a word bash makes may make no word at all, so that the next one is the command's name: `"$@"` or
+        `"${a[@]}"`; or a word of expansions only, outside quotes, each of which may be empty: a name the script or
+        the `env` gives an empty value (`SUDO=""`) or never gives one (`$NOPE`), or another expansion that may give
+        nothing (`${T:+timeout 60}`, `$(...)`). A quoted word is one word even when it is empty (`"$R" "$AG"` runs
+        `""`, not the agent)."""
+        whole = _HOLE_RE.fullmatch(word.text)
+        if whole and re.fullmatch(r"\$(?:\{(?:[@*]|[A-Za-z_][A-Za-z0-9_]*\[[@*]\])\}|[@*])", whole.group(0)[1:-1]):
+            return True
+        if any(ch in word.shown for ch in "'\"") or _literal(word) or not _HOLE in word.text:
+            return False
+        for raw, hole in _pieces(word):
+            if hole is None:
+                continue
+            m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", raw)
+            if m and (m.group(1) in self.env or m.group(1) in self.assigned):
+                if not self.explicitly_empty(m.group(1)):
+                    return False
+            elif "" not in self.hole_values(raw):
+                return False
+        return True
+
+    def explicitly_empty(self, name: str) -> bool:
+        """Whether the `env` or the script gives `name` an empty value (`X=""`, `X=$(:)`, `X=$UNSET`)."""
+        if self.env.get(name) == "":
+            return True
+        for append, text in self.assigned.get(name, []):
+            if not append and text != _FED and not text.startswith((_OUTPUT, _PIPED)) and "" in self.text_values(text):
+                return True
+        return False
 
     def prefix_values(self, word) -> list:
         """The fields each text a word bash makes may be (at most 16): a list's words for `"${A[@]}"` and `"$@"`."""
@@ -399,6 +456,15 @@ class _Reader:
                 out.append((" ".join(_raw(w) for w in args), None, False))
                 if valued:
                     out += [(v, None, True) for v in self.joined_values(args)]
+            if names & {"script", "su", "runuser"}:
+                # `script -qec 'cmd' /dev/null`, `su -c 'cmd'`: a command line their shell runs.
+                for n, w in enumerate(rest[:-1]):
+                    if w.text in ("-c", "--command") or (re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w.text)
+                                                         and "script" in names):
+                        out.append((_raw(rest[n + 1]), None, False))
+                        if valued:
+                            out += [(v, None, True) for v in self.joined_values(rest[n + 1:n + 2])]
+                        break
             if not names & (_SHELLS | _SOURCE):
                 continue
             i, flag = 0, False
@@ -460,7 +526,7 @@ class _Reader:
             before = before.before              # `echo ... | tee log | bash`: what reaches the shell
         if before is not None and before.words:
             printed = [v for v in self.output(before) if v]
-            if printed or _literal(before.words[0]) not in ("}", ")"):
+            if printed or _literal(before.words[0]) not in ("}", ")", "done", "fi", "esac"):
                 return printed
         out: list = []
         commands = self.commands(text)
@@ -821,6 +887,8 @@ class _Reader:
                     add(f)
             elif name in ("BASH", "SHELL"):
                 add("/bin/bash")
+            elif name in ("USER", "LOGNAME") and name not in self.assigned:
+                add("runner")                   # GitHub's hosted runners' user
             entries = self.assigned.get(name, [])
             for append, text in entries:
                 if append:
@@ -872,7 +940,9 @@ class _Reader:
             self._fed = []
             made: dict = {}
             printed = [v for inner in self.fed_inners[:256] for v in self.inner_output(inner)[:8]]
-            for body in [*self.fed, *printed]:
+            # A here-string's or an unquoted heredoc's expansions are worked out (`done <<< "$L"`).
+            given = [v for body in self.fed[:256] for v in (self.text_values(body)[:8] if _HOLE in body else [body])]
+            for body in [*given, *printed]:
                 for value in _fields(body):
                     if value not in made:
                         made[value] = None
@@ -1092,7 +1162,8 @@ class _Reader:
         """What one command may print, where it is `echo`, `printf` or `cat` of a heredoc or here-string."""
         words = [w for w in command.words if not w.redirect]
         at = _name_at(words)
-        while at < len(words) and _literal(words[at]) in ("command", "builtin"):
+        while at + 1 < len(words) and _literal(words[at]) in ("command", "builtin") and \
+                words[at + 1].text not in ("-v", "-V"):
             at += 1
         if at >= len(words):
             return [""]
@@ -1117,6 +1188,9 @@ class _Reader:
             if rest and rest[0].text == "-v":
                 return [""]
             return self.printf([self.values(w) for w in rest])
+        if name in ("command", "type") and rest and rest[0].text in ("-v", "-P", "-p") or name == "which":
+            # `$(command -v timeout)`: the program's path, whose last part is its name.
+            return [v for w in rest if not w.text.startswith("-") for v in self.values(w)][:8] or [""]
         if name == "cat" and not rest:
             return [_body(kind, body, quoted) for kind, body, quoted in command.stdin] or [""]
         return [""]
@@ -1171,9 +1245,10 @@ def _operand(seq: list) -> int | None:
         return None
     name = _base(seq[0])
     j = 1
+    values = _VALUE_OPTIONS.get(name, set()) | _RUNNER_VALUE_OPTIONS.get(name, set())
     if name in _RUNNERS:
         while j < len(seq) and seq[j].startswith("-"):
-            j += 1
+            j += 2 if seq[j] in values else 1
         if j >= len(seq) or seq[j] not in _RUNNERS[name]:
             return None
         j += 1
@@ -1181,12 +1256,16 @@ def _operand(seq: list) -> int | None:
             if j >= len(seq) or seq[j] != "run":
                 return None
             j += 1
+        if name in ("mise", "asdf") and "--" in seq[j:]:
+            j = seq.index("--", j) + 1          # `mise exec node@20 -- cmd`: the tools, then the command
     elif name not in _WRAPPERS or name == "find":
         return None
-    values = _VALUE_OPTIONS.get(name, set())
     positionals = _POSITIONALS.get(name, 0)
     while j < len(seq):
         t = seq[j]
+        if t == "":
+            j += 1                  # a word that made nothing (`timeout $OPTS 60 cmd`)
+            continue
         if t == "--":
             j += 1
             break
