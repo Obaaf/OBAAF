@@ -529,8 +529,15 @@ class ArgsInputReviewTest(unittest.TestCase):
         self.assertEqual([h.facts["setting"] for h in hits], ["codex/bypass-approvals-and-sandbox"])
 
     def test_a_control_character_is_cannot_tell(self):
-        hits = found(check(one_step(CODEX, '          codex-args: "--model\\u0000--yolo"\n')))
+        hits = found(check(one_step(CODEX, '          codex-args: "--model\\u0001--yolo"\n')))
         self.assertIn("computed", {h.kind for h in hits})
+
+    def test_a_nul_is_an_error_of_the_file(self):
+        # Since slice 2d.30 (#429, D-156): a NUL in any value of a workflow makes the file an error, which fails
+        # the check, where it was a "cannot tell" finding here.
+        result = check(one_step(CODEX, '          codex-args: "--model\\u0000--yolo"\n'))
+        self.assertEqual(found(result), [])
+        self.assertEqual(len([e for e in result.errors if "NUL character" in e]), 1, result.errors)
 
 
 class CostTest(unittest.TestCase):

@@ -38,6 +38,7 @@ class LineDict(dict):
 
 class LineList(list):
     line: int = 0
+    item_lines: tuple = ()      # the line each item starts on
 
 
 class DuplicateKeyError(yaml.YAMLError):
@@ -100,6 +101,7 @@ def _construct_mapping(loader: _Loader, node: yaml.MappingNode) -> LineDict:
 def _construct_sequence(loader: _Loader, node: yaml.SequenceNode) -> LineList:
     result = LineList(loader.construct_object(child, deep=True) for child in node.value)
     result.line = node.start_mark.line + 1
+    result.item_lines = tuple(child.start_mark.line + 1 for child in node.value)
     return result
 
 

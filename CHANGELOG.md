@@ -4,6 +4,16 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### A NUL character in a workflow is an error, so it can no longer hide an agent
+
+Slice 2d.30, #429; decision D-156, proposed. YAML writes a NUL character only with an escape in a double-quoted value (`\0`, `\x00`, `\u0000`). Dash drops a NUL from a script anywhere, and bash past its first lines, so `run: "echo hi\ncla\0ude --dangerously-skip-permissions -p x"` runs `claude`. Before, every reader of the checker read `cla\0ude`: on `pull_request_target` with a model key, the job was `trusted (default)` and got no agent rule. A path made of such text (`cp a\0b dest`, `bash ./a\0b.sh`) ended `obaaf check` and `--lanes` in a traceback.
+
+- **A workflow that holds a NUL or a surrogate (`\ud800`) in any key or value is now an error of the file**, which names the line and fails the check. A local action file is an error of the job that uses it, and the egress firewall policy is unreadable.
+- **`fromJSON` too:** `${{ fromJSON(env.A) }}` in a step's command lines with `A: '"cla\u0000ude"'` is an error of the file; in a local action, `${{ fromJSON(inputs.tool) }} -p x` given `'"cla\u0000ude"'` (or through the step's `env`, a second `fromJSON` or `format`) is an agent job.
+- **A repository script a step runs is read with its NUL bytes dropped**, as `sh` reads it, so `scripts/run.sh` holding `cla\0ude` makes the job an agent job, in a workflow and in a Jenkinsfile.
+
+**A gate can go red** on a workflow that holds such a character; remove it. On this repository and on the first adopter the reports are byte-identical with `flagship` `da76a6d`. **Not changed:** a NUL in a Jenkinsfile itself (`sh "cla\u0000ude -p x"`) still hides an agent; each way of reading it tried here opened another way past (#437). The reviews found other ways past the agent lanes, older than this slice, in #434, and one NUL route left, in #436.
+
 ### A number too long for Python to print no longer ends a check in a traceback
 
 Slice 2d.29, #425. YAML reads `0x` and thousands of hex digits as one integer, and Python refuses to print an integer of more than 4,300 decimal digits. `obaaf check` and `--lanes` ended in a `ValueError` traceback where such a number stood in these places:
