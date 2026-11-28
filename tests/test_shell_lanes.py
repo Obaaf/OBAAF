@@ -18,6 +18,7 @@ workflows are written here and read through the command line; nothing in them is
 
 import json
 import random
+import gc
 import time
 import unittest
 
@@ -267,9 +268,23 @@ class TheProgramLinesTest(unittest.TestCase):
                 took = []
                 for n in (1500, 6000):
                     script = make(n)
-                    started = time.monotonic()
-                    agent_code.program_lines(script, family, programs, packages)
-                    took.append(time.monotonic() - started)
+                    # The best of three, with the collector paused: in the whole suite's process a collection of
+                    # its large heap during one measurement took longer than the reading itself (CI's 3.10 job
+                    # failed this on `43990e6` and `1115f20`, 0.16 to 0.25 s against 8 x 0.019 s, where alone the
+                    # ratio is about 4; F-494).
+                    best = None
+                    for _ in range(3):
+                        collecting = gc.isenabled()
+                        gc.disable()
+                        try:
+                            started = time.monotonic()
+                            agent_code.program_lines(script, family, programs, packages)
+                            spent = time.monotonic() - started
+                        finally:
+                            if collecting:
+                                gc.enable()
+                        best = spent if best is None else min(best, spent)
+                    took.append(best)
                 self.assertLess(took[1], 8 * max(took[0], 0.01), took)
 
 
