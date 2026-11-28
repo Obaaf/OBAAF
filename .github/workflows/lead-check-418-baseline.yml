@@ -32,7 +32,7 @@ jobs:
           git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" f1df55eae104221ba29090a8f7b6b0f7270e794b
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
           test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 57ddf0cc9535f3818d1e11c3882ebb60f1ab793a
-          git merge --no-ff --no-commit 636fcc80b2a70c2c5fa44ff619e3c35728cf9041
+          git merge --no-ff --no-commit d4fe9d5e0f97015ec39fd4405ce097e3268b44b2
           git diff --cached --check
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
