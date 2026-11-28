@@ -135,6 +135,17 @@ REVIEW_FORMS = {
     "toggling a letter's case": "y=Claude; ${y~} -p x",
     "an associative array's keys": "declare -A m=([claude]=1); ${!m[@]} -p x",
     "coproc": "coproc C { cla$''ude -p x; }; wait",
+    # The second pass: a prefix that may be nothing or a wrapper (N2), and its smaller findings.
+    "a dry-run prefix": 'DRY=""; [ "${DRY_RUN:-0}" = 1 ] && DRY=echo; AG=claude; $DRY $AG -p x',
+    "a prefix that may be a wrapper of the repository's": 'P=""; [ -n "${X:-}" ] && P=docker-wrap; $P cla$\'\'ude -p x',
+    "a prefix array": 'T=(timeout 60); AG=claude; "${T[@]}" "$AG" -p x',
+    "a wrapper named by a value, with its duration": 'TO=timeout; AG=claude; $TO 60 "$AG" -p x',
+    "cat of an unquoted heredoc into bash": "cat <<EOF | bash\ncla\\$''ude -p x\nEOF",
+    "a value echoed into a group's read": 'A=claude; echo "$A" | { read -r t; $t -p x; }',
+    "a value printed into a loop's read": "A=claude; printf '%s\\n' \"$A\" | while read -r t; do $t -p x; done",
+    "through tee into bash": "echo 'cla$\"\"ude -p x' | tee /dev/null | bash",
+    "a group late in a long script": "".join(f"echo l{n} >/dev/null\n" for n in range(300)) +
+                                     "{ echo 'cla$\"\"ude -p x'; } | bash",
 }
 
 # Ordinary scripts that run no agent: they stay out of the agent lane.
@@ -151,6 +162,15 @@ ORDINARY = [
     "arr=(one two three); echo \"${arr[@]}\" ${#arr[@]}",
     "printf '%s\\n' \"$PATH\" | tr ':' '\\n'",
     "echo cla; echo ude -p x",
+    # The second pass (N1): a wrapped program's own arguments are not commands.
+    'for provider in claude gemini; do node scripts/eval.js --provider "$provider" -p "prompts/basic.txt"; done',
+    'MODEL=gemini; docker run --rm -v "$PWD:/w" bench:1 --model "$MODEL" -p 4',
+    'for m in claude qwen; do npm run bench -- --model "$m" -p 2; done',
+    'for m in claude; do uv run pytest -k "$m" -p no:cacheprovider; done',
+    'H=goose; ssh "$H" run-deploy',
+    'MODEL=claude; timeout 600 python3 run_eval.py --model "$MODEL" -p 4',
+    'echo "Supported: goose, kilo"\nwhile read -r r; do "$r" run --once; done < runners.txt',
+    'DRY=""\n[ "${DRY_RUN:-}" = 1 ] && DRY=echo\nT=gemini\n$DRY ./scripts/check.sh "$T" -p',
 ]
 
 

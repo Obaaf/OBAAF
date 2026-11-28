@@ -19,14 +19,15 @@ agent's package name after `npx`). The lanes match the agent patterns at the sta
   (its first `_BRACE_WORDS` words; the first is the name). A glob in a command's place names each agent program its
   last part matches, when that part has two characters of its own (`d/cla?de`, not `./*`).
 - **Where a name is.** After the reserved words and assignments before it (`then`, `!`, `time -p`, `function f {`,
-  `coproc NAME {`); after a word that may be nothing or a wrapper (`$SUDO $AG`, `${T:+timeout 60} ...`); and every
-  word after a wrapper (`sudo`, `env`, `xargs`, `find`, `npm`, `uv`, `xvfb-run` and the others of `_WRAPPERS`) that
-  is not an option.
+  `coproc NAME {`); in the word after one that may be nothing (`$DRY $AG`); and in the command a wrapper or a package
+  runner runs, after its own options, their values and the words it takes first (`sudo -u u $AG`, `timeout 60 $AG`,
+  `npm exec $AG`, `find -exec $AG`; `_operand`), the wrapper written or a value (`$SUDO $AG`, `"${SUDO[@]}" $AG`).
+  The wrapped program's own arguments are not names (`node eval.js --provider "$p"`).
 - **Values.** An expansion in the name is each value it may have: nothing; each value the step's `env` gives the name;
   each value the script gives it (`NAME=value` and `+=` anywhere, `export`, `local`, `readonly` and `declare`
   included, with `-l` and `-u`, and `-n` references; an array's words and keys, `a+=(...)`; `for NAME in ...`;
-  `read`, `mapfile` and `readarray` from a here-string or heredoc, or from any text the script prints or feeds a
-  command; `printf -v NAME`; `${NAME:=...}`; `BASH_REMATCH` from `[[ ... =~ ... ]]`; `$_` from a command's last
+  `read`, `mapfile` and `readarray` from their own heredoc, here-string or process substitution, from a pipe, or
+  from what the loop or group they are in is given (`done <<EOF`); `printf -v NAME`; `${NAME:=...}`; `BASH_REMATCH` from `[[ ... =~ ... ]]`; `$_` from a command's last
   word); positional parameters from `bash -c '...' arg0 arg1`, `set --`, a call of a function the script defines and,
   where it defines `command_not_found_handle`, every command (each word as written); and what `echo`, `printf` or
   `cat` of a heredoc print in a command substitution. `${N:-w}`, `${N:+w}`, `${N#p}`, `${N%p}`, `${N/p/r}`,
@@ -41,7 +42,7 @@ agent's package name after `npx`). The lanes match the agent patterns at the sta
   `bash < <(...)`, `source <(...)`); and what `echo`, `printf` or `cat` print into a shell through a pipe, from a
   group or a subshell too. Where those words hold expansions, each text their values make is read as well, as a
   script whose every command counts (`eval "$CMD"`, `bash -c "$CMD"`, `bash <<< "$CMD"`); such a script is read for
-  its commands only, not for values it gives names.
+  its commands only, not for values it gives names, and its own values are not read again.
 
 Bounds: the reading counts its work (characters lexed, values made, steps of the walk) and stops past `_WORK` and
 `_WORK_TIMES` for each character of the script, or past scripts nested `MAX_DEPTH` deep; `made_lines` then gives
@@ -51,7 +52,8 @@ exception) gives `UNREAD` too. A corpus of real shell scripts reaches neither (`
 others at their first.
 
 Stated limits (D-157): a name a program makes of data (`rev`, `base64 -d`, `sed`); the output of any command but
-`echo`, `printf` and `cat` of a heredoc; a script written to a file and then run (`cat > s.sh <<EOF ... bash s.sh`);
+`echo`, `printf` and `cat` of a heredoc; a script written to a file and then run (`cat > s.sh <<EOF ... bash s.sh`),
+and a `read` from a file; a function piped into a shell (`gen | bash`);
 a name whose own name is made (`declare "$n=claude"`, `eval "$n=claude"`) and the values a script made of values
 gives; `export -f` into another shell; a repository script's own arguments (`bash ./run.sh claude`); an option bash
 makes of a word after the name (`claude -$'p'`): the words after the name are read as written, with nothing put in
@@ -65,6 +67,7 @@ import itertools
 import re
 
 from obaaf.checker import agent_flags as af
+from obaaf.checker import workflow as wf_mod
 
 # How deep scripts inside scripts are read (a command substitution, `eval`, a shell's `-c` string, a heredoc).
 MAX_DEPTH = 16
@@ -95,12 +98,31 @@ _INT_RE = re.compile(r"\s*\(?\s*(-?\s*[0-9]+)\s*\)?\s*\Z")
 _PRINTF_RE = re.compile(r"%([-+ #0]*)(\*|[0-9]*)(?:\.(\*|[0-9]*))?([a-zA-Z%])")
 _RESERVED = frozenset({"then", "else", "elif", "do", "if", "while", "until", "{", "}", "!", "time", "coproc", "(",
                        "function"})
-# Commands that run the words after them as a command: every word bash makes after one is read as a command's name.
-_WRAPPERS = af._RUNS_ARGUMENTS | frozenset({
-    "sudo", "doas", "env", "exec", "nohup", "time", "xargs", "npx", "bunx", "command", "builtin", "nice", "stdbuf",
-    "setsid", "ionice", "chrt", "taskset", "unbuffer", "timeout", "flock", "find", "watch", "strace", "ltrace",
-    "busybox", "nix-shell", "chroot", "runuser", "su", "parallel", "caffeinate", "systemd-run", "script", "xvfb-run",
-    "npm", "pnpm", "yarn", "uvx", "pnpx", "hatch", "pdm", "pipenv", "rye", "pixi", "conda", "mamba", "micromamba"})
+# Commands that run a command given after their own options (`sudo -u u cmd`, `timeout 60 cmd`, `env X=1 cmd`): the
+# word after those options is read as a command's name (`_operand`), and nothing else after one is.
+_WRAPPERS = frozenset({
+    "sudo", "doas", "env", "exec", "nohup", "time", "xargs", "npx", "bunx", "pnpx", "uvx", "command", "builtin", "nice",
+    "stdbuf", "setsid", "ionice", "chrt", "taskset", "unbuffer", "timeout", "flock", "watch", "strace", "ltrace",
+    "chroot", "runuser", "parallel", "caffeinate", "systemd-run", "xvfb-run", "unshare", "firejail", "bwrap", "proot",
+    "catchsegv", "faketime", "tini", "dumb-init", "chronic", "retry", "nsenter", "with-contenv", "find"})
+# Options of a wrapper that take the next word as their value.
+_VALUE_OPTIONS = {
+    **{k: set(v) for k, v in wf_mod._WRAPPER_VALUE_OPTIONS.items()},
+    "exec": {"-a"}, "flock": {"-w", "-E", "--timeout", "--conflict-exit-code"}, "unshare": {"-S", "-G", "--setuid",
+    "--setgid", "-R", "-w", "--root", "--wd"}, "xvfb-run": {"-n", "-s", "-f", "-e", "-p", "--server-num",
+    "--server-args", "--auth-file", "--error-file", "--xauth-protocol"}, "systemd-run": {"-u", "-p", "--unit",
+    "--property", "-E", "--setenv", "--uid", "--gid", "--slice"}, "runuser": {"-u", "-g", "-G", "--user", "--group"},
+    "watch": {"-n", "--interval", "-d"}, "strace": {"-o", "-e", "-p", "-s", "-u"}, "ltrace": {"-o", "-e", "-p", "-s",
+    "-u"}, "firejail": set(), "bwrap": set(), "proot": {"-r", "-b", "-w", "-q"}, "faketime": {"-f"},
+    "parallel": {"-j", "--jobs", "-S", "--sshlogin", "--joblog", "-a", "--arg-file"}, "nsenter": {"-t", "--target"},
+}
+# Wrappers that take one word before the command (`timeout 60 cmd`, `flock /tmp/l cmd`, `chrt 10 cmd`).
+_POSITIONALS = {"timeout": 1, "flock": 1, "chrt": 1, "taskset": 1, "faketime": 1}
+# Package runners and their subcommands that run a command (`npm exec claude`, `uv run claude`, `pnpm dlx ...`).
+_RUNNERS = {"npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "uv": {"run", "tool"},
+            "poetry": {"run"}, "pipenv": {"run"}, "hatch": {"run"}, "pdm": {"run"}, "rye": {"run"}, "pixi": {"run"},
+            "conda": {"run"}, "mamba": {"run"}, "micromamba": {"run"}, "mise": {"exec", "x"}, "asdf": {"exec"},
+            "bun": {"x"}, "pipx": {"run"}, "op": {"run"}, "doppler": {"run"}, "infisical": {"run"}}
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh"})
 _SOURCE = frozenset({"source", "."})
 # Commands whose words are data: no line is made for one (`echo "use $T -p"`, `gh issue edit --add-label "$L" -p x`).
@@ -109,7 +131,9 @@ _DATA = af._DATA_COMMANDS - {"find", "for", "select", "in", "do", "then", "else"
                              "dotnet", "conda", "mamba", "pipenv", "hatch", "pdm", "corepack", "gem"}
 _KEPT = 4096
 _MADE: dict = {}
-_FED = "\x00fed"            # an assignment that stands for every text the script feeds a command (`fed_values`)
+_FED = "\x00fed"            # an assignment that stands for what the script's loops are given (`fed_values`)
+_OUTPUT = "\x00output:"     # one that stands for what a process substitution prints
+_PIPED = "\x00piped:"       # one that stands for what a pipe gives a `read`
 _DIGITS_RE = re.compile(r"[0-9]+\Z")
 
 
@@ -150,7 +174,8 @@ def made_lines(text: str, env: dict | None = None, programs=()) -> tuple:
         reader.read(_clean(text))
     except (_Unread, RecursionError):
         why = UNREAD
-    except (ValueError, OverflowError, MemoryError, IndexError, KeyError, TypeError, AttributeError):
+    except (ValueError, OverflowError, MemoryError, LookupError, TypeError, AttributeError, ArithmeticError,
+            RuntimeError, re.error):
         # A reading this module did not foresee fails closed, as past its bound, never as a traceback.
         why = UNREAD
     lines = tuple(dict.fromkeys(line for line in reader.lines if line.strip()))
@@ -223,6 +248,8 @@ class _Reader:
         self.arrays: dict = {}          # name -> [[element text, ...], ...]
         self.fed: list = []             # every heredoc's and here-string's text, for a `read` given none of its own
         self._fed: list | None = None
+        self.fed_inners: list = []      # the process substitutions a loop or a group reads (`done < <(...)`)
+        self.pipes: list = []           # (command, script) of each `read` whose input is a pipe
         self.cased: set = set()          # names given `declare -l` or `-u`: their values in either case
         self.keys: dict = {}             # an associative array's keys, for `${!m[@]}`
         self.split = " \t\n"           # where bash may split an unquoted value: white space and what `IFS` is given
@@ -254,12 +281,10 @@ class _Reader:
             self.functions.update(a or b for a, b in _FUNCTION_RE.findall(t))
         for t in texts:
             for command in self.commands(t):
-                self.fed.extend(_body(kind, body, flag) for kind, body, flag in command.stdin)
-                words = [w for w in command.words if not w.redirect]
-                at = _name_at(words)
-                if at < len(words) and _literal(words[at]) in ("echo", "printf") and \
-                        not any(_HOLE in w.text for w in words[at:]):
-                    self.fed.extend(self.output(command))
+                # What a loop or a group is given (`done <<EOF`, `done < <(...)`): what a `read` in it may take.
+                if command.words and _literal(command.words[0]) in ("done", "}", ")", "fi", "esac"):
+                    self.fed.extend(_body(kind, body, flag) for kind, body, flag in command.stdin)
+                    self.fed_inners.extend(inner for w in command.words if w.redirect for inner in w.inner)
         for t, positional in texts.items():
             self.collect(t, positional)
         self.split = "".join(dict.fromkeys(" \t\n" + "".join(v for v in self.name_values("IFS") if len(v) <= 16)))
@@ -288,42 +313,78 @@ class _Reader:
                 self.gather(nested, depth + 1, texts, given)
 
     def places(self, words: list, valued: bool) -> list:
-        """(index, names) for each word of a command that may be the program it runs: its name, the name after
-        one that may be nothing or a wrapper (`$SUDO $AG`, `${T:+timeout 60} ...`, `"${RUN[@]}" ...`), and every
-        word after a wrapper (`sudo`, `env`, `xargs`, `find`) that is not an option. `names` are the last parts
-        of the texts the word may be (with `valued`; a word bash makes has none without)."""
-        at = _name_at(words)
+        """(index, names) for each word of a command that may be the program it runs: its name; the command a
+        wrapper runs, after the wrapper's own options (`sudo -u u $AG`, `timeout 60 $AG`, `npm exec $AG`); and the
+        word after a word that may be nothing or a wrapper (`$SUDO $AG`, `$DRY $AG`, `"${SUDO[@]}" $AG`, `$TO 60
+        $AG`). `names` are the last parts of the texts the word may be (with `valued`; a word bash makes has none
+        without). The wrapped program's own arguments are not names (`node eval.js --provider "$p"`)."""
         out: list = []
-        i = at
-        while i < len(words):
+        todo = [_name_at(words)]
+        seen: set = set()
+        while todo and len(seen) < 16:
+            i = todo.pop(0)
+            if i >= len(words) or i in seen:
+                continue
+            seen.add(i)
             w = words[i]
             names = self.word_names(w, valued)
             out.append((i, names))
-            plain = not _made(w)
-            if plain and _base(_literal(w)) in _WRAPPERS:
-                out += [(n, self.word_names(words[n], valued)) for n in range(i + 1, len(words))
-                        if not words[n].text.startswith("-")]
-                break
-            if not plain and valued and names <= (_WRAPPERS | {""}):
-                i += 1
-                while i < len(words) and words[i].text.startswith("-"):
-                    i += 1
+            rest = [_literal(x) for x in words[i + 1:]]
+            if not _made(w):
+                k = _operand([_literal(w), *rest])
+                if k is not None:
+                    todo.append(i + k)
+                if _base(_literal(w)) == "find":
+                    # `find ... -exec cmd {} ;`: the word after each `-exec`.
+                    todo += [i + 2 + n for n, t in enumerate(rest[:-1]) if t in ("-exec", "-execdir", "-ok", "-okdir")]
                 continue
-            break
+            if not valued:
+                continue
+            if "" in names or not names:
+                todo.append(i + 1)              # the word may be nothing: the next one is the name
+            if not names & (_WRAPPERS | set(_RUNNERS)):
+                continue
+            for fields in self.prefix_values(w):
+                if not fields:
+                    continue
+                if _base(fields[0]) not in _WRAPPERS and _base(fields[0]) not in _RUNNERS:
+                    continue                    # the word is the name itself (`name_lines`)
+                k = _operand([*fields, *rest])
+                if k is not None and k >= len(fields):
+                    todo.append(i + 1 + k - len(fields))
+                elif k is not None:
+                    self.line(fields[k], " ".join([*fields[k + 1:], *rest]))
         return out
+
+    def prefix_values(self, word) -> list:
+        """The fields each text a word bash makes may be (at most 16): a list's words for `"${A[@]}"` and `"$@"`."""
+        whole = _HOLE_RE.fullmatch(word.text)
+        listed = re.fullmatch(r"\$(?:\{([@*]|[A-Za-z_][A-Za-z0-9_]*\[[@*]\])\}|([@*]))", whole.group(0)[1:-1]) \
+            if whole else None
+        if listed:
+            which = listed.group(1) or listed.group(2)
+            lists = ([given[1:] for given in self.positional] if which in "@*" else
+                     self.arrays.get(which.split("[", 1)[0], []))
+            out = [[_HOLE_RE.sub("", t) for t in given if t is not None] for given in lists[:15]]
+            return [*out, []]
+        return [value.split() for value in self.values(word)[:16]]
 
     def word_names(self, word, valued: bool) -> set:
         if not _made(word):
             return {_base(_literal(word))}
         if not valued:
             return set()
-        out: set = set()
-        for value in self.values(word)[:16]:
-            fields = value.split()
-            out.add(_base(fields[0]) if fields else "")
-        return out
+        return self.first_names(word) or set()
 
-    def nested_scripts(self, command, words: list, text: str | None) -> list:
+    def first_names(self, word) -> set | None:
+        """`named` for a word bash makes, kept by its text (a script names `$ECHO` or `$SED` thousands of times)."""
+        key = ("\x00names", word.text)
+        if key not in self.memo:
+            parts = [(text, None) if hole is None else (text, self.hole_values(text)) for text, hole in _pieces(word)]
+            self.memo[key] = (parts, self.named(parts))
+        return self.memo[key][1]
+
+    def nested_scripts(self, command, words: list, text: str | None, places: list | None = None) -> list:
         """(script, positional, every) for each script a command gives bash to read: `eval`'s words, `trap`'s, a
         shell's `-c` string, a heredoc or here-string given to a shell or to `source`, a process substitution it
         reads (`source <(...)`, `bash < <(...)`) and what is printed into it (`printf ... | bash`). With `text` (the
@@ -331,7 +392,7 @@ class _Reader:
         (`eval "$CMD"`); without, only what is written (for `gather`)."""
         valued = text is not None
         out: list = []
-        for place, names in self.places(words, valued):
+        for place, names in places if places is not None else self.places(words, valued):
             rest = words[place + 1:]
             if names & {"eval", "trap"} and rest:
                 args = rest if "eval" in names else rest[:1]
@@ -387,19 +448,24 @@ class _Reader:
                 parts.append([" "])
             parts.append(self.values(w))
         written = " ".join(_literal(w) for w in words[:16])
-        return [v for v in self.combine(parts, _LINE_VALUES) if v and v != written]
+        return [v for v in self.combine(parts, _VALUES // 2) if v and v != written]
 
     def piped_into(self, command, text: str) -> list:
         """What a shell reading its input from a pipe may read: what the command before it prints, or, where that
         is a group or a subshell (`{ echo ...; } | bash`), what each `echo`, `printf` or `cat` of the script
         prints."""
         before = command.before
+        while before is not None and before.words and _literal(before.words[0]) in ("cat", "tee") and \
+                before.piped and before.before is not None:
+            before = before.before              # `echo ... | tee log | bash`: what reaches the shell
         if before is not None and before.words:
             printed = [v for v in self.output(before) if v]
             if printed or _literal(before.words[0]) not in ("}", ")"):
                 return printed
         out: list = []
-        for other in self.commands(text)[:256]:
+        commands = self.commands(text)
+        at = next((n for n, other in enumerate(commands) if other is command), len(commands))
+        for other in reversed(commands[max(0, at - 64):at]):     # the nearest first
             out += [v for v in self.output(other) if v]
         return out[:64]
 
@@ -453,17 +519,22 @@ class _Reader:
             elif name in ("read", "mapfile", "readarray"):
                 names = [w.text for w in rest if _NAME_RE.match(w.text)]
                 own = [_body(kind, b, flag) for kind, b, flag in command.stdin]
+                inners = [inner for w in command.words if w.redirect for inner in w.inner]
+                if command.piped:
+                    self.pipes.append((command, text))
                 for target in names:
                     entries = self.assigned.setdefault(target, [])
-                    if not own:
-                        # What a pipe, a loop's heredoc or a redirection gives it: every text the script feeds a
-                        # command, once for the name, however many `read`s there are.
-                        if (False, _FED) not in entries:
-                            entries.append((False, _FED))
-                        continue
                     for body in own:
                         self.spend(len(body))
                         entries.extend((False, value) for value in _fields(body))
+                    # What a process substitution (`read t < <(echo claude)`) or a pipe (`echo claude | while read t`)
+                    # gives it, worked out with the names' values; and, with no input of its own, what a loop or a
+                    # group it is in is given (`done <<EOF`), once for the name however many `read`s there are.
+                    entries.extend((False, _OUTPUT + inner) for inner in inners)
+                    if command.piped:
+                        entries.append((False, _PIPED + str(len(self.pipes) - 1)))
+                    if not own and not inners and not command.piped and (False, _FED) not in entries:
+                        entries.append((False, _FED))
             elif name == "printf" and len(rest) >= 3 and rest[0].text == "-v":
                 for value in self.printf([self.values(w) for w in rest[2:]]):
                     self.assigned.setdefault(rest[1].text, []).append((False, value))
@@ -507,9 +578,12 @@ class _Reader:
         done.add((text, every))
         for command in self.commands(text):
             words = [w for w in command.words if not w.redirect]
-            for script in self.command_lines(words, every):
+            places = self.places(words, True)
+            for script in self.command_lines(words, every, places):
                 self.read_again(script, depth, done)
-            for script, given, made in self.nested_scripts(command, words, text):
+            for script, given, made in self.nested_scripts(command, words, text, places):
+                if made and every:
+                    continue        # a value of a script made of values is not read again (one level of `eval "$x"`)
                 if given is not None and given not in self.positional:
                     self.positional.append(given)
                     self.memo.clear()
@@ -538,7 +612,7 @@ class _Reader:
         # reading of the lanes reads this text.
         self.emit(script, every, depth + 1, done)
 
-    def command_lines(self, words: list, every: bool = False) -> list:
+    def command_lines(self, words: list, every: bool = False, places: list | None = None) -> list:
         """The lines of one command (see `made_lines`); the scripts its aliases make of it, to be read again. With
         `every`, a line for its name too where bash does not make it (a script made of values)."""
         at = _name_at(words)
@@ -550,7 +624,7 @@ class _Reader:
                 self.line(_literal(words[at]), " ".join(_literal(w) for w in words[at + 1:]))
             return []
         again: list = []
-        for place, _names_ in self.places(words, True):
+        for place, _names_ in places if places is not None else self.places(words, True):
             word = words[place]
             if not _made(word) and _base(_literal(word)) in self.programs:
                 self.given_lines(_base(_literal(word)), words[place + 1:])
@@ -575,12 +649,13 @@ class _Reader:
 
     def named(self, parts: list) -> set | None:
         """The last parts of the first fields of every text the word made of `parts` may be, where there are at most
-        `_VALUES` such texts (most words); None past that, where `_names` walks the parts for each program."""
+        `_VALUES` such texts, or where one part only has values (most words: `$x`, `"$dir/bin"`); None past that,
+        where `_names` walks the parts for each program."""
         total = 1
         for _t, v in parts:
             total *= len(v) if v is not None else 1
-            if total > _VALUES:
-                return None
+        if total > _VALUES and sum(1 for _t, v in parts if v is not None) > 1:
+            return None
         out: set = set()
         cut = re.compile("[" + re.escape(self.split) + "]+")
         for texts in itertools.product(*[[t] if v is None else [(x, True) for x in v] for t, v in parts]):
@@ -646,7 +721,8 @@ class _Reader:
                 first = value.split(None, 1)
                 if first:
                     self.line(first[0], f"{' '.join(first[1:])} {rest}")
-        parts = [(text, None) if hole is None else (text, self.hole_values(text)) for text, hole in _pieces(word)]
+        self.first_names(word)
+        parts, named = self.memo[("\x00names", word.text)]
         if word.glob and all(hole is None for _t, hole in parts):
             glob = _base(word.text)
             if len(re.sub(r"\[[^\]]*\]|[*?]", "", glob)) >= 2:
@@ -654,7 +730,6 @@ class _Reader:
                     self.spend(len(program))
                     if fnmatch.fnmatchcase(program, _bash_glob(glob)):
                         self.lines.append(f"{program} {rest}".rstrip())
-        named = self.named(parts)
         if named is None:
             letters = set("".join(t for t, v in parts if v is None))
             for _t, v in parts:
@@ -674,8 +749,13 @@ class _Reader:
 
     # --------------------------------------------------------------------------------------------- the values
     def values(self, word) -> list:
-        """Each text a word bash makes may be (at most `_VALUES`)."""
-        return self.combine([[t] if hole is None else self.hole_values(t) for t, hole in _pieces(word)], _VALUES)
+        """Each text a word bash makes may be (at most `_VALUES`). Kept by its text."""
+        key = ("\x00word", word.text)
+        out = self.memo.get(key)
+        if out is None:
+            out = self.memo[key] = self.combine(
+                [[t] if hole is None else self.hole_values(t) for t, hole in _pieces(word)], _VALUES)
+        return out
 
     def text_values(self, text: str) -> list:
         """Each text a word read by the lexer (its text, with holes) may be."""
@@ -748,6 +828,15 @@ class _Reader:
                 if text == _FED:
                     for value in self.fed_values():
                         add(value)
+                elif text.startswith(_OUTPUT):
+                    for printed in self.inner_output(text[len(_OUTPUT):]):
+                        for value in _fields(printed):
+                            add(value)
+                elif text.startswith(_PIPED):
+                    piped, script = self.pipes[int(text[len(_PIPED):])]
+                    for printed in self.piped_into(piped, script):
+                        for value in _fields(printed):
+                            add(value)
                 else:
                     for value in self.text_values(text):
                         add(value)
@@ -777,11 +866,13 @@ class _Reader:
         return out
 
     def fed_values(self) -> list:
-        """Every heredoc's, here-string's and literal `echo` or `printf`'s text, and their fields: what a `read`
-        given no input of its own may read. Worked out once."""
+        """What the script's loops and groups are given (`done <<EOF`, `done <<< ...`, `done < <(...)`, of the first
+        256), and its fields: what a `read` given no input of its own may read. Worked out once."""
         if self._fed is None:
+            self._fed = []
             made: dict = {}
-            for body in self.fed:
+            printed = [v for inner in self.fed_inners[:256] for v in self.inner_output(inner)[:8]]
+            for body in [*self.fed, *printed]:
                 for value in _fields(body):
                     if value not in made:
                         made[value] = None
@@ -1027,7 +1118,7 @@ class _Reader:
                 return [""]
             return self.printf([self.values(w) for w in rest])
         if name == "cat" and not rest:
-            return [body for _kind, body, _literal_ in command.stdin] or [""]
+            return [_body(kind, body, quoted) for kind, body, quoted in command.stdin] or [""]
         return [""]
 
     def printf(self, args: list) -> list:
@@ -1070,6 +1161,47 @@ def _name_at(words: list) -> int:
         else:
             break
     return at
+
+
+def _operand(seq: list) -> int | None:
+    """Where in `seq` (a command's words as texts, its name first) the command a wrapper or a package runner runs
+    is: after the wrapper's options (and their values), its assignments (`env X=1`), the words it takes first
+    (`timeout 60`) and `--`; None where `seq[0]` runs no command given after it, or none is given."""
+    if not seq:
+        return None
+    name = _base(seq[0])
+    j = 1
+    if name in _RUNNERS:
+        while j < len(seq) and seq[j].startswith("-"):
+            j += 1
+        if j >= len(seq) or seq[j] not in _RUNNERS[name]:
+            return None
+        j += 1
+        if name == "uv" and seq[j - 1] == "tool":
+            if j >= len(seq) or seq[j] != "run":
+                return None
+            j += 1
+    elif name not in _WRAPPERS or name == "find":
+        return None
+    values = _VALUE_OPTIONS.get(name, set())
+    positionals = _POSITIONALS.get(name, 0)
+    while j < len(seq):
+        t = seq[j]
+        if t == "--":
+            j += 1
+            break
+        if t.startswith("-") and len(t) > 1:
+            j += 2 if t in values else 1
+            continue
+        if name == "env" and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", t):
+            j += 1
+            continue
+        if positionals:
+            positionals -= 1
+            j += 1
+            continue
+        break
+    return j if j < len(seq) else None
 
 
 def _first_word(value: str) -> str:
