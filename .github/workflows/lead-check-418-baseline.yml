@@ -32,7 +32,7 @@ jobs:
           git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" f1df55eae104221ba29090a8f7b6b0f7270e794b
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
           test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 57ddf0cc9535f3818d1e11c3882ebb60f1ab793a
-          git merge --no-ff --no-commit d7082b4a235d9dde0241d478dd6614df5765339c
+          git merge --no-ff --no-commit 636fcc80b2a70c2c5fa44ff619e3c35728cf9041
           git diff --cached --check
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
@@ -73,6 +73,33 @@ jobs:
                           outputs.append((result.stdout, result.stderr, result.returncode))
                       assert outputs[0]==outputs[1], (label,name,mode)
                       print(label, name, mode, "matched", expected, flush=True)
+          PY
+      - name: Compare the three launch coverage rows on the shipped Jenkins template
+        run: |
+          export TMPDIR="$RUNNER_TEMP" PYTHONDONTWRITEBYTECODE=1
+          if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          rules = ("OBAAF-JEN-010", "OBAAF-JEN-011", "OBAAF-JEN-012")
+          template = "templates/jenkins/obaaf-release-publish.Jenkinsfile"
+          command = [sys.executable, "-m", "obaaf", "check", template, "--platform", "jenkins",
+                     "--format", "json", "--fail-on", "medium"]
+          results = []
+          for label, source in (("Previous", root / "previous-adoption"), ("Combined", Path.cwd())):
+              env = dict(os.environ, PYTHONPATH=str(source / "src"))
+              completed = subprocess.run(command, cwd=root / "flagship", env=env,
+                                         check=True, capture_output=True)
+              coverage = json.loads(completed.stdout)["jenkins"]["coverage"]
+              rows = {row["rule"]: row for row in coverage}
+              results.append([rows[rule] for rule in rules])
+              print(label, "publish template:", ", ".join(rule + "=" + rows[rule]["status"] for rule in rules))
+          assert results[0] == results[1], "Publish template coverage changed"
           PY
       - name: Run the full combined acceptance suite
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
