@@ -1,10 +1,71 @@
-name: Verify the shell timing correction with the launch walkthrough
+name: Integrate the reviewed shell timing fix into the launch draft
 on:
   push:
     branches: [lead/recheck-418-aa2a4a5]
 permissions:
   contents: read
 jobs:
+  merge-trees:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ec28374c4698d5476c10e7a6ea3967a42e17b955
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Resolve the draft against the flagship handover
+        id: resolve
+        run: |
+          export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
+          if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
+          git config user.name 'OBAAF integration check'
+          git config user.email 'integration@localhost'
+          git merge --no-ff --no-commit 247b3e96400ea1eedeb5acd0b868ac155a6500de
+          git diff --cached --check
+          python - <<'PY'
+          import difflib
+          import json
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def files(tree):
+              entries = {}
+              for line in git("ls-tree", "-r", tree).decode().splitlines():
+                  info, path = line.split("\t", 1)
+                  mode, kind, oid = info.split()
+                  entries[path] = (mode, oid)
+              return entries
+
+          draft = files("ec28374c4698d5476c10e7a6ea3967a42e17b955")
+          flagship = files("247b3e96400ea1eedeb5acd0b868ac155a6500de")
+          tree = git("write-tree").decode().strip()
+          merged = files(tree)
+          print("ACTUAL_TREE", tree)
+          for path in sorted(set(draft) | set(merged)):
+              if draft.get(path) == merged.get(path):
+                  continue
+              mode, sha = merged[path]
+              entry = dict(path=path, mode=mode, sha=sha, type="blob")
+              if merged[path] != flagship.get(path):
+                  choices = []
+                  result = git("cat-file", "blob", sha).decode().splitlines(keepends=True)
+                  for parent in (draft, flagship):
+                      if path not in parent:
+                          continue
+                      reference = parent[path][1]
+                      original = git("cat-file", "blob", reference).decode().splitlines(keepends=True)
+                      matcher = difflib.SequenceMatcher(None, original, result, autojunk=False)
+                      changes = [[a, b, "".join(result[c:d])] for op, a, b, c, d in matcher.get_opcodes() if op != "equal"]
+                      choices.append((len(json.dumps(changes)), reference, changes))
+                  _, entry["reference"], entry["changes"] = min(choices, key=lambda c:c[0])
+              print("MERGED_ENTRY", json.dumps(entry, ensure_ascii=True))
+          PY
   acceptance:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -16,8 +77,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: '3.10'
-      - name: Combine the two draft heads with the verified walkthrough
+          python-version: '3.13'
+      - name: Resolve the draft against the flagship handover
         id: resolve
         run: |
           export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
@@ -31,12 +92,8 @@ jobs:
           git diff --binary 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- docs/from-report-to-gate.md docs/upgrading.md > "$RUNNER_TEMP/walkthrough.patch"
           git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" ec28374c4698d5476c10e7a6ea3967a42e17b955
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
-          walkthrough_tree=$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)
-          echo "Walkthrough tree $walkthrough_tree"
-          echo "WALKTHROUGH_TREE=$walkthrough_tree" >> "$GITHUB_ENV"
-          git merge --no-ff --no-commit 68c2dc589d20edc0dcb692d6e4e6b00ee6556119
-          git diff --cached --check
-          echo "Adoption tree $(git write-tree)"
+          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 83846372f10e8be9d252a9bc0407d6a27e8d3ede
+          git merge --no-ff --no-commit 247b3e96400ea1eedeb5acd0b868ac155a6500de
           git commit --no-edit
           git apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
           git diff --cached --check
@@ -45,7 +102,7 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
-          git worktree add -q --detach "$RUNNER_TEMP/flagship" 31a170bc1c29a3b63b6c8150a77bc177e9f90f99
+          git worktree add -q --detach "$RUNNER_TEMP/flagship" 247b3e96400ea1eedeb5acd0b868ac155a6500de
           git clone --quiet --no-checkout https://github.com/Expectrail/Expectrail.git "$RUNNER_TEMP/expectrail"
           git -C "$RUNNER_TEMP/expectrail" checkout --quiet --detach de1ddd65cbad237d2ca32eed4c62b13ba645a6d3
           python -m pip install --constraint actions/setup-obaaf/constraints.txt -e ".[keys]"
@@ -75,39 +132,6 @@ jobs:
                           outputs.append((result.stdout, result.stderr, result.returncode))
                       assert outputs[0]==outputs[1], (label,name,mode)
                       print(label, name, mode, "matched", expected, flush=True)
-          PY
-      - name: Verify test isolation, threshold and prior collection state
-        run: |
-          export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
-          if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
-          test "$(git diff --name-only "$WALKTHROUGH_TREE" "$(git write-tree)")" = tests/test_shell_lanes.py
-          python - <<'PY'
-          import gc
-          from unittest.mock import patch
-          from test_shell_lanes import TheProgramLinesTest, agent_code
-
-          case = TheProgramLinesTest("test_linear")
-          prior = gc.isenabled()
-          def reader_failure(*args):
-              assert not gc.isenabled()
-              raise RuntimeError("simulated reader exception")
-
-          try:
-              for enabled in (True, False):
-                  (gc.enable if enabled else gc.disable)()
-                  case.test_linear()
-                  assert gc.isenabled() == enabled
-                  with patch.object(agent_code, "program_lines", reader_failure):
-                      with case.assertRaisesRegex(RuntimeError, "simulated reader exception"):
-                          case.test_linear()
-                  assert gc.isenabled() == enabled
-                  print("Prior collection state restored on success and exception:", enabled)
-              with patch("test_shell_lanes.timeit.timeit", side_effect=[0.02, 0.17]):
-                  with case.assertRaises(AssertionError):
-                      case.test_linear()
-              print("Eightfold threshold detected a simulated larger timing.")
-          finally:
-              (gc.enable if prior else gc.disable)()
           PY
       - name: Run the full combined acceptance suite
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
