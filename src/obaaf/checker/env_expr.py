@@ -710,9 +710,10 @@ class _Reader:
                             parsed = None           # GitHub fails the step: nothing runs
                             # The runner's reader also takes a string in single quotes and leaves what follows the
                             # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
-                            # anywhere in it counts (a regular expression, so a long value aliased into many steps
-                            # costs what it did; the fourth review of slice 2d.30 measured a reader in Python at 4 to
-                            # 7 times the time). A lone surrogate such a text makes is not looked for.
+                            # anywhere in it counts, by a regular expression (a reader in Python took 4 to 7 times as
+                            # long on a long value aliased into many steps; the expression is near the old cost except
+                            # on a value of many backslashes, D-156). A lone surrogate such a text makes is not looked
+                            # for.
                             if _JSON_NUL_ESCAPE.search(value):
                                 parsed = _HOLDS_UNREADABLE
                         memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
