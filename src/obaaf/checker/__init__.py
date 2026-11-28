@@ -264,9 +264,10 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
                 text = script.read(200_000)
         except (OSError, RuntimeError):
             continue
-        # Bash drops a NUL byte from a script after its first line and dash anywhere, so `cla\0ude` runs
-        # `claude` (flagship slice 2d.30, #429). The widest reading drops every one; bash refuses a script with
-        # one in its first 80 bytes, in which nothing runs, so reading that one as dropped finds no less.
+        # Bash drops a NUL byte from a script past its first lines and dash anywhere, so `cla\0ude` runs
+        # `claude` (flagship slice 2d.30, #429). This is read for agents only, so the widest reading drops every
+        # one; bash refuses a script with one near its start, in which nothing runs, so dropping that one finds no
+        # less.
         text = text.replace("\0", "")
         found = wf_mod.matches_any(commands, text)
         if memo is not None:
@@ -1540,12 +1541,11 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
         # Flagship slice 2d.30 (#429): what `fromJSON` makes of each text its argument can give (an input, `env.X`,
         # `format(...)`, another `fromJSON`), where that is one JSON string with an escape in it, is a reading too, so
         # `fromJSON(inputs.tool)` given `'"cla\u0000ude"'` reads `claude`. A NUL it makes is dropped, as dash drops
-        # it from a script anywhere and bash after the first line, and a lone surrogate is read as U+FFFD, so a path
+        # it from a script anywhere and bash past its first lines, and a lone surrogate is read as U+FFFD, so a path
         # made of it can be asked about. The texts as given stay readings as well.
         inner = _token_values(toks[2:-1], inputs, folder, depth + 1, env, cut)
-        if inner is None:
-            return None
-        values = values + [text for text in map(_json_text, inner) if text is not None]
+        if inner is not None:       # nested past the depth followed: the readings below, as before
+            values = values + [text for text in map(_json_text, inner) if text is not None]
     # Under a scope written as one expression, what it reads from `env` may be any text (flagship slice 2d.19e), as
     # `env_expr` reads a workflow's own step: `toJSON(env.AGENT)`, `fromJSON(toJSON(env)).AGENT`, `env[inputs.k]`;
     # `hashFiles` gives a hash. Elsewhere it is read as empty, as before (giving every value there multiplied whole

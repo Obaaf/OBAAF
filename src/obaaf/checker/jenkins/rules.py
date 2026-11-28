@@ -1303,10 +1303,6 @@ class JenkinsRules:
             else:
                 if info.shell:
                     info.script, info.exprs, info.dynamic = script_parts(shell_script(call))
-                    # The script as the shell reads it: dash drops a NUL anywhere and bash after the first line, so
-                    # `sh "cla\u0000ude -p x"` runs `claude` (flagship slice 2d.30, #429). The Groovy text around
-                    # it keeps its NULs, as Groovy does.
-                    info.script = info.script.replace("\0", "")
                 info.ai = self._ai(info)
                 info.publish = self._publish(info)
                 info.verify = self._verify(info)
@@ -1469,9 +1465,10 @@ class JenkinsRules:
 
     def _read_script(self, rel: str) -> str | None:
         """A repository script a step runs, as `_read` reads it, with every NUL byte dropped: dash drops one from
-        a script anywhere and bash after the first line, so `cla\0ude` runs `claude` (flagship slice 2d.30, #429).
-        Bash refuses a script with one in its first 80 bytes, and then nothing runs, so dropping it finds no less.
-        Other files (a Dockerfile, a pod spec, a requirements file) are read as before."""
+        a script anywhere and bash past its first lines, so `cla\0ude` runs `claude` (flagship slice 2d.30, #429).
+        It is read for agents, installs, images and builds, which it can only add; bash refuses a script with one
+        near its start, and then nothing runs, so dropping that one too finds no less. Other files (a Dockerfile, a
+        pod spec, a requirements file) are read as before. A NUL in the Jenkinsfile itself is read as before (#437)."""
         text = self._read(rel)
         return text.replace("\0", "") if text else text
 

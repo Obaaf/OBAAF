@@ -27,26 +27,6 @@ class LimitExceeded(LexError):
     """A resource ceiling was reached: the file is reported as not analyzed, never as clean."""
 
 
-# Flagship slice 2d.30 (#429): a surrogate pair written as two escapes (`\uD83D\uDE80`) is the one character it is to
-# Java; a lone surrogate cannot be written as UTF-8, so a file that holds one is not read. A NUL stays in the text as
-# Groovy keeps it: `sh` drops it from the script it runs, which `JenkinsRules.classify` reads (dropping it here turned
-# `/\u0000/` into a comment and `env."CHANGE\u0000_ID"` into a test of `CHANGE_ID`, found by the review).
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
-
-
-def _joined_pairs(text: str) -> str:
-    """`text` with each high surrogate followed by a low one made the one character they are to UTF-16."""
-    if not _LONE_SURROGATE.search(text):
-        return text
-    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-
-
-def _lone_surrogate(char: str) -> str:
-    """Why a file that holds a lone surrogate `char` is not read, for a `LexError`."""
-    return (f"holds a lone surrogate (U+{ord(char):04X}), as written or through an escape; it cannot be written as "
-            "UTF-8, so the checker cannot tell what Jenkins makes of it; remove it")
-
-
 @dataclass(frozen=True)
 class Tok:
     kind: str                   # ident, num, str, op, nl, eof
@@ -107,11 +87,7 @@ class Lexer:
     def __init__(self, text: str, deadline: float | None = None):
         if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
             raise LimitExceeded(f"file exceeds {MAX_BYTES} bytes", 1, 1)
-        self.src = _joined_pairs(translate_unicode_escapes(text))
-        found = _LONE_SURROGATE.search(self.src)
-        if found:
-            before = self.src[:found.start()]
-            raise LexError(_lone_surrogate(found.group()), before.count("\n") + 1, found.start() - before.rfind("\n"))
+        self.src = translate_unicode_escapes(text)
         self.pos = 0
         self.line = 1
         self.col = 1
@@ -491,11 +467,6 @@ class Lexer:
             buf.append(self._advance())
         if buf or not parts:
             parts.append(("lit", "".join(buf)))
-        if any(kind == "lit" and _LONE_SURROGATE.search(text) for kind, text in parts):
-            parts = [(kind, _joined_pairs(text) if kind == "lit" else text) for kind, text in parts]
-            lone = next((m for kind, text in parts if kind == "lit" for m in [_LONE_SURROGATE.search(text)] if m), None)
-            if lone:
-                raise LexError(_lone_surrogate(lone.group()), line, col)
         return tuple(parts)
 
 

@@ -74,11 +74,11 @@ class Unread(Exception):
 
 
 # Flagship slice 2d.30 (#429): a NUL character or a lone surrogate that `fromJSON` gives (`"cla\u0000ude"`), which a
-# workflow's YAML cannot hold as it is. Bash drops a NUL from a script and dash anywhere, so the text is not what the
-# shell runs, and what the runner makes of either is not established.
+# workflow's YAML cannot hold as it is. Bash drops a NUL from a script past its first lines and dash anywhere, so the
+# text is not what the shell runs, and what the runner makes of either is not established.
 _UNREADABLE_JSON_TEXT = re.compile("[\0\ud800-\udfff]")
 _HOLDS_UNREADABLE = object()
-_JSON_NUL_ESCAPE = re.compile(r"\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
+_JSON_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")       # `\u0000` after an even number of backslashes
 
 
 def _holds_unreadable(value) -> bool:
@@ -709,8 +709,17 @@ class _Reader:
                         except (ValueError, RecursionError):
                             parsed = None           # GitHub fails the step: nothing runs
                             # The runner's reader also takes a string in single quotes and leaves what follows the
-                            # first value unread, so a `\u0000` that strict JSON refuses may still make a NUL.
-                            if _JSON_NUL_ESCAPE.search(value):
+                            # first value unread, so a text strict JSON refuses may still make a NUL: read a string as
+                            # that reader does (here: `rules` imports this module), and in anything else look for a
+                            # `\u0000` escape.
+                            from obaaf.checker.rules import WorkflowRules
+                            lenient = WorkflowRules._json_text(value) if value.lstrip()[:1] in ("'", '"') else None
+                            if lenient is not None:
+                                lenient = lenient.encode("utf-16-le", "surrogatepass").decode("utf-16-le",
+                                                                                              "surrogatepass")
+                                if _UNREADABLE_JSON_TEXT.search(lenient):
+                                    parsed = _HOLDS_UNREADABLE
+                            elif _JSON_NUL_ESCAPE.search(value):
                                 parsed = _HOLDS_UNREADABLE
                         memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
                                        else parsed)

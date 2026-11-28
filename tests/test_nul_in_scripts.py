@@ -6,8 +6,8 @@ YAML refuses both as written, but a double-quoted value can write either with an
 the job was `trusted (default)`, in no agent lane, with no agent rule; and a path made of such text (`cp a\\0b`,
 `bash ./a\\ud800b.sh`) ended `obaaf check` and `--lanes` in a traceback. What GitHub's runner and other programs
 make of one is not established, so a workflow or action file that holds one is an error, which fails the check. A
-repository script a step runs, a Jenkinsfile and what `fromJSON` makes of a local action's input are read as bash and
-dash read a script, with every NUL dropped.
+repository script a step runs and what `fromJSON` makes of a local action's input are read as bash and dash read a script, with
+every NUL dropped. A NUL in a Jenkinsfile is read as before (#437).
 """
 
 import random
@@ -244,6 +244,25 @@ class FromJsonTest(unittest.TestCase):
             self.assertIn("gives fromJSON text that makes a NUL character", errors[0])
             self.assertEqual(len(errors_of(checker.check(root))), 1)
 
+    def test_a_surrogate_pair_or_an_escaped_backslash_is_no_error(self):
+        # Found by the third review: the first form of the lenient check took these for a NUL or a lone surrogate.
+        with TempDir() as tmp:
+            for value in ("'{\"m\":\"\\ud83d\\ude00\",}'", "'\"\\ud83d\\ude00\" // greeting'",
+                          "'\"\\\\u0000\" x'", "'\"\\ud83d\\ude00\"'"):
+                with self.subTest(value=value):
+                    step = "      - run: echo ${{ fromJSON(env.A) }}\n"
+                    root = repo(tmp, {".github/workflows/w.yml": workflow(step, on="push", env=f"    env:\n      A: {value}\n")})
+                    self.assertEqual(checker.check(root).errors, [])
+
+    def test_a_nul_the_runner_reader_would_make_is_an_error(self):
+        # Single quotes and text after the string, which strict JSON refuses and the runner's reader takes.
+        with TempDir() as tmp:
+            for value in ("\"'cla\\\\u0000ude'\"", "'\"cla\\u0000ude\" x'", "'{\"m\":\"cla\\u0000ude\",}'"):
+                with self.subTest(value=value):
+                    step = "      - run: |\n          echo hi\n          ${{ fromJSON(env.A) }} -p x\n"
+                    root = repo(tmp, {".github/workflows/w.yml": workflow(step, env=KEY + f"      A: {value}\n")})
+                    self.assertEqual(len(errors_of(checker.check(root))), 1)
+
     def test_the_same_without_the_nul_is_an_agent_job(self):
         step = "      - run: |\n          echo hi\n          ${{ fromJSON(env.A) }} --dangerously-skip-permissions -p x\n"
         env = KEY + "      A: '\"claude\"'\n"
@@ -362,22 +381,18 @@ class JenkinsfileTest(unittest.TestCase):
                 "        withCredentials([string(credentialsId: 'k', variable: 'ANTHROPIC_API_KEY')]) {{\n"
                 "          {step}\n        }}\n      }}\n    }}\n  }}\n}}\n")
 
-    def test_a_nul_in_a_jenkinsfile_hides_no_agent(self):
-        # Groovy keeps the NUL in the string and `sh` drops it, so each of these runs `claude`.
-        steps = {
-            "\\u0000 escape": 'sh "echo hi\\ncla\\u0000ude --dangerously-skip-permissions -p x"',
-            "\\uu0000 escape": "sh 'cla\\uu0000ude -p x'",
-            "\\0 octal": "sh 'echo hi\\ncla\\0ude -p x'",
-            "\\000 octal": 'sh """\necho hi\ncla\\000ude -p x\n"""',
-            "as written": 'sh """\necho hi\ncla\0ude -p x\n"""',
-        }
+    def test_a_nul_in_a_shebang_does_not_clear_the_release_checks(self):
+        # Found by the third review: dropping the NUL in `#!/bin/sh -\u0000e` read the line as `sh -e`, so the
+        # release checks counted; the kernel cuts the option at the NUL, so dash runs without `-e` and a failed
+        # check does not stop the step. The Jenkinsfile's NULs are read as before this slice (#437).
+        text = ("pipeline {\n  agent any\n  stages {\n    stage('Verify') {\n      steps {\n"
+                "        sh \"#!/bin/sh -\\u0000e\\nobaaf verify release --policy p.yaml --artifacts dist --approvals a.json "
+                "--repo-dir . --source-revision 0123456789abcdef0123456789abcdef01234567\\necho done\"\n"
+                "      }\n    }\n    stage('Publish') {\n      steps {\n        sh 'npm publish'\n      }\n    }\n  }\n}\n")
         with TempDir() as tmp:
-            for case, step in steps.items():
-                with self.subTest(case=case):
-                    root, result = self.check(tmp, self.PIPELINE.format(step=step))
-                    self.assertEqual(errors_of(result, "Jenkinsfile"), [], case)
-                    rows = checker.lanes(root)
-                    self.assertEqual([lane for _, _, lane, _ in rows], ["agent"], (case, rows))
+            _, result = self.check(tmp, text)
+            self.assertTrue({"OBAAF-JEN-011", "OBAAF-JEN-012"} <= {f.rule for f in result.findings},
+                            sorted({f.rule for f in result.findings}))
 
     def test_a_nul_where_no_shell_runs_it_is_no_error(self):
         # `git ls-files -z` output split on NUL: an ordinary Groovy idiom (found by the review).
@@ -403,12 +418,9 @@ class JenkinsfileTest(unittest.TestCase):
             self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["untrusted"])
             self.assertIn("OBAAF-JEN-001", {f.rule for f in result.findings})
 
-    def test_a_lone_surrogate_is_an_error_and_a_pair_is_one_character(self):
+    def test_a_surrogate_pair_is_read_as_before(self):
+        # Found by the first review: making surrogates errors failed an ordinary `echo "\uD83D\uDE80 deployed"`.
         with TempDir() as tmp:
-            _, result = self.check(tmp, self.PIPELINE.format(step="sh 'bash ./a\\uD800b.sh'"))
-            found = errors_of(result, "Jenkinsfile")
-            self.assertEqual(len(found), 1, result.errors)
-            self.assertIn("cannot be read: line 7: holds a lone surrogate (U+D800)", found[0])
             _, result = self.check(tmp, self.PIPELINE.format(step='echo "\\uD83D\\uDE80 deployed"'))
             self.assertEqual(errors_of(result, "Jenkinsfile"), [])
 
@@ -431,13 +443,10 @@ class JenkinsfileTest(unittest.TestCase):
             self.assertEqual(result.errors, [])
             self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["agent"])
 
-    def test_the_lexer_keeps_a_nul_and_names_the_line_of_a_lone_surrogate(self):
-        # Groovy keeps a NUL in a string; only the shell's reading of a script drops it.
+    def test_the_lexer_keeps_a_nul(self):
+        # Groovy keeps a NUL in a string, as the lexer did before this slice.
         tokens = jenkins_lexer.tokenize("a\nb\nc 'x\\u0000y\\0z'\n")
         self.assertIn(("lit", "x\0y\0z"), [part for tok in tokens for part in tok.parts])
-        with self.assertRaises(jenkins_lexer.LexError) as raised:
-            jenkins_lexer.tokenize("a\nb\nc 'x\\uDC00'\n")
-        self.assertEqual(raised.exception.line, 3)
 
 
 class FirewallPolicyTest(unittest.TestCase):
