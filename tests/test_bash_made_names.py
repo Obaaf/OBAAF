@@ -148,6 +148,14 @@ REVIEW_FORMS = {
     "a here-string given to a read loop": 'L=claude; while read -r t; do $t -p x; done <<< "$L"',
     "a for loop piped into bash": "for i in 1; do echo 'cla$\"\"ude -p x'; done | bash",
     "an if piped into bash": "if true; then echo 'cla$\"\"ude -p x'; fi | bash",
+    # The fourth pass: options kept in a variable (F1), an unquoted heredoc's expansions (F2), `unset`.
+    "a wrapper's options in a variable": 'FLAGS="-u HOME"; AG=claude; env $FLAGS "$AG" -p x',
+    "a wrapper's options in a variable, a made name": 'E="-u HOME"; env $E cla$\'\'ude -p x',
+    "a made wrapper and its options in variables": "S=env; F=-u; $S $F HOME cla$''ude -p x",
+    "a duration's options in a variable": 'TO_ARGS="-k 5"; timeout $TO_ARGS 60 cla$\'\'ude -p x',
+    "an unquoted heredoc given to a read loop": "AG=claude; while read -r t; do $t -p x; done <<EOF\n$AG\nEOF",
+    "an unquoted heredoc given to read": "AG=claude; read -r t <<EOF\n$AG\nEOF\n$t -p x",
+    "a prefix unset": "DRY=echo; unset DRY; AG=claude; $DRY $AG -p x",
     "a group late in a long script": "".join(f"echo l{n} >/dev/null\n" for n in range(300)) +
                                      "{ echo 'cla$\"\"ude -p x'; } | bash",
 }
@@ -166,6 +174,9 @@ RUNNER_FORMS = {
     "su -c": "su -c 'cla$\"\"ude -p x' runner",
     "a duration after an empty option": "timeout $TO_OPTS 60 cla$''ude -p x",
     "a wrapper's path from command -v": '"$(command -v timeout)" 60 cla$\'\'ude -p x',
+    "sudo's options in a variable": 'SUDO_FLAGS="-E"; AG=claude; sudo $SUDO_FLAGS "$AG" -p x',
+    "npx's options in a variable": "NPX_FLAGS=--yes; npx $NPX_FLAGS @anthropic-ai/claude$''-code -p x",
+    "npx -c": "npx -y -c 'cla$\"\"ude -p x'",
 }
 
 # Ordinary scripts that run no agent: they stay out of the agent lane.

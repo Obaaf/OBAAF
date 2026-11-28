@@ -24,13 +24,15 @@ agent's package name after `npx`). The lanes match the agent patterns at the sta
   which is one word even when empty); and in the command a wrapper or a package runner runs, after its own options,
   their values (`_VALUE_OPTIONS`, `_RUNNER_VALUE_OPTIONS`) and the words it takes first (`sudo -u u $AG`, `timeout 60
   $AG`, `conda run -n base $AG`, `pnpm --filter web exec $AG`, `find -exec $AG`; `_operand`), the wrapper written or
-  a value (`$SUDO $AG`, `"${SUDO[@]}" $AG`). The wrapped program's own arguments are not names (`node eval.js
-  --provider "$p"`). `script -c` and `su -c` run their string as a shell's `-c` does.
+  a value (`$SUDO $AG`, `"${SUDO[@]}" $AG`), its options written or in a value (`sudo $SUDO_FLAGS $AG`,
+  `timeout $TO_ARGS 60 $AG`). The wrapped program's own arguments are not names (`node eval.js --provider "$p"`).
+  `script -c`, `su -c` and `npx -c` run their string as a shell's `-c` does. `unset NAME` makes it nothing.
 - **Values.** An expansion in the name is each value it may have: nothing; each value the step's `env` gives the name;
   each value the script gives it (`NAME=value` and `+=` anywhere, `export`, `local`, `readonly` and `declare`
   included, with `-l` and `-u`, and `-n` references; an array's words and keys, `a+=(...)`; `for NAME in ...`;
   `read`, `mapfile` and `readarray` from their own heredoc, here-string or process substitution, from a pipe, or
-  from what the loop or group they are in is given (`done <<EOF`); `printf -v NAME`; `${NAME:=...}`; `BASH_REMATCH` from `[[ ... =~ ... ]]`; `$_` from a command's last
+  from what the loop or group they are in is given (`done <<EOF`), a here-string's and an unquoted heredoc's
+  expansions worked out (`given_values`); `printf -v NAME`; `${NAME:=...}`; `BASH_REMATCH` from `[[ ... =~ ... ]]`; `$_` from a command's last
   word); positional parameters from `bash -c '...' arg0 arg1`, `set --`, a call of a function the script defines and,
   where it defines `command_not_found_handle`, every command (each word as written); and what `echo`, `printf` or
   `cat` of a heredoc print in a command substitution. `${N:-w}`, `${N:+w}`, `${N#p}`, `${N%p}`, `${N/p/r}`,
@@ -156,6 +158,7 @@ _MADE: dict = {}
 _FED = "\x00fed"            # an assignment that stands for what the script's loops are given (`fed_values`)
 _OUTPUT = "\x00output:"     # one that stands for what a process substitution prints
 _PIPED = "\x00piped:"       # one that stands for what a pipe gives a `read`
+_GIVEN = "\x00given:"       # one that stands for a heredoc or here-string (`given_values`)
 _DIGITS_RE = re.compile(r"[0-9]+\Z")
 
 
@@ -273,6 +276,7 @@ class _Reader:
         self.fed: list = []             # every heredoc's and here-string's text, for a `read` given none of its own
         self._fed: list | None = None
         self.fed_inners: list = []      # the process substitutions a loop or a group reads (`done < <(...)`)
+        self.given: list = []           # (kind, body, quoted) of each heredoc or here-string a `read` or a loop reads
         self.pipes: list = []           # (command, script) of each `read` whose input is a pipe
         self.cased: set = set()          # names given `declare -l` or `-u`: their values in either case
         self.keys: dict = {}             # an associative array's keys, for `${!m[@]}`
@@ -307,7 +311,7 @@ class _Reader:
             for command in self.commands(t):
                 # What a loop or a group is given (`done <<EOF`, `done < <(...)`): what a `read` in it may take.
                 if command.words and _literal(command.words[0]) in ("done", "}", ")", "fi", "esac"):
-                    self.fed.extend(_body(kind, body, flag) for kind, body, flag in command.stdin)
+                    self.fed.extend(self.given_marker(kind, body, flag) for kind, body, flag in command.stdin)
                     self.fed_inners.extend(inner for w in command.words if w.redirect for inner in w.inner)
         for t, positional in texts.items():
             self.collect(t, positional)
@@ -353,16 +357,16 @@ class _Reader:
             w = words[i]
             names = self.word_names(w, valued)
             out.append((i, names))
-            # The words after it as `_operand` reads them: one bash makes stands as a word, unless it may make none.
-            rest = [("" if valued and self.may_vanish(x) else _literal(x) or "\x01") if _made(x) else _literal(x)
-                    for x in words[i + 1:]]
+            # The words after it as `_operand` reads them, each with the index of its word (`at`).
+            rest, at = self.operand_words(words[i + 1:], valued)
             if not _made(w):
                 k = _operand([_literal(w), *rest])
                 if k is not None:
-                    todo.append(i + k)
+                    todo.append(i + 1 + at[k - 1])
                 if _base(_literal(w)) == "find":
                     # `find ... -exec cmd {} ;`: the word after each `-exec`.
-                    todo += [i + 2 + n for n, t in enumerate(rest[:-1]) if t in ("-exec", "-execdir", "-ok", "-okdir")]
+                    todo += [i + 2 + n for n, t in enumerate(_literal(x) for x in words[i + 1:-1])
+                             if t in ("-exec", "-execdir", "-ok", "-okdir")]
                 continue
             if not valued:
                 continue
@@ -377,10 +381,39 @@ class _Reader:
                     continue                    # the word is the name itself (`name_lines`)
                 k = _operand([*fields, *rest])
                 if k is not None and k >= len(fields):
-                    todo.append(i + 1 + k - len(fields))
+                    todo.append(i + 1 + at[k - len(fields)])
                 elif k is not None:
                     self.line(fields[k], " ".join([*fields[k + 1:], *rest]).replace("\x01", ""))
         return out
+
+    def operand_words(self, words: list, valued: bool) -> tuple:
+        """(texts, word indexes): the words after a command's name as `_operand` reads them. A word bash makes
+        stands as one word (`\x01`); as nothing where it may make none (`may_vanish`); and as its fields where each
+        text it may make is an option (`sudo $SUDO_FLAGS $AG`, `timeout $TO_ARGS 60 $AG`)."""
+        texts: list = []
+        at: list = []
+        for n, x in enumerate(words):
+            if not _made(x):
+                texts.append(_literal(x))
+                at.append(n)
+                continue
+            if not valued:
+                texts.append(_literal(x) or "\x01")
+                at.append(n)
+                continue
+            if self.may_vanish(x):
+                texts.append("")
+                at.append(n)
+                continue
+            made = [v for v in self.values(x)[:16] if v]
+            if made and all(v.lstrip().startswith("-") for v in made):
+                fields = made[0].split() if not any(ch in x.shown for ch in "'\"") else [made[0]]
+                texts.extend(fields or [""])
+                at.extend([n] * max(len(fields), 1))
+                continue
+            texts.append(_literal(x) or "\x01")
+            at.append(n)
+        return texts, at
 
     def may_vanish(self, word) -> bool:
         """Whether a word bash makes may make no word at all, so that the next one is the command's name: `"$@"` or
@@ -409,7 +442,7 @@ class _Reader:
         if self.env.get(name) == "":
             return True
         for append, text in self.assigned.get(name, []):
-            if not append and text != _FED and not text.startswith((_OUTPUT, _PIPED)) and "" in self.text_values(text):
+            if not append and not text.startswith("\x00") and "" in self.text_values(text):
                 return True
         return False
 
@@ -456,11 +489,11 @@ class _Reader:
                 out.append((" ".join(_raw(w) for w in args), None, False))
                 if valued:
                     out += [(v, None, True) for v in self.joined_values(args)]
-            if names & {"script", "su", "runuser"}:
+            if names & {"script", "su", "runuser", "npx", "npm"}:
                 # `script -qec 'cmd' /dev/null`, `su -c 'cmd'`: a command line their shell runs.
                 for n, w in enumerate(rest[:-1]):
-                    if w.text in ("-c", "--command") or (re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w.text)
-                                                         and "script" in names):
+                    if w.text in ("-c", "--command", "--call") or (re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w.text)
+                                                                   and "script" in names):
                         out.append((_raw(rest[n + 1]), None, False))
                         if valued:
                             out += [(v, None, True) for v in self.joined_values(rest[n + 1:n + 2])]
@@ -584,15 +617,13 @@ class _Reader:
                         self.assigned.setdefault(rest[0].text, []).append((False, made.text))
             elif name in ("read", "mapfile", "readarray"):
                 names = [w.text for w in rest if _NAME_RE.match(w.text)]
-                own = [_body(kind, b, flag) for kind, b, flag in command.stdin]
+                own = [self.given_marker(kind, b, flag) for kind, b, flag in command.stdin]
                 inners = [inner for w in command.words if w.redirect for inner in w.inner]
                 if command.piped:
                     self.pipes.append((command, text))
                 for target in names:
                     entries = self.assigned.setdefault(target, [])
-                    for body in own:
-                        self.spend(len(body))
-                        entries.extend((False, value) for value in _fields(body))
+                    entries.extend((False, marker) for marker in own)
                     # What a process substitution (`read t < <(echo claude)`) or a pipe (`echo claude | while read t`)
                     # gives it, worked out with the names' values; and, with no input of its own, what a loop or a
                     # group it is in is given (`done <<EOF`), once for the name however many `read`s there are.
@@ -617,6 +648,10 @@ class _Reader:
                     target = target.group(1) if target else (w.text if _NAME_RE.match(w.text) else None)
                     if target and ("l" in options or "u" in options):
                         self.cased.add(target)
+            if name == "unset":
+                for w in rest:
+                    if _NAME_RE.match(w.text):
+                        self.assigned.setdefault(w.text, []).append((False, ""))
             if name == "set" and rest and rest[0].text == "--":
                 self.positional.append([None, *(w.text for w in rest[1:])])
             elif name in ("alias",):
@@ -896,6 +931,10 @@ class _Reader:
                 if text == _FED:
                     for value in self.fed_values():
                         add(value)
+                elif text.startswith(_GIVEN):
+                    for given in self.given_values(int(text[len(_GIVEN):])):
+                        for value in _fields(given):
+                            add(value)
                 elif text.startswith(_OUTPUT):
                     for printed in self.inner_output(text[len(_OUTPUT):]):
                         for value in _fields(printed):
@@ -933,6 +972,23 @@ class _Reader:
         self.memo[name] = out
         return out
 
+    def given_marker(self, kind: str, body: str, quoted) -> str:
+        """A marker for a heredoc or here-string a command is given, whose values `given_values` works out."""
+        self.given.append((kind, body, quoted))
+        return _GIVEN + str(len(self.given) - 1)
+
+    def given_values(self, index: int) -> list:
+        """The texts a heredoc or here-string may be: a here-string's expansions, and an unquoted heredoc's, read as
+        bash reads them (as in double quotes), worked out (at most 8); a quoted heredoc as written."""
+        kind, body, quoted = self.given[index]
+        if kind == "heredoc" and not quoted and ("$" in body or "`" in body):
+            self.spend(len(body))
+            words = self.word_of('"' + body.replace('"', '\\"') + '"')
+            return self.text_values("".join(w.text for w in words))[:8] if words else [_body(kind, body, quoted)]
+        if kind == "herestring" and _HOLE in body:
+            return self.text_values(body)[:8]
+        return [_body(kind, body, quoted)]
+
     def fed_values(self) -> list:
         """What the script's loops and groups are given (`done <<EOF`, `done <<< ...`, `done < <(...)`, of the first
         256), and its fields: what a `read` given no input of its own may read. Worked out once."""
@@ -940,8 +996,8 @@ class _Reader:
             self._fed = []
             made: dict = {}
             printed = [v for inner in self.fed_inners[:256] for v in self.inner_output(inner)[:8]]
-            # A here-string's or an unquoted heredoc's expansions are worked out (`done <<< "$L"`).
-            given = [v for body in self.fed[:256] for v in (self.text_values(body)[:8] if _HOLE in body else [body])]
+            # A here-string's or an unquoted heredoc's expansions are worked out (`done <<< "$L"`, `done <<EOF`).
+            given = [v for marker in self.fed[:256] for v in self.given_values(int(marker[len(_GIVEN):]))]
             for body in [*given, *printed]:
                 for value in _fields(body):
                     if value not in made:
