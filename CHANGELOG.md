@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Names bash makes of a script's words no longer hide an agent
+
+Slice 2d.31, #434 (its first point); decision D-157, proposed. The lanes read a script as written, with quotes taken out. Bash makes more of a word than that, so `cla$''ude -p x`, `$'\x63laude' -p x`, `cla${NOPE}ude -p x`, `cla$(:)ude -p x`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x -p x` and `"$(echo claude)" -p x` each ran `claude` while its job, on `pull_request_target` with a model key, was `trusted (default)` with no agent rule.
+
+- **The lanes now also read the words bash makes of each script**: quotes and `$'...'` read, an expansion replaced by each value it may have (nothing for an unset name, each value the script gives a name it sets, what `echo`, `printf` or `cat` print in a command substitution), braces expanded, and command substitutions, quoted command lines, `eval` and heredocs read again as scripts. A repository script a step runs is read the same way.
+- **A gate can go red**: such a job is now an agent job and gets every agent rule. A script whose values put in would make a text past the checker's bound is an error of its file, as for `env` values (D-137).
+
+On this repository and on the first adopter the reports are byte-identical with `flagship` `07e8559`. **Not changed:** the rest of #434 (`fromJSON` and matrix values in a program's place, a script run from another folder, Groovy's computed strings, letter case).
+
 ### A NUL character in a workflow is an error, so it can no longer hide an agent
 
 Slice 2d.30, #429; decision D-156, proposed. YAML writes a NUL character only with an escape in a double-quoted value (`\0`, `\x00`, `\u0000`). Dash drops a NUL from a script anywhere, and bash past its first lines, so `run: "echo hi\ncla\0ude --dangerously-skip-permissions -p x"` runs `claude`. Before, every reader of the checker read `cla\0ude`: on `pull_request_target` with a model key, the job was `trusted (default)` and got no agent rule. A path made of such text (`cp a\0b dest`, `bash ./a\0b.sh`) ended `obaaf check` and `--lanes` in a traceback.

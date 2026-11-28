@@ -2505,6 +2505,13 @@ class Step:
                     ran[key] = [line for line in agent_code.program_lines(text_read, family, programs, packages)
                                 if matches_any(commands, line, anchored=True)][:1]
                 found.extend(ran[key])
+        # What bash makes of the words of each text read here (flagship slice 2d.31, #434): `cla$''ude`, `$'\\x63laude'`,
+        # `cla${NOPE}ude`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x`, `"$(echo claude)"`. Read
+        # for every step, whatever its shell, the widest way: in another shell or language the lines add nothing that
+        # is not a word of its text. Before, each of these was in no agent lane.
+        from obaaf.checker import bash_made
+        for text_read in dict.fromkeys(t for t in (own, worked, put) if t):
+            found.extend(bash_made.made_lines(text_read)[0])
         text = "\n".join(p for p in [own, worked if worked != own else None, probe, *found] if p)
         return _joined_readings(text)
 
@@ -2789,15 +2796,34 @@ class Step:
     @property
     def env_put_in_unread(self) -> bool:
         """Whether the step's `env` values, put into its command lines, make a text longer than the checker
-        reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16)."""
-        return self.env_put_in() is None
+        reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16); or
+        the words bash makes of them do (`bash_made.UNREAD`, flagship slice 2d.31)."""
+        return self.env_put_in() is None or self._bash_made_why() is not None
 
     @property
     def env_put_in_why(self) -> str | None:
         """Why `env_put_in` is None, as a finding or an error says it: the step's own bound
         (`ENV_PUT_IN_UNREAD`), its workflow's (`ENV_PUT_IN_WORKFLOW_UNREAD`) or, for a local action read for an
-        agent, the check's (`ENV_PUT_IN_ACTIONS_UNREAD`, flagship slice 2d.17); None when the text is made."""
-        return self._env_put_in_reading(self._command_text())[2]
+        agent, the check's (`ENV_PUT_IN_ACTIONS_UNREAD`, flagship slice 2d.17); or why the words bash makes of
+        its command lines were not all made (`bash_made.UNREAD`, flagship slice 2d.31); None when the text is
+        made."""
+        why = self._env_put_in_reading(self._command_text())[2]
+        return why if why is not None else self._bash_made_why()
+
+    def _bash_made_why(self) -> str | None:
+        """`bash_made.UNREAD` where the words bash makes of a text `agent_text` reads went past their bound, so that
+        an agent named in what was not made is not looked for (flagship slice 2d.31); None otherwise."""
+        own = self._command_text()
+        if not own:
+            return None
+        from obaaf.checker import bash_made
+        worked = self.env_expressions_text(own)
+        put = self._env_put_in_reading(own)[1]
+        for text_read in dict.fromkeys(t for t in (own, worked, put) if t):
+            why = bash_made.made_lines(text_read)[1]
+            if why is not None:
+                return why
+        return None
 
     @property
     def clean_action(self) -> str | None:

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 from obaaf import yamlutil
 from obaaf.catalog import Catalog, load
 from obaaf.checker import acceptance as acceptance_mod
+from obaaf.checker import bash_made
 from obaaf.checker import egress as egress_mod
 from obaaf.checker import env_expr
 from obaaf.checker import expr as expr_mod
@@ -269,7 +270,10 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
         # one; bash refuses a script with one near its start, in which nothing runs, so dropping that one finds no
         # less.
         text = text.replace("\0", "")
-        found = wf_mod.matches_any(commands, text)
+        # And with the words bash makes of it (flagship slice 2d.31, #434): `cla$''ude`, `x=claude; $x`. Past the
+        # reading's bound, what it made until then is read, as a script is read only to its first 200,000 characters.
+        found = wf_mod.matches_any(commands, text) or wf_mod.matches_any(
+            commands, "\n".join(bash_made.made_lines(text)[0]))
         if memo is not None:
             memo[("script", str(path))] = found
         if found:
