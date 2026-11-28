@@ -1407,7 +1407,13 @@ def _settle(settled: frozenset, scope) -> frozenset:
     for name, value in scope.items():
         if not isinstance(name, str) or env_expr._YAML12_SCALAR.fullmatch(name):
             continue
-        if env_expr._scalar_text(value) is None:
+        try:
+            text = env_expr._scalar_text(value)
+        except env_expr.Unread:
+            # A number too long to print (flagship slice 2d.29): the mapping sets the name, to a text the checker
+            # does not know, which `Env` refuses where an expression is worked out.
+            text = ""
+        if text is None:
             out.discard(name)
         else:
             out.add(name)

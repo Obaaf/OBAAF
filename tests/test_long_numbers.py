@@ -101,6 +101,24 @@ class ALongNumberEndsNoCheckInATracebackTest(unittest.TestCase):
         self.assertTrue(any("number too long for the checker to print" in e for e in result.errors), result.errors)
 
 
+    def test_a_local_action_under_an_env_written_as_one_expression(self):
+        # The review's a3: the names a nearer mapping sets (`_settle`) read the number's text, which raised.
+        text = ("on: pull_request_target\npermissions: {}\nenv: ${{ fromJSON(vars.E) }}\njobs:\n  a:\n"
+                f"    runs-on: ubuntu-latest\n    env:\n      N: {LONG}\n      AGENT: claude\n    steps:\n"
+                "      - uses: ./.github/actions/x\n        env:\n          Q: q\n        with:\n          a: b\n")
+        action = ("name: x\ninputs:\n  a:\n    default: ''\nruns:\n  using: composite\n  steps:\n"
+                  "    - run: ${{ env.AGENT }} -p hi ${{ inputs.a }}\n      shell: bash\n")
+        with TempDir() as tmp:
+            (tmp / ".github" / "workflows").mkdir(parents=True)
+            (tmp / ".github" / "workflows" / "w.yml").write_text(text, encoding="utf-8")
+            (tmp / ".github" / "actions" / "x").mkdir(parents=True)
+            (tmp / ".github" / "actions" / "x" / "action.yml").write_text(action, encoding="utf-8")
+            result = checker.check(tmp)
+            rows = checker.lanes(tmp, notes=[], errors=[], seen=[])
+        self.assertIn(("a", "agent"), {(job, lane) for _w, job, lane, _r in rows})
+        self.assertIn("OBAAF-GHA-020", {f.rule for f in result.findings})
+
+
 class PrintedTest(unittest.TestCase):
     """`printed` is `str` wherever `str` prints, and prints a long integer in hexadecimal anywhere in a value."""
 
