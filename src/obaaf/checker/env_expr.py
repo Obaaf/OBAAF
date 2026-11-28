@@ -78,6 +78,7 @@ class Unread(Exception):
 # shell runs, and what the runner makes of either is not established.
 _UNREADABLE_JSON_TEXT = re.compile("[\0\ud800-\udfff]")
 _HOLDS_UNREADABLE = object()
+_JSON_NUL_ESCAPE = re.compile(r"\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
 
 
 def _holds_unreadable(value) -> bool:
@@ -707,7 +708,12 @@ class _Reader:
                             parsed = json.loads(value)
                         except (ValueError, RecursionError):
                             parsed = None           # GitHub fails the step: nothing runs
-                        memo[value] = _HOLDS_UNREADABLE if _holds_unreadable(parsed) else parsed
+                            # The runner's reader also takes a string in single quotes and leaves what follows the
+                            # first value unread, so a `\u0000` that strict JSON refuses may still make a NUL.
+                            if _JSON_NUL_ESCAPE.search(value):
+                                parsed = _HOLDS_UNREADABLE
+                        memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
+                                       else parsed)
                     if memo[value] is _HOLDS_UNREADABLE:
                         raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
                                      "`\\ud800`), which bash drops from a script and dash anywhere")

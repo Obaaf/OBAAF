@@ -1537,11 +1537,15 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
     names = _input_names(toks)
     values = list(inputs.values()) if "*" in names else [inputs.get(name, "") for name in names]
     if head[0] == "id" and head[1].lower() == "fromjson" and _wraps(toks[1:]):
-        # Flagship slice 2d.30 (#429): what `fromJSON` makes of a text that is one JSON string is a reading too, so
-        # `fromJSON(inputs.tool)` given `'"claude"'` or `'"cla\u0000ude"'` reads `claude`. A NUL it makes is dropped,
-        # as bash drops it from a script after the first line and dash anywhere, and a lone surrogate is read as
-        # U+FFFD, so a path made of it can be asked about; the text as given stays a reading as well.
-        values = values + [text for text in map(_json_text, values) if text is not None]
+        # Flagship slice 2d.30 (#429): what `fromJSON` makes of each text its argument can give (an input, `env.X`,
+        # `format(...)`, another `fromJSON`), where that is one JSON string with an escape in it, is a reading too, so
+        # `fromJSON(inputs.tool)` given `'"cla\u0000ude"'` reads `claude`. A NUL it makes is dropped, as dash drops
+        # it from a script anywhere and bash after the first line, and a lone surrogate is read as U+FFFD, so a path
+        # made of it can be asked about. The texts as given stay readings as well.
+        inner = _token_values(toks[2:-1], inputs, folder, depth + 1, env, cut)
+        if inner is None:
+            return None
+        values = values + [text for text in map(_json_text, inner) if text is not None]
     # Under a scope written as one expression, what it reads from `env` may be any text (flagship slice 2d.19e), as
     # `env_expr` reads a workflow's own step: `toJSON(env.AGENT)`, `fromJSON(toJSON(env)).AGENT`, `env[inputs.k]`;
     # `hashFiles` gives a hash. Elsewhere it is read as empty, as before (giving every value there multiplied whole
@@ -1559,15 +1563,14 @@ _LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 def _json_text(value: str) -> str | None:
-    """The text `fromJSON` makes of `value` when it is one JSON string, with a NUL dropped and a lone surrogate as
-    U+FFFD; None for anything else."""
-    if len(value) > LOCAL_ACTION_TEXT or not value.lstrip().startswith('"'):
+    """The text `fromJSON` makes of `value` where it is one JSON string with an escape in it, read as the runner's
+    reader reads it (`WorkflowRules._json_text`: double or single quotes, anything after the string not read), with
+    a NUL dropped and a lone surrogate as U+FFFD; None for anything else. A string with no escape is already read in
+    the text as given, whose quotes the widest reading takes out."""
+    if "\\" not in value or len(value) > LOCAL_ACTION_TEXT or value.lstrip(" \t\r\n")[:1] not in ("'", '"'):
         return None
-    try:
-        parsed = json.loads(value)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(parsed, str):
+    parsed = rules_mod.WorkflowRules._json_text(value)
+    if parsed is None:
         return None
     # Pairs a JSON text writes as two escapes are one character, as they are to UTF-16.
     parsed = parsed.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")

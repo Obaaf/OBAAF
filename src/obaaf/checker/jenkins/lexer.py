@@ -27,11 +27,10 @@ class LimitExceeded(LexError):
     """A resource ceiling was reached: the file is reported as not analyzed, never as clean."""
 
 
-# Flagship slice 2d.30 (#429): `sh` drops a NUL from the script it runs (dash anywhere, bash after the first line), so
-# `sh "cla\u0000ude -p x"` runs `claude`. A NUL in the source, as written or through an escape (`\u0000`, an octal
-# `\0`), is dropped, which is the widest reading: Groovy keeps it in a string, and a string that no shell runs
-# (`.split('\0')`) loses nothing the rules read. A surrogate pair written as two escapes is the one character it
-# is to Java; a lone surrogate cannot be written as UTF-8, so a file that holds one is not read.
+# Flagship slice 2d.30 (#429): a surrogate pair written as two escapes (`\uD83D\uDE80`) is the one character it is to
+# Java; a lone surrogate cannot be written as UTF-8, so a file that holds one is not read. A NUL stays in the text as
+# Groovy keeps it: `sh` drops it from the script it runs, which `JenkinsRules.classify` reads (dropping it here turned
+# `/\u0000/` into a comment and `env."CHANGE\u0000_ID"` into a test of `CHANGE_ID`, found by the review).
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -108,7 +107,7 @@ class Lexer:
     def __init__(self, text: str, deadline: float | None = None):
         if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
             raise LimitExceeded(f"file exceeds {MAX_BYTES} bytes", 1, 1)
-        self.src = _joined_pairs(translate_unicode_escapes(text)).replace("\0", "")
+        self.src = _joined_pairs(translate_unicode_escapes(text))
         found = _LONE_SURROGATE.search(self.src)
         if found:
             before = self.src[:found.start()]
@@ -468,9 +467,7 @@ class Lexer:
                 # (flagship slice 2d.2i; it was kept as a line end, which split `gpg \\n--import`).
                 if nxt == "u" and (m := _UNICODE_ESCAPE.match(src, self.pos)):
                     # \u0020 (and \uu0020) is the character it names (flagship slice 2d.2l: it was read as u0020).
-                    char = chr(int(m.group(1), 16))
-                    if char != "\0":           # dropped, as above (flagship slice 2d.30)
-                        buf.append(char)
+                    buf.append(chr(int(m.group(1), 16)))
                     self._advance(m.end() - self.pos)
                 elif nxt and nxt in "01234567":
                     # \120 is P: Groovy 2.4 reads \0 to \377 as an octal escape, as Java does (the review of #365:
@@ -481,8 +478,7 @@ class Lexer:
                             digits += self._advance()
                         else:
                             break
-                    if int(digits, 8):          # a NUL is dropped, as above (flagship slice 2d.30)
-                        buf.append(chr(int(digits, 8)))
+                    buf.append(chr(int(digits, 8)))
                 elif nxt != "\n":
                     buf.append({"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}.get(nxt, nxt))
                 continue

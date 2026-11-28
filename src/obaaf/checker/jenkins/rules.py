@@ -1303,6 +1303,10 @@ class JenkinsRules:
             else:
                 if info.shell:
                     info.script, info.exprs, info.dynamic = script_parts(shell_script(call))
+                    # The script as the shell reads it: dash drops a NUL anywhere and bash after the first line, so
+                    # `sh "cla\u0000ude -p x"` runs `claude` (flagship slice 2d.30, #429). The Groovy text around
+                    # it keeps its NULs, as Groovy does.
+                    info.script = info.script.replace("\0", "")
                 info.ai = self._ai(info)
                 info.publish = self._publish(info)
                 info.verify = self._verify(info)

@@ -265,6 +265,29 @@ class FromJsonTest(unittest.TestCase):
                     want = "agent" if "ud800" not in given else "trusted"
                     self.assertTrue(rows[0][2].startswith(want), rows)
 
+    def test_fromjson_in_a_local_action_read_through_its_argument(self):
+        # Found by the second review: the action step's own `env`, `fromJSON` of `fromJSON`, of `format(...)`, a string
+        # in single quotes and text after the string, as the runner's reader takes them.
+        cases = {
+            "own env": ("run: ${{ fromJSON(env.A) }} -p x\n      env:\n        A: '\"cla\\u0000ude\"'", None),
+            "twice": ("run: ${{ fromJSON(fromJSON(inputs.tool)) }} -p x", "'\"\\\"cla\\\\u0000ude\\\"\"'"),
+            "format": ("run: ${{ fromJSON(format('\"{0}\"', inputs.tool)) }} -p x", "'cla\\u0000ude'"),
+            "single quotes": ("run: ${{ fromJSON(inputs.tool) }} -p x", "\"'cla\\\\u0000ude'\""),
+            "text after": ("run: ${{ fromJSON(inputs.tool) }} -p x", "'\"cla\\u0000ude\" x'"),
+        }
+        with TempDir() as tmp:
+            for case, (run, given) in cases.items():
+                with self.subTest(case=case):
+                    action = ("inputs:\n  tool: {default: ''}\nruns:\n  using: composite\n  steps:\n"
+                              f"    - shell: bash\n      {run}\n")
+                    step = "      - uses: ./.github/actions/x\n"
+                    if given:
+                        step += f"        with:\n          tool: {given}\n"
+                    root = repo(tmp, {".github/workflows/w.yml": workflow(step),
+                                      ".github/actions/x/action.yml": action})
+                    rows = checker.lanes(root)
+                    self.assertEqual([lane for _, _, lane, _ in rows], ["agent"], (case, rows))
+
     def test_a_path_made_by_fromjson_is_no_traceback(self):
         action = ("inputs:\n  p: {}\nruns:\n  using: composite\n  steps:\n    - shell: bash\n"
                   "      run: cp ${{ fromJSON(inputs.p) }} d && bash d\n")
@@ -363,6 +386,23 @@ class JenkinsfileTest(unittest.TestCase):
             _, result = self.check(tmp, self.PIPELINE.format(step=step) + "// \\u0000 in a comment\n")
             self.assertEqual(errors_of(result, "Jenkinsfile"), [])
 
+    def test_a_nul_in_groovy_text_is_not_dropped(self):
+        # Found by the second review: dropping NULs from the whole source turned `/\u0000/` into a `//` comment that
+        # hid the next step, and `env."CHANGE\u0000_ID"`, which Jenkins never sets, into a test of CHANGE_ID.
+        hidden = ("node {\n  stage('Review') {\n"
+                  "    withCredentials([string(credentialsId: 'k', variable: 'ANTHROPIC_API_KEY')]) {\n"
+                  "      def r = /\\u0000/; sh 'claude -p x'\n      'pad'\n    }\n  }\n}\n")
+        test = ("node {\n  stage('Build') {\n    if (env.\"CHANGE\\u0000_ID\") {\n      echo 'pr'\n    } else {\n"
+                "      withCredentials([string(credentialsId: 'k', variable: 'K')]) {\n        sh './gradlew test'\n"
+                "      }\n    }\n  }\n}\n")
+        with TempDir() as tmp:
+            root, result = self.check(tmp, hidden)
+            self.assertEqual(result.errors, [])
+            self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["agent"])
+            root, result = self.check(tmp, test)
+            self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["untrusted"])
+            self.assertIn("OBAAF-JEN-001", {f.rule for f in result.findings})
+
     def test_a_lone_surrogate_is_an_error_and_a_pair_is_one_character(self):
         with TempDir() as tmp:
             _, result = self.check(tmp, self.PIPELINE.format(step="sh 'bash ./a\\uD800b.sh'"))
@@ -391,9 +431,10 @@ class JenkinsfileTest(unittest.TestCase):
             self.assertEqual(result.errors, [])
             self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["agent"])
 
-    def test_the_lexer_drops_a_nul_and_names_the_line_of_a_lone_surrogate(self):
+    def test_the_lexer_keeps_a_nul_and_names_the_line_of_a_lone_surrogate(self):
+        # Groovy keeps a NUL in a string; only the shell's reading of a script drops it.
         tokens = jenkins_lexer.tokenize("a\nb\nc 'x\\u0000y\\0z'\n")
-        self.assertIn(("lit", "xyz"), [part for tok in tokens for part in tok.parts])
+        self.assertIn(("lit", "x\0y\0z"), [part for tok in tokens for part in tok.parts])
         with self.assertRaises(jenkins_lexer.LexError) as raised:
             jenkins_lexer.tokenize("a\nb\nc 'x\\uDC00'\n")
         self.assertEqual(raised.exception.line, 3)
