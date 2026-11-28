@@ -18,8 +18,9 @@ workflows are written here and read through the command line; nothing in them is
 
 import json
 import random
-import time
+import timeit
 import unittest
+from functools import partial
 
 from helpers import TempDir
 from test_env_shell import checked
@@ -267,9 +268,10 @@ class TheProgramLinesTest(unittest.TestCase):
                 took = []
                 for n in (1500, 6000):
                     script = make(n)
-                    started = time.monotonic()
-                    agent_code.program_lines(script, family, programs, packages)
-                    took.append(time.monotonic() - started)
+                    read = partial(agent_code.program_lines, script, family, programs, packages)
+                    # A cyclic collection can scan objects retained by earlier tests in the suite.
+                    # timeit suspends cyclic collection for just this call and restores its prior state.
+                    took.append(timeit.timeit(read, number=1))
                 self.assertLess(took[1], 8 * max(took[0], 0.01), took)
 
 
