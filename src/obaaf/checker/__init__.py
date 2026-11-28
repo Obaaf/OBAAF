@@ -30,6 +30,7 @@ from obaaf import yamlutil
 from obaaf.catalog import Catalog, load
 from obaaf.checker import acceptance as acceptance_mod
 from obaaf.checker import artifact_consumers
+from obaaf.checker import bash_made
 from obaaf.checker import egress as egress_mod
 from obaaf.checker import env_expr
 from obaaf.checker import expr as expr_mod
@@ -238,25 +239,29 @@ def _agent_via_script(job, root: Path, commands: list) -> str | None:
         run = step.run
         if step.confines and isinstance(step.with_.get("run"), str):
             run = step.with_["run"]     # the command OBAAF's egress action runs
-        tok = _script_with_agent(root, run, commands)
+        tok = _script_with_agent(root, run, commands, env=step.run_env)
         if tok:
             job.agent_script_steps.add(step.index)
             found = found or f"runs an agent in the script {tok}"
     return found
 
 
-def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None = None) -> str | None:
+def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None = None,
+                       env: dict | None = None) -> str | None:
     """The first repository script a `run` text calls in which an agent CLI is found, by its path
     relative to `root`, or None. Only scripts readable under `root` are read; with `memo`, each script
-    is searched once (local actions read many times call the same scripts)."""
+    is searched once for each `env` (local actions read many times call the same scripts). `env`: the
+    step's environment, whose text values the script's names may hold (flagship slice 2d.31)."""
     root_r = root.resolve()
+    env = {k: v for k, v in (env or {}).items() if isinstance(k, str) and isinstance(v, str)}
+    env_key = tuple(sorted(env.items()))
     for tok in _script_targets(run) + _copied_script_targets(run, root_r):
         try:
             path = (root / tok).resolve()
             if path != root_r and root_r not in path.parents:
                 continue
-            if memo is not None and ("script", str(path)) in memo:
-                if memo[("script", str(path))]:
+            if memo is not None and ("script", str(path), env_key) in memo:
+                if memo[("script", str(path), env_key)]:
                     return tok
                 continue
             if not path.is_file():
@@ -270,9 +275,17 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
         # one; bash refuses a script with one near its start, in which nothing runs, so dropping that one finds no
         # less.
         text = text.replace("\0", "")
+        # And with the names bash makes of its commands (flagship slice 2d.31, #434): `cla$''ude`, `x=claude; $x`,
+        # `"$AGENT"` with the step's `env`. A script the reading could not finish within its bound counts as one that
+        # runs an agent: what was not read may name one, and a repository script has no file of its own for an error
+        # to name.
         found = wf_mod.matches_any(commands, text)
+        if not found:
+            lines, why = bash_made.made_lines(text, env, wf_mod._agent_program_names()[0])
+            signature = tuple((p.pattern, p.flags) for p in commands)
+            found = why is not None or bool(wf_mod._made_hits(lines, signature, commands))
         if memo is not None:
-            memo[("script", str(path))] = found
+            memo[("script", str(path), env_key)] = found
         if found:
             return tok
     return None
@@ -1944,7 +1957,7 @@ def _expand_variables(run: str, env: dict, problems: list) -> str:
 
 
 def _action_folder_script(root: Path, folder: str, run: str, workdir, commands: list,
-                          memo: dict | None = None) -> str | None:
+                          memo: dict | None = None, env: dict | None = None) -> str | None:
     """A script that `run` names relative to the action's own folder, or a folder under it, when the
     step's `working-directory` is there or its script changes to it (`cd "$GITHUB_ACTION_PATH"`, with
     `cd`'s options or `pushd`), in which an agent CLI is found."""
@@ -1967,7 +1980,7 @@ def _action_folder_script(root: Path, folder: str, run: str, workdir, commands: 
             continue
         if root_r not in path.parents:
             continue
-        tok = _script_with_agent(root / where, run, commands, memo)
+        tok = _script_with_agent(root / where, run, commands, memo, env)
         if tok:
             return f"{where}/{tok}"
     return None
@@ -2190,8 +2203,8 @@ def _agent_in_local_action(root: Path, uses: str, actions: "wf_mod.AgentActions"
                 expand_problems: list = []
                 run = _ACTION_PATH_VAR_RE.sub(f"./{folder}", _expand_variables(step.run, step.env, expand_problems))
                 out.unread.extend((shown, f"step {number}: {problem}") for problem in expand_problems)
-                tok = _script_with_agent(root, run, commands, cache) or _action_folder_script(
-                    root, folder, run, step.raw.get("working-directory"), commands, cache)
+                tok = _script_with_agent(root, run, commands, cache, step.run_env) or _action_folder_script(
+                    root, folder, run, step.raw.get("working-directory"), commands, cache, step.run_env)
                 if tok:
                     out.agent = f"runs an agent in the script {tok}, from {where}"
             if out.agent is None and unread_put_in:

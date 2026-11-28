@@ -2505,6 +2505,12 @@ class Step:
                     ran[key] = [line for line in agent_code.program_lines(text_read, family, programs, packages)
                                 if matches_any(commands, line, anchored=True)][:1]
                 found.extend(ran[key])
+        # What bash makes of the words of each text read here (flagship slice 2d.31, #434): `cla$''ude`, `$'\\x63laude'`,
+        # `cla${NOPE}ude`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x`, `"$(echo claude)"`, with the
+        # `env` the step runs with. Before, each of these was in no agent lane. Not for a step only PowerShell or cmd
+        # runs, which read `$` and quotes otherwise (2d.25, 2d.27a read those shells).
+        for text_read in self._bash_texts(own, worked, put):
+            found.extend(_made_hits(self._bash_made(text_read)[0], patterns_key(), commands))
         text = "\n".join(p for p in [own, worked if worked != own else None, probe, *found] if p)
         return _joined_readings(text)
 
@@ -2789,15 +2795,49 @@ class Step:
     @property
     def env_put_in_unread(self) -> bool:
         """Whether the step's `env` values, put into its command lines, make a text longer than the checker
-        reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16)."""
-        return self.env_put_in() is None
+        reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16); or
+        the words bash makes of them do (`bash_made.UNREAD`, flagship slice 2d.31)."""
+        return self.env_put_in() is None or self._bash_made_why() is not None
 
     @property
     def env_put_in_why(self) -> str | None:
         """Why `env_put_in` is None, as a finding or an error says it: the step's own bound
         (`ENV_PUT_IN_UNREAD`), its workflow's (`ENV_PUT_IN_WORKFLOW_UNREAD`) or, for a local action read for an
-        agent, the check's (`ENV_PUT_IN_ACTIONS_UNREAD`, flagship slice 2d.17); None when the text is made."""
-        return self._env_put_in_reading(self._command_text())[2]
+        agent, the check's (`ENV_PUT_IN_ACTIONS_UNREAD`, flagship slice 2d.17); or why the words bash makes of
+        its command lines were not all made (`bash_made.UNREAD`, flagship slice 2d.31); None when the text is
+        made."""
+        why = self._env_put_in_reading(self._command_text())[2]
+        return why if why is not None else self._bash_made_why()
+
+    def _bash_texts(self, own, worked, put) -> list:
+        """The texts `agent_text` reads that bash may run, for `bash_made` (flagship slice 2d.31): `own` and
+        `worked` where they are texts, unless the step's `run` is given to PowerShell or cmd only (its `shell`,
+        or a Windows runner with no other)."""
+        if self.run and self.shell_family() is not None and not (
+                shell_env.explicit_shell(self.raw, self.inherited) is None
+                and "bash" in shell_env.runner_shells(self.job)):
+            return []
+        # `put` is `own` with the step's `env` put in, which `_bash_made` gives the reading as its names' values.
+        return list(dict.fromkeys(t for t in (own, worked) if t))
+
+    def _bash_made(self, text: str) -> tuple:
+        from obaaf.checker import bash_made
+        env = {k: v for k, v in self.run_env.items() if isinstance(k, str) and isinstance(v, str)}
+        return bash_made.made_lines(text, env, _agent_program_names()[0])
+
+    def _bash_made_why(self) -> str | None:
+        """`bash_made.UNREAD` where the words bash makes of a text `agent_text` reads went past their bound, so that
+        an agent named in what was not made is not looked for (flagship slice 2d.31); None otherwise."""
+        own = self._command_text()
+        if not own:
+            return None
+        worked = self.env_expressions_text(own)
+        put = self._env_put_in_reading(own)[1]
+        for text_read in self._bash_texts(own, worked, put):
+            why = self._bash_made(text_read)[1]
+            if why is not None:
+                return why
+        return None
 
     @property
     def clean_action(self) -> str | None:
@@ -3639,6 +3679,32 @@ def _command_reading(text: str, family: str | None, signature: tuple, commands) 
     if len(_COMMAND_READINGS) >= _COMMAND_READINGS_KEPT:
         _COMMAND_READINGS.clear()
     _COMMAND_READINGS[key] = out
+    return out
+
+
+_MADE_HITS: dict = {}
+
+
+def _made_hits(lines: tuple, signature: tuple, commands) -> tuple:
+    """The lines of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31: a command whose name bash
+    makes, with that name first) that one of `commands` matches at their start, as the lanes match a command's first
+    word (`_command_reading`). At most 16; kept by the lines and the patterns' signature."""
+    if not lines:
+        return ()
+    key = (lines, signature)
+    out = _MADE_HITS.get(key)
+    if out is None:
+        hits: list = []
+        if matches_any(commands, "\n".join(lines)):
+            for line in lines:
+                if matches_any(commands, line, anchored=True):
+                    hits.append(line)
+                    if len(hits) >= 16:
+                        break
+        out = tuple(dict.fromkeys(hits))
+        if len(_MADE_HITS) >= _COMMAND_READINGS_KEPT:
+            _MADE_HITS.clear()
+        _MADE_HITS[key] = out
     return out
 
 
