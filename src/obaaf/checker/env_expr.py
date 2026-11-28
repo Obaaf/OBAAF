@@ -73,6 +73,30 @@ class Unread(Exception):
     """An expression reading `env` that the checker does not work out; `str()` says which and why."""
 
 
+# Flagship slice 2d.30 (#429): a NUL character or a lone surrogate that `fromJSON` gives (`"cla\u0000ude"`), which a
+# workflow's YAML cannot hold as it is. Bash drops a NUL from a script past its first lines and dash anywhere, so the
+# text is not what the shell runs, and what the runner makes of either is not established.
+_UNREADABLE_JSON_TEXT = re.compile("[\0\ud800-\udfff]")
+_HOLDS_UNREADABLE = object()
+_JSON_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")       # `\u0000` after an even number of backslashes
+
+
+def _holds_unreadable(value) -> bool:
+    """Whether a value `json.loads` made holds such a character in a key or a text, looked at without recursion."""
+    todo = [value]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            if _UNREADABLE_JSON_TEXT.search(item):
+                return True
+        elif isinstance(item, dict):
+            todo.extend(item.keys())
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+    return False
+
+
 class NoRoom(Exception):
     """The readings of a step would make more text than the workflow's ledger has room for (`plan`'s `room`)."""
 
@@ -681,9 +705,22 @@ class _Reader:
                         if self.env.parse_room < 0:
                             raise Unread(f"gives fromJSON more than {PARSE_TEXT:,} characters to read")
                         try:
-                            memo[value] = json.loads(value)
+                            parsed = json.loads(value)
                         except (ValueError, RecursionError):
-                            memo[value] = None      # GitHub fails the step: nothing runs
+                            parsed = None           # GitHub fails the step: nothing runs
+                            # The runner's reader also takes a string in single quotes and leaves what follows the
+                            # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
+                            # anywhere in it counts, by a regular expression (a reader in Python took 4 to 7 times as
+                            # long on a long value aliased into many steps; the expression is near the old cost except
+                            # on a value of many backslashes, D-156). A lone surrogate such a text makes is not looked
+                            # for.
+                            if _JSON_NUL_ESCAPE.search(value):
+                                parsed = _HOLDS_UNREADABLE
+                        memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
+                                       else parsed)
+                    if memo[value] is _HOLDS_UNREADABLE:
+                        raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
+                                     "`\\ud800`), which dash drops from a script anywhere and bash past its first lines")
                     out.append(memo[value])
                 elif value is ENV_OBJECT or value is ALL_VALUES:
                     raise Unread("passes the whole `env` to fromJSON")

@@ -4047,6 +4047,61 @@ def _unreadable(value: Any, _seen: set | None = None) -> str | None:
     return None
 
 
+# Flagship slice 2d.30 (#429): characters no key or value of a workflow or action file may hold for the checker
+# to read it. A file cannot hold either as it is (YAML refuses both); a double-quoted value writes them with an
+# escape (`\0`, `\x00`, `\u0000`, `\ud800`).
+_UNREADABLE_TEXT_RE = re.compile("[\0\ud800-\udfff]")
+
+
+def unreadable_text(raw: Any) -> str | None:
+    """Where a key or value of `raw` holds a NUL character (U+0000) or a surrogate (U+D800 to U+DFFF), what
+    it holds and where, as a sentence that begins after the file's name; None where none does.
+
+    Dash drops a NUL from a script anywhere, and bash past its first lines (it refuses a script with one in its first
+    line, or its first two after a `#!` line, within 80 bytes), so `run: "echo hi\\ncla\\0ude -p x"` runs `claude` where every reader of the
+    checker read `cla\\0ude`, and a path that holds one ended the check in a traceback. What GitHub's runner
+    and other programs (an `env` value, an action's input, a PowerShell or cmd script) make of one is not
+    established. A surrogate cannot be written as UTF-8; this reader keeps the two escapes of a pair
+    (`\\ud83d\\ude00`) as two code points, which another reader may join into one character or refuse. So the file
+    is not read one way: it is
+    an error, which fails the check and which no acceptance can clear. Every container and text is looked at
+    once, so a value aliased many times costs no more than written once."""
+    seen: set = set()
+    todo: list = [(raw, getattr(raw, "line", 0), "a value")]
+    while todo:
+        value, line, what = todo.pop()
+        if id(value) in seen:
+            continue
+        if isinstance(value, str):
+            seen.add(id(value))
+            found = _UNREADABLE_TEXT_RE.search(value)
+            if found is None:
+                continue
+            where = f"{what} on line {line}" if line else what
+            if found.group() == "\0":
+                return (f"holds a NUL character (U+0000) in {where}, written with an escape such as \\0, which dash "
+                        "drops from a script anywhere and bash past its first lines (`cla\\0ude` runs `claude`); the "
+                        "checker does not read text that holds one")
+            return (f"holds a surrogate (U+{ord(found.group()):04X}) in {where}, written with an escape such as "
+                    "\\ud800, which UTF-8 cannot hold and YAML readers do not read alike (two such escapes are one "
+                    "character to some and are refused by others); the checker does not read text that holds one")
+        if isinstance(value, dict):
+            seen.add(id(value))
+            lines = getattr(value, "key_lines", {})
+            # Pushed last to first, so the first in the file is found first.
+            for key, item in reversed(list(value.items())):
+                at = lines.get(key, getattr(value, "line", 0))
+                todo.append((item, at, "a value"))
+                todo.append((key, at, "a key"))
+        elif isinstance(value, list):
+            seen.add(id(value))
+            at = getattr(value, "line", 0) or line
+            lines = getattr(value, "item_lines", ())
+            todo.extend((item, lines[n] if n < len(lines) else at, "an item of a list")
+                        for n, item in reversed(list(enumerate(value))))
+    return None
+
+
 def parse(path: str, text: str) -> Workflow:
     for char, name in _DISPUTED_BREAKS.items():
         if char in text:
@@ -4066,6 +4121,9 @@ def parse(path: str, text: str) -> Workflow:
     if odd:
         return Workflow(path=path, text=text, raw={}, error=(
             f"contains a value the checker does not read ({odd}); write it as plain YAML text, lists and mappings"))
+    odd = unreadable_text(raw)
+    if odd:
+        return Workflow(path=path, text=text, raw={}, error=f"{odd}; remove it")
     workflow = Workflow(path=path, text=text, raw=raw)
     jobs = raw.get("jobs")
     if not isinstance(jobs, dict):

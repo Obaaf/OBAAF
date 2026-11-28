@@ -225,6 +225,10 @@ def read_firewall_policy(root) -> FirewallPolicy:
                                      "take for a key of that name")
     if not isinstance(raw, dict):
         return FirewallPolicy("unreadable", digest=digest, detail="its top level is not a mapping")
+    from obaaf.checker.workflow import unreadable_text     # here: workflow imports this module
+    odd = unreadable_text(raw)      # flagship slice 2d.30 (#429): a NUL or a lone surrogate, as in a workflow
+    if odd:
+        return FirewallPolicy("unreadable", digest=digest, detail=f"it {odd}")
     # The README describes three keys, and says the format may change. Another key, or one of the three in
     # another letter case beside it (`MODE: log`), may widen what the firewall allows or change its mode,
     # so the file is not read one way (flagship slice 2d.2f; before, other keys were left out unread).

@@ -12,6 +12,7 @@ import bisect
 import fnmatch
 import hashlib
 import itertools
+import json
 import math
 import os
 import posixpath
@@ -264,6 +265,11 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
                 text = script.read(200_000)
         except (OSError, RuntimeError):
             continue
+        # Bash drops a NUL byte from a script past its first lines and dash anywhere, so `cla\0ude` runs
+        # `claude` (flagship slice 2d.30, #429). This is read for agents only, so the widest reading drops every
+        # one; bash refuses a script with one near its start, in which nothing runs, so dropping that one finds no
+        # less.
+        text = text.replace("\0", "")
         found = wf_mod.matches_any(commands, text)
         if memo is not None:
             memo[("script", str(path))] = found
@@ -1219,6 +1225,9 @@ def _read_local_action(root: Path, folder: str) -> tuple[list, str | None]:
             odd = "nesting too deep to read"
         if odd:
             raise _ActionFileError(f"{name} contains a value the checker does not read ({odd})")
+        odd = wf_mod.unreadable_text(raw)       # flagship slice 2d.30 (#429): as in a workflow
+        if odd:
+            raise _ActionFileError(f"{name} {odd}")
         # A composite step's `uses` the checker cannot place, as in a workflow (flagship slice 2d.15, #245):
         # space round it, a respelled reference, or a value that is not text.
         runs = raw.get("runs")
@@ -1529,6 +1538,15 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
         return ["true", "false"]
     names = _input_names(toks)
     values = list(inputs.values()) if "*" in names else [inputs.get(name, "") for name in names]
+    if head[0] == "id" and head[1].lower() == "fromjson" and _wraps(toks[1:]):
+        # Flagship slice 2d.30 (#429): what `fromJSON` makes of each text its argument can give (an input, `env.X`,
+        # `format(...)`, another `fromJSON`), where that is one JSON string with an escape in it, is a reading too, so
+        # `fromJSON(inputs.tool)` given `'"cla\u0000ude"'` reads `claude`. A NUL it makes is dropped, as dash drops
+        # it from a script anywhere and bash past its first lines, and a lone surrogate is read as U+FFFD, so a path
+        # made of it can be asked about. The texts as given stay readings as well.
+        inner = _token_values(toks[2:-1], inputs, folder, depth + 1, env, cut)
+        if inner is not None:       # nested past the depth followed: the readings below, as before
+            values = values + [text for text in map(_json_text, inner) if text is not None]
     # Under a scope written as one expression, what it reads from `env` may be any text (flagship slice 2d.19e), as
     # `env_expr` reads a workflow's own step: `toJSON(env.AGENT)`, `fromJSON(toJSON(env)).AGENT`, `env[inputs.k]`;
     # `hashFiles` gives a hash. Elsewhere it is read as empty, as before (giving every value there multiplied whole
@@ -1540,6 +1558,24 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
             values = ([_FROM_SCOPE_TEXT] if "*" in env_names else
                       [value for name in env_names for value in view.lookup(name)]) + values
     return _capped(values + [""], cut if cut is not None else [])
+
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _json_text(value: str) -> str | None:
+    """The text `fromJSON` makes of `value` where it is one JSON string with an escape in it, read as the runner's
+    reader reads it (`WorkflowRules._json_text`: double or single quotes, anything after the string not read), with
+    a NUL dropped and a lone surrogate as U+FFFD; None for anything else. A string with no escape is already read in
+    the text as given, whose quotes the widest reading takes out."""
+    if "\\" not in value or len(value) > LOCAL_ACTION_TEXT or value.lstrip(" \t\r\n")[:1] not in ("'", '"'):
+        return None
+    parsed = rules_mod.WorkflowRules._json_text(value)
+    if parsed is None:
+        return None
+    # Pairs a JSON text writes as two escapes are one character, as they are to UTF-16.
+    parsed = parsed.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return _LONE_SURROGATE_RE.sub("\ufffd", parsed.replace("\0", ""))
 
 
 def _action_inputs(raw: dict, given: dict) -> dict:
