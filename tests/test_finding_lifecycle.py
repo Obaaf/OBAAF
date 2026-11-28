@@ -917,8 +917,10 @@ class WriteBaselineTest(unittest.TestCase):
             self.assertIn("obaaf baseline migrate", err)
             self.assertEqual(old.read_text(), before)
 
-    def test_a_job_name_that_is_not_valid_unicode_is_written_and_read_back(self):
-        # Found in slice 2d.2a: --write-baseline ended in a traceback for a job id with a lone surrogate.
+    def test_a_job_name_that_is_not_valid_unicode_is_an_error_and_no_baseline_is_written(self):
+        # Found in slice 2d.2a: --write-baseline ended in a traceback for a job id with a lone surrogate, which was
+        # then written and read back. Since slice 2d.30 (#429, D-156) a workflow that holds one is an error of the
+        # file, so no baseline is written for it, and there is still no traceback.
         with TempDir() as tmp:
             (tmp / ".github" / "workflows").mkdir(parents=True)
             (tmp / ".github" / "workflows" / "ci.yml").write_text(
@@ -926,14 +928,11 @@ class WriteBaselineTest(unittest.TestCase):
                 '    runs-on: ubuntu-24.04\n    steps:\n      - run: echo "${{ secrets.TOKEN_A }}" | wc -c\n')
             (tmp / ".github" / "CODEOWNERS").write_text("* @example/maintainers\n")
             out = tmp / "b.json"
-            code, _, err = run_cli("check", tmp, "--write-baseline", out, *ACCEPT)
-            self.assertEqual(code, 0, err)
-            text = out.read_bytes().decode("utf-8")                 # valid UTF-8
-            self.assertIn('"job": "a\\udc00b"', text)
-            self.assertEqual(json.loads(text)["findings"][0]["job"], "a\udc00b")
-            code, shown, err = run_cli("check", tmp, "--baseline", out, "--fail-on", "low")
-            self.assertEqual(code, 0, shown + err)
-            self.assertIn("1 finding(s) accepted by the baseline, 0 new", shown)
+            code, shown, err = run_cli("check", tmp, "--write-baseline", out, *ACCEPT)
+            self.assertEqual(code, 1, shown + err)
+            self.assertIn("ci.yml: holds a surrogate (U+DC00) in a key on line 5", shown + err)
+            self.assertIn("not writing a baseline", err)
+            self.assertFalse(out.exists())
 
 
 class IdentityTest(unittest.TestCase):

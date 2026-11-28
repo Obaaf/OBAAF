@@ -12,6 +12,7 @@ import bisect
 import fnmatch
 import hashlib
 import itertools
+import json
 import math
 import os
 import posixpath
@@ -1535,6 +1536,12 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
         return ["true", "false"]
     names = _input_names(toks)
     values = list(inputs.values()) if "*" in names else [inputs.get(name, "") for name in names]
+    if head[0] == "id" and head[1].lower() == "fromjson" and _wraps(toks[1:]):
+        # Flagship slice 2d.30 (#429): what `fromJSON` makes of a text that is one JSON string is a reading too, so
+        # `fromJSON(inputs.tool)` given `'"claude"'` or `'"cla\u0000ude"'` reads `claude`. A NUL it makes is dropped,
+        # as bash drops it from a script after the first line and dash anywhere, and a lone surrogate is read as
+        # U+FFFD, so a path made of it can be asked about; the text as given stays a reading as well.
+        values = values + [text for text in map(_json_text, values) if text is not None]
     # Under a scope written as one expression, what it reads from `env` may be any text (flagship slice 2d.19e), as
     # `env_expr` reads a workflow's own step: `toJSON(env.AGENT)`, `fromJSON(toJSON(env)).AGENT`, `env[inputs.k]`;
     # `hashFiles` gives a hash. Elsewhere it is read as empty, as before (giving every value there multiplied whole
@@ -1546,6 +1553,25 @@ def _token_values(toks: list, inputs: dict, folder: str, depth: int = 0, env: di
             values = ([_FROM_SCOPE_TEXT] if "*" in env_names else
                       [value for name in env_names for value in view.lookup(name)]) + values
     return _capped(values + [""], cut if cut is not None else [])
+
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _json_text(value: str) -> str | None:
+    """The text `fromJSON` makes of `value` when it is one JSON string, with a NUL dropped and a lone surrogate as
+    U+FFFD; None for anything else."""
+    if len(value) > LOCAL_ACTION_TEXT or not value.lstrip().startswith('"'):
+        return None
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, str):
+        return None
+    # Pairs a JSON text writes as two escapes are one character, as they are to UTF-16.
+    parsed = parsed.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return _LONE_SURROGATE_RE.sub("\ufffd", parsed.replace("\0", ""))
 
 
 def _action_inputs(raw: dict, given: dict) -> dict:

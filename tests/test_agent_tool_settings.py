@@ -185,11 +185,16 @@ class CannotTellTest(unittest.TestCase):
         hits = found(check(one_step(CLAUDE, '          allowed_non_write_users: "\\ufeff*"\n')))
         self.assertEqual([(h.facts["setting"], h.severity) for h in hits],
                          [("claude-code/non-write-users-anyone", "high")])
-        for line in ('safety-strategy: "unsafe\\0"', 'safety-strategy: "un\\u200bsafe"',
-                     'safety-strategy: "un\\u00a0safe"', 'allow-users: "*\\0x"'):
+        for line in ('safety-strategy: "un\\u200bsafe"', 'safety-strategy: "un\\u00a0safe"'):
             with self.subTest(line=line):
                 hits = found(check(one_step(CODEX, f"          {line}\n")))
                 self.assertEqual([(h.kind, h.severity) for h in hits], [("computed", "medium")])
+        # A NUL makes the whole file an error since slice 2d.30 (#429, D-156), which fails the check.
+        for line in ('safety-strategy: "unsafe\\0"', 'allow-users: "*\\0x"'):
+            with self.subTest(line=line):
+                result = check(one_step(CODEX, f"          {line}\n"))
+                self.assertEqual(found(result), [])
+                self.assertEqual(len([e for e in result.errors if "NUL character" in e]), 1, result.errors)
 
 
     def test_a_list_on_several_lines_is_named_users_not_cannot_tell(self):

@@ -4054,14 +4054,16 @@ _UNREADABLE_TEXT_RE = re.compile("[\0\ud800-\udfff]")
 
 
 def unreadable_text(raw: Any) -> str | None:
-    """Where a key or value of `raw` holds a NUL character (U+0000) or a lone surrogate (U+D800 to U+DFFF), what
+    """Where a key or value of `raw` holds a NUL character (U+0000) or a surrogate (U+D800 to U+DFFF), what
     it holds and where, as a sentence that begins after the file's name; None where none does.
 
     Bash drops a NUL from a script after its first line (and refuses a script with one in its first 80 bytes),
     and dash drops it anywhere, so `run: "echo hi\\ncla\\0ude -p x"` runs `claude` where every reader of the
     checker read `cla\\0ude`, and a path that holds one ended the check in a traceback. What GitHub's runner
     and other programs (an `env` value, an action's input, a PowerShell or cmd script) make of one is not
-    established, and a lone surrogate cannot be written as UTF-8 at all, so the file is not read one way: it is
+    established. A surrogate cannot be written as UTF-8; this reader keeps the two escapes of a pair
+    (`\\ud83d\\ude00`) as two code points, which another reader may join into one character or refuse. So the file
+    is not read one way: it is
     an error, which fails the check and which no acceptance can clear. Every container and text is looked at
     once, so a value aliased many times costs no more than written once."""
     seen: set = set()
@@ -4080,9 +4082,9 @@ def unreadable_text(raw: Any) -> str | None:
                 return (f"holds a NUL character (U+0000) in {where}, written with an escape such as \\0, which bash "
                         "drops from a script after its first line and dash anywhere (`cla\\0ude` runs `claude`); the "
                         "checker does not read text that holds one")
-            return (f"holds a lone surrogate (U+{ord(found.group()):04X}) in {where}, written with an escape such as "
-                    "\\ud800, which cannot be written as UTF-8, so what GitHub's runner makes of it is not "
-                    "established; the checker does not read text that holds one")
+            return (f"holds a surrogate (U+{ord(found.group()):04X}) in {where}, written with an escape such as "
+                    "\\ud800, which UTF-8 cannot hold and YAML readers do not read alike (two such escapes are one "
+                    "character to some and are refused by others); the checker does not read text that holds one")
         if isinstance(value, dict):
             seen.add(id(value))
             lines = getattr(value, "key_lines", {})
@@ -4094,7 +4096,9 @@ def unreadable_text(raw: Any) -> str | None:
         elif isinstance(value, list):
             seen.add(id(value))
             at = getattr(value, "line", 0) or line
-            todo.extend((item, at, "an item of the list") for item in reversed(value))
+            lines = getattr(value, "item_lines", ())
+            todo.extend((item, lines[n] if n < len(lines) else at, "an item of a list")
+                        for n, item in reversed(list(enumerate(value))))
     return None
 
 

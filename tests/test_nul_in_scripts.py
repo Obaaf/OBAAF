@@ -1,12 +1,13 @@
-"""Flagship slice 2d.30 (#429): a NUL character, or a lone surrogate, in a workflow, an action file or a Jenkinsfile.
+"""Flagship slice 2d.30 (#429): a NUL character, or a surrogate, in a workflow, an action file or a Jenkinsfile.
 
 YAML refuses both as written, but a double-quoted value can write either with an escape (`\\0`, `\\x00`,
 `\\u0000`, `\\ud800`). Bash drops a NUL from a script after its first line, and dash anywhere, so
 `run: "echo hi\\ncla\\0ude -p x"` runs `claude`. Before this slice every reader of the checker read `cla\\0ude`:
 the job was `trusted (default)`, in no agent lane, with no agent rule; and a path made of such text (`cp a\\0b`,
 `bash ./a\\ud800b.sh`) ended `obaaf check` and `--lanes` in a traceback. What GitHub's runner and other programs
-make of one is not established, so a file that holds one is an error, which fails the check. A repository
-script a step runs is read as bash and dash read it, with every NUL dropped.
+make of one is not established, so a workflow or action file that holds one is an error, which fails the check. A
+repository script a step runs, a Jenkinsfile and what `fromJSON` makes of a local action's input are read as bash and
+dash read a script, with every NUL dropped.
 """
 
 import random
@@ -126,7 +127,10 @@ class AWorkflowThatHoldsANulIsAnErrorTest(unittest.TestCase):
         self.assertIn("in a value on line 10", wf.error)
         wf = wf_mod.parse("w.yml", 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n'
                                    '      - run: echo\n        with:\n          args: [a, "\\0"]\n')
-        self.assertIn("in an item of the list on line 8", wf.error)
+        self.assertIn("in an item of a list on line 8", wf.error)
+        wf = wf_mod.parse("w.yml", 'on:\n  push:\n    branches:\n      - main\n      - dev\n      - "x\\0"\n'
+                                   'jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n')
+        self.assertIn("in an item of a list on line 6", wf.error)
 
     def test_a_plain_backslash_zero_is_text_not_a_nul(self):
         # `printf '\0'` in a block or single-quoted value is a backslash and a zero, which bash reads as such.
@@ -137,7 +141,7 @@ class AWorkflowThatHoldsANulIsAnErrorTest(unittest.TestCase):
             self.assertEqual(result.errors, [])
 
 
-class ALoneSurrogateIsAnErrorTest(unittest.TestCase):
+class ASurrogateIsAnErrorTest(unittest.TestCase):
 
     def test_a_lone_surrogate_in_a_value_is_an_error(self):
         with TempDir() as tmp:
@@ -147,16 +151,20 @@ class ALoneSurrogateIsAnErrorTest(unittest.TestCase):
                         f'      - run: "bash ./a{escape}b.sh"\n', on="push", env="")})
                     found = errors_of(checker.check(root))
                     self.assertEqual(len(found), 1)
-                    self.assertIn("holds a lone surrogate (U+", found[0])
+                    self.assertIn("holds a surrogate (U+", found[0])
 
-    def test_a_pair_written_with_two_escapes_is_one_character(self):
-        # YAML joins a high and a low surrogate escape into the one character they name, which is ordinary text.
+    def test_a_pair_written_as_two_escapes_is_an_error_too(self):
+        # This reader keeps the two escapes as two code points; libyaml refuses them, and a reader on UTF-16 strings
+        # may make them one character. Which GitHub does is not established, so the file is not read one way.
         wf = wf_mod.parse("w.yml", 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n'
                                    '      - run: "echo \\ud83d\\ude00"\n')
-        if wf.error is None:
-            self.assertEqual(wf.jobs["a"].steps[0].run, "echo \U0001F600")
-        else:
-            self.assertIn("lone surrogate", wf.error)
+        self.assertIn("holds a surrogate (U+D83D) in a value on line 6", wf.error)
+
+    def test_the_character_written_as_itself_is_text(self):
+        wf = wf_mod.parse("w.yml", 'on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n'
+                                   '      - run: "echo \U0001F600 \\U0001F600"\n')
+        self.assertIsNone(wf.error)
+        self.assertEqual(wf.jobs["a"].steps[0].run, "echo \U0001F600 \U0001F600")
 
 
 class NoTracebackTest(unittest.TestCase):
@@ -222,6 +230,56 @@ class ALocalActionThatHoldsANulIsAnErrorTest(unittest.TestCase):
             self.assertEqual(len(errors_of(result, ".github/workflows/called.yml")), 1, result.errors)
 
 
+class FromJsonTest(unittest.TestCase):
+    """What `fromJSON` makes of a text the workflow writes without a NUL (`'"cla\\u0000ude"'`), found by the review."""
+
+    def test_an_env_value_given_to_fromjson_is_an_error_where_it_names_the_program(self):
+        step = "      - run: |\n          echo hi\n          ${{ fromJSON(env.A) }} --dangerously-skip-permissions -p x\n"
+        env = KEY + "      A: '\"cla\\u0000ude\"'\n"
+        with TempDir() as tmp:
+            root = repo(tmp, {".github/workflows/w.yml": workflow(step, env=env)})
+            errors: list = []
+            checker.lanes(root, errors=errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("gives fromJSON text that makes a NUL character", errors[0])
+            self.assertEqual(len(errors_of(checker.check(root))), 1)
+
+    def test_the_same_without_the_nul_is_an_agent_job(self):
+        step = "      - run: |\n          echo hi\n          ${{ fromJSON(env.A) }} --dangerously-skip-permissions -p x\n"
+        env = KEY + "      A: '\"claude\"'\n"
+        with TempDir() as tmp:
+            root = repo(tmp, {".github/workflows/w.yml": workflow(step, env=env)})
+            self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["agent"])
+
+    def test_a_local_action_input_given_to_fromjson(self):
+        action = ("inputs:\n  tool: {}\nruns:\n  using: composite\n  steps:\n    - shell: bash\n"
+                  "      run: ${{ fromJSON(inputs.tool) }} --dangerously-skip-permissions -p x\n")
+        with TempDir() as tmp:
+            for given in ("'\"cla\\u0000ude\"'", "'\"claude\"'", "'\"cla\\ud800ude\"'", "'\"\\u0063laude\"'"):
+                with self.subTest(given=given):
+                    root = repo(tmp, {
+                        ".github/workflows/w.yml": workflow(f"      - uses: ./.github/actions/x\n        with:\n"
+                                                            f"          tool: {given}\n"),
+                        ".github/actions/x/action.yml": action})
+                    rows = checker.lanes(root)
+                    want = "agent" if "ud800" not in given else "trusted"
+                    self.assertTrue(rows[0][2].startswith(want), rows)
+
+    def test_a_path_made_by_fromjson_is_no_traceback(self):
+        action = ("inputs:\n  p: {}\nruns:\n  using: composite\n  steps:\n    - shell: bash\n"
+                  "      run: cp ${{ fromJSON(inputs.p) }} d && bash d\n")
+        with TempDir() as tmp:
+            for given in ("'\"a\\u0000b.sh\"'", "'\"a\\ud800b.sh\"'"):
+                with self.subTest(given=given):
+                    root = repo(tmp, {
+                        ".github/workflows/w.yml": workflow(f"      - uses: ./.github/actions/x\n        with:\n"
+                                                            f"          p: {given}\n", on="push", env=""),
+                        ".github/actions/x/action.yml": action})
+                    code, out, err = run_cli("check", "--lanes", root)
+                    self.assertNotIn("Traceback", err)
+                    self.assertIn(code, (0, 1))
+
+
 class ARepositoryScriptIsReadAsBashReadsItTest(unittest.TestCase):
     """A script a step runs is a file of the repository, which can hold a NUL byte as it is."""
 
@@ -281,23 +339,38 @@ class JenkinsfileTest(unittest.TestCase):
                 "        withCredentials([string(credentialsId: 'k', variable: 'ANTHROPIC_API_KEY')]) {{\n"
                 "          {step}\n        }}\n      }}\n    }}\n  }}\n}}\n")
 
-    def test_a_nul_in_a_jenkinsfile_is_an_error(self):
-        steps = {     # the step, and the line of the file the NUL is on
-            "\\u0000 escape": ('sh "echo hi\\ncla\\u0000ude --dangerously-skip-permissions -p x"', 7),
-            "\\uu0000 escape": ("sh 'cla\\uu0000ude -p x'", 7),
-            "\\0 octal": ("sh 'echo hi\\ncla\\0ude -p x'", 7),
-            "\\000 octal": ('sh """\necho hi\ncla\\000ude -p x\n"""', 9),
-            "as written": ('sh """\necho hi\ncla\0ude -p x\n"""', 9),
-            "lone surrogate": ("sh 'bash ./a\\uD800b.sh'", 7),
+    def test_a_nul_in_a_jenkinsfile_hides_no_agent(self):
+        # Groovy keeps the NUL in the string and `sh` drops it, so each of these runs `claude`.
+        steps = {
+            "\\u0000 escape": 'sh "echo hi\\ncla\\u0000ude --dangerously-skip-permissions -p x"',
+            "\\uu0000 escape": "sh 'cla\\uu0000ude -p x'",
+            "\\0 octal": "sh 'echo hi\\ncla\\0ude -p x'",
+            "\\000 octal": 'sh """\necho hi\ncla\\000ude -p x\n"""',
+            "as written": 'sh """\necho hi\ncla\0ude -p x\n"""',
         }
         with TempDir() as tmp:
-            for case, (step, line) in steps.items():
+            for case, step in steps.items():
                 with self.subTest(case=case):
-                    _, result = self.check(tmp, self.PIPELINE.format(step=step))
-                    found = errors_of(result, "Jenkinsfile")
-                    self.assertEqual(len(found), 1, (case, result.errors))
-                    self.assertIn(f"cannot be read: line {line}:", found[0])
-                    self.assertTrue("NUL character" in found[0] or "lone surrogate" in found[0], found[0])
+                    root, result = self.check(tmp, self.PIPELINE.format(step=step))
+                    self.assertEqual(errors_of(result, "Jenkinsfile"), [], case)
+                    rows = checker.lanes(root)
+                    self.assertEqual([lane for _, _, lane, _ in rows], ["agent"], (case, rows))
+
+    def test_a_nul_where_no_shell_runs_it_is_no_error(self):
+        # `git ls-files -z` output split on NUL: an ordinary Groovy idiom (found by the review).
+        step = "def files = sh(script: 'git ls-files -z', returnStdout: true).split('\\0')"
+        with TempDir() as tmp:
+            _, result = self.check(tmp, self.PIPELINE.format(step=step) + "// \\u0000 in a comment\n")
+            self.assertEqual(errors_of(result, "Jenkinsfile"), [])
+
+    def test_a_lone_surrogate_is_an_error_and_a_pair_is_one_character(self):
+        with TempDir() as tmp:
+            _, result = self.check(tmp, self.PIPELINE.format(step="sh 'bash ./a\\uD800b.sh'"))
+            found = errors_of(result, "Jenkinsfile")
+            self.assertEqual(len(found), 1, result.errors)
+            self.assertIn("cannot be read: line 7: holds a lone surrogate (U+D800)", found[0])
+            _, result = self.check(tmp, self.PIPELINE.format(step='echo "\\uD83D\\uDE80 deployed"'))
+            self.assertEqual(errors_of(result, "Jenkinsfile"), [])
 
     def test_without_the_nul_the_stage_is_an_agent_stage(self):
         with TempDir() as tmp:
@@ -318,9 +391,11 @@ class JenkinsfileTest(unittest.TestCase):
             self.assertEqual(result.errors, [])
             self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["agent"])
 
-    def test_the_lexer_names_the_line(self):
+    def test_the_lexer_drops_a_nul_and_names_the_line_of_a_lone_surrogate(self):
+        tokens = jenkins_lexer.tokenize("a\nb\nc 'x\\u0000y\\0z'\n")
+        self.assertIn(("lit", "xyz"), [part for tok in tokens for part in tok.parts])
         with self.assertRaises(jenkins_lexer.LexError) as raised:
-            jenkins_lexer.tokenize("a\nb\nc 'x\\u0000'\n")
+            jenkins_lexer.tokenize("a\nb\nc 'x\\uDC00'\n")
         self.assertEqual(raised.exception.line, 3)
 
 
@@ -335,7 +410,7 @@ class FirewallPolicyTest(unittest.TestCase):
 
 
 class EveryNulInTheCorpusTest(unittest.TestCase):
-    """Property: a NUL or a lone surrogate put anywhere in any key or value of any workflow of the corpus (the
+    """Property: a NUL or a surrogate put anywhere in any key or value of any workflow of the corpus (the
     risky set, the templates and this repository's own workflows) makes that file an error, and never raises."""
 
     ROUNDS = 6

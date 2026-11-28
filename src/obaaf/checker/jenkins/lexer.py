@@ -27,18 +27,23 @@ class LimitExceeded(LexError):
     """A resource ceiling was reached: the file is reported as not analyzed, never as clean."""
 
 
-# Flagship slice 2d.30 (#429): a NUL character, which `sh` drops from the script it runs (dash anywhere, bash after
-# the first line), so `sh "cla\u0000ude -p x"` runs `claude`; and a lone surrogate, which cannot be written as
-# UTF-8. A Jenkinsfile that holds either, as written or through an escape, is not read one way.
-_UNREADABLE_CHAR = re.compile("[\0\ud800-\udfff]")
+# Flagship slice 2d.30 (#429): `sh` drops a NUL from the script it runs (dash anywhere, bash after the first line), so
+# `sh "cla\u0000ude -p x"` runs `claude`. A NUL in the source, as written or through an escape (`\u0000`, an octal
+# `\0`), is dropped, which is the widest reading: Groovy keeps it in a string, and a string that no shell runs
+# (`.split('\0')`) loses nothing the rules read. A surrogate pair written as two escapes is the one character it
+# is to Java; a lone surrogate cannot be written as UTF-8, so a file that holds one is not read.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
-def _unreadable_char(char: str) -> str:
-    """Why a file that holds `char` (a NUL or a lone surrogate) is not read, for a `LexError`."""
-    if char == "\0":
-        return ("holds a NUL character (U+0000), as written or through an escape such as \\u0000 or \\0; sh drops "
-                "one from the script it runs, so `cla\\0ude` runs `claude`, and the checker does not read text that "
-                "holds one; remove it")
+def _joined_pairs(text: str) -> str:
+    """`text` with each high surrogate followed by a low one made the one character they are to UTF-16."""
+    if not _LONE_SURROGATE.search(text):
+        return text
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def _lone_surrogate(char: str) -> str:
+    """Why a file that holds a lone surrogate `char` is not read, for a `LexError`."""
     return (f"holds a lone surrogate (U+{ord(char):04X}), as written or through an escape; it cannot be written as "
             "UTF-8, so the checker cannot tell what Jenkins makes of it; remove it")
 
@@ -103,12 +108,11 @@ class Lexer:
     def __init__(self, text: str, deadline: float | None = None):
         if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
             raise LimitExceeded(f"file exceeds {MAX_BYTES} bytes", 1, 1)
-        self.src = translate_unicode_escapes(text)
-        found = _UNREADABLE_CHAR.search(self.src)
+        self.src = _joined_pairs(translate_unicode_escapes(text)).replace("\0", "")
+        found = _LONE_SURROGATE.search(self.src)
         if found:
             before = self.src[:found.start()]
-            raise LexError(_unreadable_char(found.group()), before.count("\n") + 1,
-                           found.start() - before.rfind("\n"))
+            raise LexError(_lone_surrogate(found.group()), before.count("\n") + 1, found.start() - before.rfind("\n"))
         self.pos = 0
         self.line = 1
         self.col = 1
@@ -465,9 +469,8 @@ class Lexer:
                 if nxt == "u" and (m := _UNICODE_ESCAPE.match(src, self.pos)):
                     # \u0020 (and \uu0020) is the character it names (flagship slice 2d.2l: it was read as u0020).
                     char = chr(int(m.group(1), 16))
-                    if _UNREADABLE_CHAR.match(char):
-                        raise LexError(_unreadable_char(char), self.line, self.col)
-                    buf.append(char)
+                    if char != "\0":           # dropped, as above (flagship slice 2d.30)
+                        buf.append(char)
                     self._advance(m.end() - self.pos)
                 elif nxt and nxt in "01234567":
                     # \120 is P: Groovy 2.4 reads \0 to \377 as an octal escape, as Java does (the review of #365:
@@ -478,9 +481,8 @@ class Lexer:
                             digits += self._advance()
                         else:
                             break
-                    if int(digits, 8) == 0:
-                        raise LexError(_unreadable_char("\0"), self.line, self.col)
-                    buf.append(chr(int(digits, 8)))
+                    if int(digits, 8):          # a NUL is dropped, as above (flagship slice 2d.30)
+                        buf.append(chr(int(digits, 8)))
                 elif nxt != "\n":
                     buf.append({"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}.get(nxt, nxt))
                 continue
@@ -493,6 +495,11 @@ class Lexer:
             buf.append(self._advance())
         if buf or not parts:
             parts.append(("lit", "".join(buf)))
+        if any(kind == "lit" and _LONE_SURROGATE.search(text) for kind, text in parts):
+            parts = [(kind, _joined_pairs(text) if kind == "lit" else text) for kind, text in parts]
+            lone = next((m for kind, text in parts if kind == "lit" for m in [_LONE_SURROGATE.search(text)] if m), None)
+            if lone:
+                raise LexError(_lone_surrogate(lone.group()), line, col)
         return tuple(parts)
 
 
