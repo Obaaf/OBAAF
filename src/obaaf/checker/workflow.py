@@ -3686,9 +3686,9 @@ _MADE_HITS: dict = {}
 
 
 def _made_hits(lines: tuple, signature: tuple, commands) -> tuple:
-    """The lines of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31: one command each, and none for
-    a command that only handles data, such as `echo` or `gh`) in which one of `commands` matches, as the lanes match
-    a script's text. At most 16; kept by the lines and the patterns' signature."""
+    """The lines of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31: a command whose name bash
+    makes, with that name first) that one of `commands` matches at their start, as the lanes match a command's first
+    word (`_command_reading`). At most 16; kept by the lines and the patterns' signature."""
     if not lines:
         return ()
     key = (lines, signature)
@@ -3697,7 +3697,7 @@ def _made_hits(lines: tuple, signature: tuple, commands) -> tuple:
         hits: list = []
         if matches_any(commands, "\n".join(lines)):
             for line in lines:
-                if matches_any(commands, line):
+                if matches_any(commands, line, anchored=True):
                     hits.append(line)
                     if len(hits) >= 16:
                         break

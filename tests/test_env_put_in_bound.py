@@ -137,7 +137,11 @@ class TheBoundTest(unittest.TestCase):
         env["A"] = "claude"
         s = step(run, env)
         self.assertTrue(s.env_put_in_unread)
-        self.assertNotIn("claude", s.agent_text(AGENTS))
+        # Since flagship slice 2d.31 the name of each command is worked out on its own (`bash_made`), without the
+        # values of the words after it, so `$A -p x` is read as `claude -p x` past the bound too, and the text stays
+        # short. The step is still an error of its file (`env_put_in_unread`).
+        self.assertIn("claude -p x", s.agent_text(AGENTS))
+        self.assertNotIn("claude", s.agent_text(AGENTS).replace("claude -p x", ""))
         self.assertLess(len(s.agent_text(AGENTS)), 10 * len(run))
 
     def test_making_the_text_past_the_bound_costs_no_more_than_the_bound(self):
@@ -266,13 +270,23 @@ class AStepOfALocalActionTest(unittest.TestCase):
     the agent lane and every agent rule the base gave it)."""
 
     def test_it_is_an_error(self):
-        run, env = repeated(150, before="${A}ude --dangerously-skip-permissions -p x")
+        run, env = repeated(150, before="$(tr -d X <<< ${A}X)ude --dangerously-skip-permissions -p x")
         body = composite(f"    - run: {run}\n      shell: bash\n      env:\n        A: cla\n        P: {env['P']}\n")
         with TempDir() as tmp:
             result = check(tmp, job_using(f"./{ACTION_DIR}"), {f"{ACTION_DIR}/action.yml": body})
         self.assertEqual([e for e in result.errors if "put into the command lines" in e],
                          [f".github/workflows/wf.yml: job 'a' uses the local action ./{ACTION_DIR}, and in its step 1 "
                           f"{UNREAD_ERROR}"])
+
+    def test_a_name_the_lanes_work_out_past_the_bound(self):
+        # Since flagship slice 2d.31 `${A}ude` is worked out as a command's name (`bash_made`) whatever the size of the
+        # words after it: the job is an agent job and gets the agent rules, so the action needs no error.
+        run, env = repeated(150, before="${A}ude --dangerously-skip-permissions -p x")
+        body = composite(f"    - run: {run}\n      shell: bash\n      env:\n        A: cla\n        P: {env['P']}\n")
+        with TempDir() as tmp:
+            result = check(tmp, job_using(f"./{ACTION_DIR}"), {f"{ACTION_DIR}/action.yml": body})
+        self.assertFalse([e for e in result.errors if "put into the command lines" in e], result.errors)
+        self.assertIn("OBAAF-GHA-005", {f.rule for f in result.findings})
 
     def test_within_the_bound_the_agent_is_found(self):
         body = composite("    - run: $A -p x\n      shell: bash\n      env:\n        A: claude\n")

@@ -178,56 +178,113 @@ class WhereTheReadingAppliesTest(unittest.TestCase):
         self.assertTrue(wf.matches_any(AGENTS, step.agent_text(AGENTS)))
 
 
-class TheBoundTest(unittest.TestCase):
-    """What the values put in make is bounded as the `env` put-in is (D-137); past it the step is an error of its
-    file, as past that bound, so that an agent named in what was not made is never passed over in silence."""
+PROGRAMS = wf._agent_program_names()[0]
 
-    def test_a_value_put_in_past_the_bound_is_an_error_of_the_file(self):
-        value = "a" * 2000
-        run = f"x={value}\n" + "echo " + " ".join(["$x"] * 60) + "\n"
-        lines, why = bash_made.made_lines(run)
-        self.assertEqual(why, bash_made.UNREAD)
+
+def made(script, env=None):
+    return bash_made.made_lines(script, env, PROGRAMS)
+
+
+def is_agent(script, env=None):
+    return any(wf.matches_any(AGENTS, line, anchored=True) for line in made(script, env)[0])
+
+
+class TheBoundTest(unittest.TestCase):
+    """The reading works out a command's name, not the text of every word (F-509), so its work grows with the script.
+    It counts that work; past `_WORK` and `_WORK_TIMES` steps for each character, or scripts nested more than
+    `MAX_DEPTH` deep, it stops and the step is an error of its file, so that an agent named in what was not read is
+    never passed over in silence."""
+
+    def test_work_past_the_bound_is_an_error_of_the_file(self):
+        # 500 values of one name, each with every letter, and a command's name made of 500 of it: the walk over the
+        # parts is 500 x 500 for each agent program.
+        run = "".join(f"x={n}abcdefghijklmnopqrstuvwxyz-\n" for n in range(500)) + "${x}" * 500 + " -p x\n"
+        self.assertEqual(made(run)[1], bash_made.UNREAD)
         with TempDir() as tmp:
             result = checker.check(repo(tmp, {".github/workflows/w.yml": flow(run)}))
         self.assertTrue(any(bash_made.UNREAD in e for e in result.errors), result.errors)
 
-    def test_a_brace_that_makes_too_many_words_is_read_group_by_group(self):
-        # 128 words: each group is given each alternative with the others at their first (found by the review:
-        # `{0..9}{0..9}` was an error of the file).
-        lines, why = bash_made.made_lines("{x,y}{x,y}{x,y}{x,y}{x,y}{x,y}{zz,cla}ude -p x\n")
-        self.assertIsNone(why)
-        self.assertIn("xxxxxxclaude", "\n".join(lines))
-        self.assertIsNone(bash_made.made_lines('for s in {0..9}{0..9}; do echo "shard-$s"; done')[1])
+    def test_scripts_nested_past_the_bound(self):
+        deep = "claude"
+        for _ in range(bash_made.MAX_DEPTH + 2):
+            deep = f"$(echo {deep})"
+        self.assertEqual(made(deep + " -p x")[1], bash_made.UNREAD)
+        deep = "claude"
+        for _ in range(bash_made.MAX_DEPTH - 2):
+            deep = f"$(echo {deep})"
+        self.assertEqual(made(deep + " -p x")[1], None)
+        self.assertTrue(is_agent(deep + " -p x"))
 
-    def test_a_long_range_is_left_as_written(self):
-        self.assertEqual(bash_made.made_lines("for i in {1..1000}; do echo $i; done")[1], None)
+    def test_only_the_first_word_a_brace_makes_is_the_name(self):
+        # Bash runs the first word the braces make (`xxzzude`), with the others as its arguments.
+        self.assertFalse(is_agent("{x,y}{x,y}{zz,cla}ude -p x"))
+        self.assertTrue(is_agent("{claude,x}{,} -p x"))
+        self.assertIsNone(made('for s in {0..9}{0..9}; do echo "shard-$s"; done')[1])
+        self.assertIsNone(made("for i in {1..100000}; do echo $i; done")[1])
 
     def test_many_values_of_one_name_are_kept(self):
         words = " ".join(f"p{n}" for n in range(200)) + " claude"
-        lines, why = bash_made.made_lines(f"for t in {words}; do $t -p x; done")
+        lines, why = made(f"for t in {words}; do $t -p x; done")
         self.assertIsNone(why)
-        self.assertTrue(wf.matches_any(AGENTS, "\n".join(lines)))
+        self.assertTrue(any(wf.matches_any(AGENTS, line, anchored=True) for line in lines))
 
-    def test_many_values_in_one_word_are_read_one_at_a_time(self):
-        run = ("a=1; a=2; a=3; a=4; a=5; a=6; a=7; a=8; a=9\n"
-               "b=1; b=2; b=3; b=4; b=5; b=6; b=7; b=8; b=ude\n"
-               "cla$a$b -p x\n")
-        lines, why = bash_made.made_lines(run)
-        self.assertIsNone(why)
-        # Every value of each name is read with the others at their first: `cla1ude` is made, not `claude`.
-        self.assertIn("cla1ude -p x", "\n".join(lines))
+    def test_two_names_whose_values_make_the_agent_together(self):
+        # 11 values each: their 121 texts are not listed; the walk over the parts finds `claude` in them.
+        run = ("".join(f"a=x{n}; " for n in range(10)) + "a=cla\n" + "".join(f"b=y{n}; " for n in range(10)) +
+               "b=ude\n$a$b -p x\n")
+        self.assertTrue(is_agent(run))
+        self.assertFalse(is_agent(run.replace("b=ude", "b=uda")))
 
     def test_the_reading_is_linear_in_the_scripts_length(self):
         # `${X}` and `$(...)` in every line, so every line is read; 4,000 then 16,000 lines.
-        line = 'echo "${HOME}/$(date +%s)" {a,b} $\'\\x41\' "${Y:-z}"\n'
+        line = '"${HOME}/$(date +%s)" {a,b} $\'\\x41\' "${Y:-z}"\n'
         times = []
         for n in (4000, 16000):
             bash_made._MADE.clear()
             start = time.perf_counter()
-            lines, why = bash_made.made_lines(line * n + "true\n")
+            lines, why = made(line * n + "true\n")
             times.append(time.perf_counter() - start)
             self.assertIsNone(why)
         self.assertLess(times[1], times[0] * 8, times)
+
+
+def _real_scripts(most=400):
+    """Shell scripts of this machine (a shebang of sh or bash, or a name ending in `.sh`), at most `most`."""
+    found = []
+    for root in ("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/share", "/etc", str(Path(__file__).parents[1])):
+        for dirpath, _dirs, files in os.walk(root):
+            for name in sorted(files):
+                path = Path(dirpath, name)
+                try:
+                    if path.is_symlink() or not path.is_file() or path.stat().st_size > 400_000:
+                        continue
+                    with path.open("rb") as handle:
+                        head = handle.read(40)
+                except OSError:
+                    continue
+                if name.endswith(".sh") or re.match(rb"#! ?(/usr)?/bin/(env )?(ba|da)?sh\b", head):
+                    found.append(path)
+                    if len(found) >= most:
+                        return found
+    return found
+
+
+class RealScriptsTest(unittest.TestCase):
+    """Real shell scripts (this machine's, as GitHub's runners have them) reach no bound of the reading and make no
+    agent's command line the lanes' other readings do not already find in their text (F-509: the first design of the
+    slice hit its bounds on 64 of 194 such scripts)."""
+
+    def test_no_bound_and_no_new_agent(self):
+        scripts = _real_scripts()
+        if len(scripts) < 20:
+            self.skipTest(f"only {len(scripts)} shell scripts found")
+        for path in scripts:
+            text = path.read_text(encoding="utf-8", errors="replace").replace("\0", "")
+            with self.subTest(str(path)):
+                lines, why = made(text)
+                self.assertIsNone(why)
+                if not wf.matches_any(AGENTS, text):
+                    self.assertFalse([line for line in lines if wf.matches_any(AGENTS, line, anchored=True)])
 
 
 # The first review of the slice tried 128 forms on its first head and got past it with 71 that bash runs; each is kept

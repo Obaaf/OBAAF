@@ -4,14 +4,14 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-### Names bash makes of a script's words no longer hide an agent
+### A command's name that bash makes no longer hides an agent
 
 Slice 2d.31, #434 (its first point); decision D-157, proposed. The lanes read a script as written, with quotes taken out. Bash makes more of a word than that, so `cla$''ude -p x`, `$'\x63laude' -p x`, `cla${NOPE}ude -p x`, `cla$(:)ude -p x`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x -p x` and `"$(echo claude)" -p x` each ran `claude` while its job, on `pull_request_target` with a model key, was `trusted (default)` with no agent rule.
 
-- **The lanes now also read the words bash makes of each script bash may run**: braces expanded, quotes and `$'...'` read, an expansion replaced by each value it may have (nothing for an unset name, each value the script or the step's `env` gives a name, what `echo`, `printf` or `cat` print in a command substitution), and command substitutions, quoted command lines, `eval`, heredocs and what is piped into a shell read again as scripts. An agent counts where such a command starts with it, not in text an `echo` prints. A repository script a step runs is read the same way. The slice's first review got past its first head with 71 forms; each is now a test.
-- **A gate can go red**: such a job is now an agent job and gets every agent rule. A script whose words, with their values put in, would make a text past the checker's bound is an error of its file, as for `env` values (D-137).
+- **The lanes now work out a command's name where bash makes it**, in each script bash may run and in a repository script a step runs: with each value the step's `env` and the script give the names in it (assignments, loops, `read`, arrays, `set --`, a function's arguments, `bash -c`'s), what `echo`, `printf` or `cat` print in a command substitution, braces, globs and aliases, and in what `eval`, a shell's `-c` string or what is printed into a shell runs. Only the name is worked out; the words after it are read as written.
+- **A gate can go red**: such a job is now an agent job and gets every agent rule. A script whose reading takes more work than the checker does (2,000,000 steps and 64 for each character) is an error of its file; 988 real shell scripts reached no bound.
 
-On this repository and on the first adopter the reports are byte-identical with `flagship` `07e8559`. **Not changed:** a name a program makes of data (`rev`, `base64 -d`, `sed`), and the rest of #434 (`fromJSON` and matrix values in a program's place, a script run from another folder, Groovy's computed strings, letter case). A check of a repository with many long scripts takes longer (about 1.6 times on a generated one of 1 MB).
+On this repository and on the first adopter the reports are byte-identical with `flagship` `3bee41d`. **Not changed:** a name a program makes of data (`rev`, `base64 -d`, `sed`), an option bash makes after the name, and the rest of #434 (`fromJSON` and matrix values in a program's place, a script run from another folder, Groovy's computed strings, letter case).
 
 ### A NUL character in a workflow is an error, so it can no longer hide an agent
 
