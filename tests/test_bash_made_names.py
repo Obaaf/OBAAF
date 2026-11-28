@@ -156,6 +156,10 @@ REVIEW_FORMS = {
     "an unquoted heredoc given to a read loop": "AG=claude; while read -r t; do $t -p x; done <<EOF\n$AG\nEOF",
     "an unquoted heredoc given to read": "AG=claude; read -r t <<EOF\n$AG\nEOF\n$t -p x",
     "a prefix unset": "DRY=echo; unset DRY; AG=claude; $DRY $AG -p x",
+    # The fifth pass: `env`'s assignments in a variable (G1), a heredoc's `\"`.
+    "env's assignments in a variable": "ENV_ARGS=\"A=1\"; env $ENV_ARGS cla$''ude -p x",
+    "env's assignments in a variable, a made name": 'ENV_ARGS="A=1 B=2"; AG=claude; env $ENV_ARGS "$AG" -p x',
+    "a heredoc line with a backslash and a quote": 'AG=claude; while read -r q t; do $t -p x; done <<EOF\n\\" $AG\nEOF',
     "a group late in a long script": "".join(f"echo l{n} >/dev/null\n" for n in range(300)) +
                                      "{ echo 'cla$\"\"ude -p x'; } | bash",
 }

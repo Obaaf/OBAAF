@@ -389,7 +389,8 @@ class _Reader:
     def operand_words(self, words: list, valued: bool) -> tuple:
         """(texts, word indexes): the words after a command's name as `_operand` reads them. A word bash makes
         stands as one word (`\x01`); as nothing where it may make none (`may_vanish`); and as its fields where each
-        text it may make is an option (`sudo $SUDO_FLAGS $AG`, `timeout $TO_ARGS 60 $AG`)."""
+        text it may make is options or assignments (`sudo $SUDO_FLAGS $AG`, `timeout $TO_ARGS 60 $AG`, `env $ARGS
+        $AG`)."""
         texts: list = []
         at: list = []
         for n, x in enumerate(words):
@@ -406,7 +407,9 @@ class _Reader:
                 at.append(n)
                 continue
             made = [v for v in self.values(x)[:16] if v]
-            if made and all(v.lstrip().startswith("-") for v in made):
+            if made and all(v.lstrip().startswith("-") or v.split() and all(
+                    re.match(r"[A-Za-z_][A-Za-z0-9_]*=", f) for f in v.split()) for v in made):
+                # Options, or `env`'s assignments (`env $ENV_ARGS $AG` with `ENV_ARGS="A=1 B=2"`).
                 fields = made[0].split() if not any(ch in x.shown for ch in "'\"") else [made[0]]
                 texts.extend(fields or [""])
                 at.extend([n] * max(len(fields), 1))
@@ -983,7 +986,9 @@ class _Reader:
         kind, body, quoted = self.given[index]
         if kind == "heredoc" and not quoted and ("$" in body or "`" in body):
             self.spend(len(body))
-            words = self.word_of('"' + body.replace('"', '\\"') + '"')
+            # In a heredoc a backslash before `"` is a character, as it is not in double quotes.
+            quoted_body = re.sub(r'(\\*)"', lambda m: "\\" * (2 * ((len(m.group(1)) + 1) // 2)) + '\\"', body)
+            words = self.word_of('"' + quoted_body + '"')
             return self.text_values("".join(w.text for w in words))[:8] if words else [_body(kind, body, quoted)]
         if kind == "herestring" and _HOLE in body:
             return self.text_values(body)[:8]
