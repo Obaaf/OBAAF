@@ -709,23 +709,17 @@ class _Reader:
                         except (ValueError, RecursionError):
                             parsed = None           # GitHub fails the step: nothing runs
                             # The runner's reader also takes a string in single quotes and leaves what follows the
-                            # first value unread, so a text strict JSON refuses may still make a NUL: read a string as
-                            # that reader does (here: `rules` imports this module), and in anything else look for a
-                            # `\u0000` escape.
-                            from obaaf.checker.rules import WorkflowRules
-                            lenient = WorkflowRules._json_text(value) if value.lstrip()[:1] in ("'", '"') else None
-                            if lenient is not None:
-                                lenient = lenient.encode("utf-16-le", "surrogatepass").decode("utf-16-le",
-                                                                                              "surrogatepass")
-                                if _UNREADABLE_JSON_TEXT.search(lenient):
-                                    parsed = _HOLDS_UNREADABLE
-                            elif _JSON_NUL_ESCAPE.search(value):
+                            # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
+                            # anywhere in it counts (a regular expression, so a long value aliased into many steps
+                            # costs what it did; the fourth review of slice 2d.30 measured a reader in Python at 4 to
+                            # 7 times the time). A lone surrogate such a text makes is not looked for.
+                            if _JSON_NUL_ESCAPE.search(value):
                                 parsed = _HOLDS_UNREADABLE
                         memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
                                        else parsed)
                     if memo[value] is _HOLDS_UNREADABLE:
                         raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
-                                     "`\\ud800`), which bash drops from a script and dash anywhere")
+                                     "`\\ud800`), which dash drops from a script anywhere and bash past its first lines")
                     out.append(memo[value])
                 elif value is ENV_OBJECT or value is ALL_VALUES:
                     raise Unread("passes the whole `env` to fromJSON")

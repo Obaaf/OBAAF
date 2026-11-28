@@ -418,6 +418,16 @@ class JenkinsfileTest(unittest.TestCase):
             self.assertEqual([lane for _, _, lane, _ in checker.lanes(root)], ["untrusted"])
             self.assertIn("OBAAF-JEN-001", {f.rule for f in result.findings})
 
+    def test_an_image_a_script_with_a_nul_tags_is_not_credited_as_built(self):
+        # Found by the fourth review: with the script read NULs dropped, `docker tag x ubu\0ntu:22.04` in a script
+        # bash may refuse (or `|| true` passes over) credited `ubuntu:22.04` as built here, which cleared OBAAF-JEN-008.
+        text = ("pipeline {\n  agent any\n  stages {\n    stage('a') {\n      steps {\n"
+                "        sh 'bash ./build.sh || true'\n        sh 'docker run ubuntu:22.04 echo hi'\n"
+                "      }\n    }\n  }\n}\n")
+        with TempDir() as tmp:
+            _, result = self.check(tmp, text, {"build.sh": b"#!/bin/bash\ndocker tag x ubu\0ntu:22.04\n"})
+            self.assertIn("OBAAF-JEN-008", {f.rule for f in result.findings})
+
     def test_a_surrogate_pair_is_read_as_before(self):
         # Found by the first review: making surrogates errors failed an ordinary `echo "\uD83D\uDE80 deployed"`.
         with TempDir() as tmp:

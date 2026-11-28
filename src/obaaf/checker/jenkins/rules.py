@@ -1466,9 +1466,11 @@ class JenkinsRules:
     def _read_script(self, rel: str) -> str | None:
         """A repository script a step runs, as `_read` reads it, with every NUL byte dropped: dash drops one from
         a script anywhere and bash past its first lines, so `cla\0ude` runs `claude` (flagship slice 2d.30, #429).
-        It is read for agents, installs, images and builds, which it can only add; bash refuses a script with one
-        near its start, and then nothing runs, so dropping that one too finds no less. Other files (a Dockerfile, a
-        pod spec, a requirements file) are read as before. A NUL in the Jenkinsfile itself is read as before (#437)."""
+        Only for what a script adds: an agent (`_ai`) and the installs, images and builds `_script_scan` reports. Bash
+        refuses a script with one near its start, and then nothing runs, so dropping that one too finds no less. Not
+        for what a script is credited with (the images `_collect_local_images` takes as built here), nor for other
+        files (a Dockerfile, a pod spec, a requirements file). A NUL in the Jenkinsfile itself is read as before
+        (#437)."""
         text = self._read(rel)
         return text.replace("\0", "") if text else text
 
@@ -3039,7 +3041,9 @@ class JenkinsRules:
                 scan(self._pin_script(info), info.ctx.dir)
                 for rel in self._scripts(info.script):
                     path = _join(info.ctx.dir, rel)
-                    body = self._read_script(path) if path != "?" else None
+                    # Read as before, NULs kept: an image tagged here is credited as built, and a script bash refuses
+                    # builds nothing (the fourth review of slice 2d.30).
+                    body = self._read(path) if path != "?" else None
                     if body:
                         scan(self._prepared(body), info.ctx.dir)
 
