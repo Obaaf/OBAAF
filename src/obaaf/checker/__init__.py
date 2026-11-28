@@ -1408,7 +1408,13 @@ def _settle(settled: frozenset, scope) -> frozenset:
     for name, value in scope.items():
         if not isinstance(name, str) or env_expr._YAML12_SCALAR.fullmatch(name):
             continue
-        if env_expr._scalar_text(value) is None:
+        try:
+            text = env_expr._scalar_text(value)
+        except env_expr.Unread:
+            # A number too long to print (flagship slice 2d.29): the mapping sets the name, to a text the checker
+            # does not know, which `Env` refuses where an expression is worked out.
+            text = ""
+        if text is None:
             out.discard(name)
         else:
             out.add(name)
@@ -2883,9 +2889,12 @@ def _caller_inputs(outer: dict, given: dict, inputs: dict, top: "wf_mod.Step", n
             if key not in worked:
                 if table is None:
                     # One table, and one look at the names, for the step (found by the second review).
-                    table = env_expr.Env(scopes, case) if not any(
-                        scope is not None and not isinstance(scope, dict) for scope in scopes) and not \
-                        rules_mod.expression_keys(scopes, state["check"].setdefault("expression_keys", {})) else False
+                    try:
+                        table = env_expr.Env(scopes, case) if not any(
+                            scope is not None and not isinstance(scope, dict) for scope in scopes) and not \
+                            rules_mod.expression_keys(scopes, state["check"].setdefault("expression_keys", {})) else False
+                    except env_expr.Unread:     # a number too long to print in an `env` (flagship slice 2d.29)
+                        table = False
                 made = _worked_by_caller(value, scopes, case, table) if table is not False else None
                 if made is not None:
                     # What the values come to is bounded as the lines are, for the job and for the check: past

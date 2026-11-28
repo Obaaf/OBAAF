@@ -306,7 +306,15 @@ def _number_text(value) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        return str(value)
+        try:
+            return str(value)
+        except ValueError:
+            # More digits than Python prints (YAML reads `0x` and thousands of hex digits as one integer). The
+            # text GitHub gives is not known: its YAML 1.2 reads `0x_FF...` as text where PyYAML reads a number, so
+            # a reading in hexadecimal could pass `${{ env.X == '0x_FF...' && '--flag' || '' }}` (found by the
+            # review of flagship slice 2d.29, #425; before, a traceback). Not worked out, as an expression the
+            # checker does not read: where it matters, an error of the file.
+            raise Unread("reads a number too long for the checker to print")
     if math.isnan(value):
         return "NaN"
     if math.isinf(value):
