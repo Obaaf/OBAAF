@@ -163,9 +163,11 @@ class WhereTheReadingAppliesTest(unittest.TestCase):
             rows, _notes = lane_of(tmp, text, {f"{ACTION_DIR}/action.yml": action})
         self.assertEqual(rows["a"][0], "agent")
 
-    def test_a_value_the_env_puts_in_is_read_as_bash_too(self):
+    def test_a_value_of_the_env_is_read_with_the_scripts_words(self):
+        # Bash does not read a value's own quotes again (found by the second review: `SUF: "$''ude"` put in does not
+        # run claude), but a value beside the script's own `$''` makes the name.
         text = (f"on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n"
-                f"      ANTHROPIC_API_KEY: {KEY}\n      SUF: \"$''ude\"\n    steps:\n      - run: cla${{SUF}} -p x\n")
+                f"      ANTHROPIC_API_KEY: {KEY}\n      SUF: ude\n    steps:\n      - run: cla$''${{SUF}} -p x\n")
         with TempDir() as tmp:
             rows, _notes = lane_of(tmp, text)
         self.assertEqual(rows["a"][0], "agent")

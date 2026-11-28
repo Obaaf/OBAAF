@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import warnings
 
 from obaaf.checker import agent_flags as af
 from obaaf.checker.workflow import ENV_PUT_IN_EXTRA, ENV_PUT_IN_TIMES, PutInBudget
@@ -102,10 +103,11 @@ def made_lines(text: str, env: dict | None = None, programs=()) -> tuple:
         # The names' values first, so that a name set later in the script, or in a nested one, is known where an
         # earlier line uses it; a second time only where a name was read before the script gave it a value.
         reader.collect(text, 0)
-        if reader.missed & set(reader.values):
+        if reader.missed & set(reader.values) or ("\x00positional" in reader.missed and reader.positional):
             reader.collect(text, 0)
     except _Unread:
         why = UNREAD
+    reader.counting = True
     try:
         reader.lines_of(text, 0)
     except _Unread:
@@ -170,6 +172,8 @@ class _Reader:
         self.room = _ROOM
         self.matches = 0
         self.missed: set = set()        # names read before the script gave them a value
+        self.reading: set = set()       # the texts being read, one inside another: a text is not read inside itself
+        self.counting = False           # values put in are counted (D-137) while the lines are made, once
         self.lines: list = []
         self._lexed: dict = {}
 
@@ -198,9 +202,8 @@ class _Reader:
         if len(values) < VARIANTS:
             values.append(value)
             return
-        extra = self.extra.setdefault(name, [])
-        if value not in extra:
-            extra.append(value)
+        extra = self.extra.setdefault(name, {})
+        extra[value] = None
 
     def of(self, name: str, seen: frozenset = frozenset()) -> list:
         values = list(self.values.get(name, ()))
@@ -230,6 +233,15 @@ class _Reader:
         `set --`, the words a function of the script is called with, `alias` and `IFS`. Nested scripts too."""
         if depth > MAX_DEPTH:
             raise _Unread
+        if text in self.reading:
+            return                      # `export PATH='$PATH:/opt/bin'`: the value holds its own name
+        self.reading.add(text)
+        try:
+            self._collect(text, depth)
+        finally:
+            self.reading.discard(text)
+
+    def _collect(self, text: str, depth: int) -> None:
         for m in _FUNCTION_RE.finditer(text):
             self.functions.add(m.group(1) or m.group(2))
         commands = self.commands(text)
@@ -252,6 +264,11 @@ class _Reader:
                 continue
             at = _name_at(words)
             first = texts[at] if not words[at].computed else ""
+            for w in words[:at]:
+                # `IFS=, read ...`: an assignment before the command's name is in force for it.
+                m = _ASSIGN_RE.match(w.text)
+                if m and m.group(1) == "IFS":
+                    self.ifs.update(ch for v in self.hole_variants(m.group(4), depth) for ch in v if not ch.isspace())
             if first in ("for", "select") and len(words) > at + 2 and _NAME_RE.fullmatch(texts[at + 1]):
                 for w in (words[at + 3:] if texts[at + 2] == "in" else []):
                     for v in self.variants(w, depth):
@@ -343,35 +360,57 @@ class _Reader:
         """Read the scripts a command holds, with `read` (`collect` or `lines_of`). Only a text in which bash may
         make something of its words is read (`_MAY_MAKE_RE`, as `made_lines` asks): the lanes read any other as
         written; and, for `collect`, only one that may give a name a value."""
-        def go(text: str) -> None:
-            if text and _MAY_MAKE_RE.search(text) and (read != self.collect or _COLLECTS_RE.search(text)):
+        def go(text: str, made: bool = False) -> None:
+            # `made`: a text the reading made (`eval`'s words, a shell's `-c` string, what is printed into a shell),
+            # which no other reading of the lanes has seen, is read whatever it holds.
+            if text and (made or _MAY_MAKE_RE.search(text)) and (read != self.collect or _COLLECTS_RE.search(text)):
                 read(text, depth + 1)
+        base = first.rsplit("/", 1)[-1]
+        prints = base in ("echo", "printf")         # its words are printed, not run (piped into a shell: below)
         for w in words:
             for inner in w.inner:
                 go(inner)
+            if prints:
+                continue
+            plain = re.sub(r"[\"'\\]", "", w.shown)
             for v in self.variants(w, depth):
                 if _nested(v, w.shown):
-                    go(v)
+                    go(v, made=v != plain)
         if first == "eval" and len(words) > at + 1:
-            go(" ".join(" ".join(self.variants(w, depth)) for w in words[at + 1:]))
+            go(" ".join(" ".join(self.variants(w, depth)) for w in words[at + 1:]), made=True)
         for _kind, body, _literal in command.stdin:
             go(body)
-        base = first.rsplit("/", 1)[-1]
+        if base in _SHELLS:
+            # `bash -c "f -p x"`: the string after `-c` is a script, read whatever it holds.
+            for i in range(at + 1, len(words) - 1):
+                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", words[i].text):
+                    for v in self.variants(words[i + 1], depth):
+                        go(v, made=True)
+                    break
         if base in _SHELLS or base in ("source", "."):
             # `printf '...' | bash`: what the command before prints is a script; so is `source <(printf '...')`.
             if command.piped and command.before is not None:
                 for out in self.printed(command.before, depth) or []:
-                    go(out)
+                    go(out, made=True)
             for w in words[at + 1:]:
                 if w.shown.startswith(("<(", "$(", '"$(')):
                     for inner in w.inner:
                         for out in self.output(inner, depth):
-                            go(out)
+                            go(out, made=True)
 
     # ---------------------------------------------------------------------------------------- the lines
     def lines_of(self, text: str, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise _Unread
+        if text in self.reading:
+            return
+        self.reading.add(text)
+        try:
+            self._lines_of(text, depth)
+        finally:
+            self.reading.discard(text)
+
+    def _lines_of(self, text: str, depth: int) -> None:
         for command in self.commands(text):
             words = _command_words(command)
             if not words:
@@ -390,6 +429,9 @@ class _Reader:
             # texts joined by spaces: the lanes match an agent's pattern at the start of a command.
             before = " ".join(" ".join(v) for v in made[:at])
             after = " ".join(" ".join(v) for v in made[at + 1:])
+            if all(_quiet(name, after) for name in made[at]):
+                self.nested(command, words, at, first, depth, self.lines_of)
+                continue
             for name in made[at]:
                 line = self.spend(" ".join(p for p in (before, name, after) if p))
                 self.lines.append(line)
@@ -467,7 +509,7 @@ class _Reader:
         holes = [self.expansion(part, depth) for part in parts[1::2]]
         for values in holes:
             for v in values:
-                if not self.budget.take(v):
+                if self.counting and not self.budget.take(v):
                     raise _Unread
         total = 1
         for values in holes:
@@ -536,6 +578,8 @@ class _Reader:
         if name == "0":
             values: list = []                           # the script's own path
         elif name.isdigit() or name in ("@", "*"):
+            if not self.positional:
+                self.missed.add("\x00positional")
             values = list(self.positional) if name in ("@", "*") else [
                 p.split()[int(name) - 1] for p in self.positional if 0 < int(name) <= len(p.split())]
             if name == "*":
@@ -597,7 +641,9 @@ class _Reader:
         if "x" in made or "**" in made or not re.fullmatch(r"[0-9+\-*/%() \t]*", made):
             return None
         try:
-            value = eval(made.replace("/", "//"), {"__builtins__": {}}, {})    # digits and operators only
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")         # `1(2)` warns before it fails
+                value = eval(made.replace("/", "//"), {"__builtins__": {}}, {})    # digits and operators only
         except Exception:
             return None
         return value if isinstance(value, int) and abs(value) < 1 << 31 else None
@@ -832,6 +878,11 @@ class _Reader:
             return [command.stdin[-1][1] + "\n"] if command.stdin else None
         if first in (":", "true", "false"):
             return [""]
+        rest = [w for w in words[at + 1:] if not w.text.startswith("-")]
+        if rest and (first in ("which", "realpath", "readlink", "basename") or (
+                first in ("command", "type") and any(w.text in ("-v", "-p", "-P") for w in words[at + 1:]))):
+            # `$(command -v claude)`, `$(which claude)`: the program's path, which names it.
+            return [" ".join(v for w in rest for v in self.variants(w, depth + 1))]
         return None
 
     def printf(self, words: list, depth: int) -> list:
@@ -894,6 +945,21 @@ def _echo_escapes(text: str) -> str:
         text = text[:cut.end() - 2]
     text = re.sub(r"\\0([0-7]{1,3})", lambda m: chr(int(m.group(1), 8) & 0xFF), text)
     return af._ansi_c(text)
+
+
+# Commands whose words are data: a line made of one is not read for an agent (`echo "use $T -p"`, `gh issue edit
+# --add-label "$LABEL" -p x`), unless it runs what follows (`find -exec`, `git -c alias...` is read by the base).
+_DATA = af._DATA_COMMANDS - {"find", "for", "select", "in", "do", "then", "else", "elif", "while", "until", "if",
+                             "function", "{", "}", "!", "npm", "pnpm", "yarn", "uv", "poetry", "go", "cargo", "make",
+                             "dotnet", "conda", "mamba", "pipenv", "hatch", "pdm", "corepack", "gem"}
+
+
+def _quiet(name: str, after: str) -> bool:
+    """Whether a command named `name` (a text the reading made) only handles data, so that its line is not read for
+    an agent: `echo`, `printf`, `gh`, `git`, `curl`, `jq` and the like (`agent_flags._DATA_COMMANDS`, without the
+    package managers and builders, which run what they are given)."""
+    base = name.split(" ", 1)[0].rsplit("/", 1)[-1]
+    return base in _DATA
 
 
 def _nested(text: str, shown: str) -> bool:

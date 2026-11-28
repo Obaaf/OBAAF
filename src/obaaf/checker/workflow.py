@@ -3686,26 +3686,21 @@ _MADE_HITS: dict = {}
 
 
 def _made_hits(lines: tuple, signature: tuple, commands) -> tuple:
-    """The commands of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31) whose first word, after
-    assignments and wrappers, one of `commands` matches, as `_command_reading` reads a command: an agent made of a
-    script's words counts where it is a command's program, not in prose an `echo` prints or a label a word holds.
-    At most 16; kept by the lines and the patterns' signature."""
+    """The lines of `lines` (what `bash_made.made_lines` gives, flagship slice 2d.31: one command each, and none for
+    a command that only handles data, such as `echo` or `gh`) in which one of `commands` matches, as the lanes match
+    a script's text. At most 16; kept by the lines and the patterns' signature."""
     if not lines:
         return ()
     key = (lines, signature)
     out = _MADE_HITS.get(key)
     if out is None:
         hits: list = []
-        # A pattern that matches at no place of the lines matches at no command's start (the common case, kept cheap).
-        candidates = [line for line in lines if matches_any(commands, line)] if matches_any(
-            commands, "\n".join(lines)) else []
-        for line in candidates:
-            for segment in command_segments(line):
-                if any(matches_any(commands, form, anchored=True) for form in _first_word_forms(segment)):
-                    hits.append(segment)
-                    break
-            if len(hits) >= 16:
-                break
+        if matches_any(commands, "\n".join(lines)):
+            for line in lines:
+                if matches_any(commands, line):
+                    hits.append(line)
+                    if len(hits) >= 16:
+                        break
         out = tuple(dict.fromkeys(hits))
         if len(_MADE_HITS) >= _COMMAND_READINGS_KEPT:
             _MADE_HITS.clear()
