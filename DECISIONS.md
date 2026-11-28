@@ -155,6 +155,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-153 | The lanes and OBAAF-GHA-026 put a step's `env` into PowerShell's `$env:NAME` and `${env:NAME}` and cmd's `%NAME%`, with names compared as the runner compares them, under D-137's and D-138's bounds; OBAAF-GHA-026 only where the shell expands the reference and the script does not set the name, "cannot tell" where a value withheld names the tool | Proposed |
 | D-154 | OBAAF-GHA-028: an outsider's text a bash or sh step writes to GITHUB_ENV or GITHUB_PATH through an environment variable is reported at OBAAF-GHA-010's severity; a write the checker cannot vouch for, in a step whose environment holds such text, is "cannot tell" at medium | Proposed |
 | D-155 | The lanes take the program a PowerShell or cmd command runs from OBAAF-GHA-026's reader of those shells: wherever that reader names the program of a command, the catalogue's agent patterns are matched against that program's command line; the reader enters `cmd` with options before `/c`, `pwsh -Command`, `iex` given one string, and reads `Start-Process`'s aliases and comma lists, a redirection that holds its target and an inline `<# #>` comment | Proposed |
+| D-156 | A NUL character (U+0000) or a lone surrogate (U+D800 to U+DFFF) in any key or value of a workflow, a local action file or the egress firewall policy, which YAML can write only with an escape, makes that file an error of the check; a Jenkinsfile that holds one, as written or through `\u0000` or an octal `\0`, is an error too; a repository script a step runs is read with every NUL byte dropped, as bash and dash read it | Proposed |
 
 ---
 
@@ -1695,3 +1696,24 @@ The line is drawn where an agent's name written out would be seen. A value at an
 Proposed by scheduled run `dickcissel`.
 
 **Status.** Proposed 2026-11-28 (slice 2d.27a).
+
+### D-156 A NUL character or a lone surrogate makes a CI file an error; a repository script is read without its NULs
+
+**Decision.** From slice 2d.30 (#429, found by the review of slice 2d.28).
+
+- **The problem.** YAML refuses a NUL character and a lone surrogate as written, but a double-quoted value can write either with an escape (`\0`, `\x00`, `\u0000`, `\U00000000`, `\ud800`). Bash 5.2 drops a NUL from a script after its first line (and refuses a script with one in its first 80 bytes, exit 126); dash, which is `sh` on Ubuntu, drops one anywhere. So `run: "echo hi\ncla\0ude --dangerously-skip-permissions -p x"` on `pull_request_target` runs `claude` with the job's key, while every reader of the checker read `cla\0ude`: the job was `trusted (default)`, with no agent lane and no agent rule. A path made of such text (`cp a\0b dest`, `bash ./a\0b.sh`, `bash ./a\ud800b.sh`) ended `obaaf check` and `--lanes` in a traceback.
+- **What the checker does now.**
+  - A workflow in which any key or value holds U+0000 or a code point from U+D800 to U+DFFF is an error of the file, which names the line and fails the check; none of its jobs is checked or listed. A local composite action file is an error of the job that uses it, as any action file the checker cannot read is. The egress firewall policy is `unreadable`, so OBAAF-GHA-020 is "cannot tell" under it.
+  - A Jenkinsfile that holds one, as written or through `\u0000`, `\uu0000` or an octal `\0` to `\000` escape, cannot be read, which is an error.
+  - A repository script a workflow step or a Jenkins `sh` step runs, which can hold a NUL byte as it is, is read with every NUL dropped, as dash reads it and bash reads it after the first line. Bash refuses a script with one in its first 80 bytes, and then nothing runs, so dropping that one too finds no less. Other repository files the Jenkins rules read (a Dockerfile, a pod spec, a requirements file, `package.json`) are read as before.
+- **Why an error, not bash's reading.** What GitHub's runner writes for a NUL in a `run` value was not run on GitHub, and what other programs make of one is not established: an `env` value (a process's environment cannot hold one), an action's input, a PowerShell, cmd, Python or JavaScript script, an environment's name or a `uses:`. Dropping it everywhere could make text match something that clears a finding where GitHub reads it otherwise. A lone surrogate cannot be written as UTF-8 at all. No workflow needs either: `printf '\0'` in a block or single-quoted value is a backslash and a zero, which is read as before.
+- **Cost.** Every container and text is looked at once, so a value aliased many times costs no more than one written once; the walk does not recurse.
+
+**Stated limits.**
+- A NUL a step makes at run time (`printf 'cla\0ude'`, a computed value, a downloaded file) is not read, as no other computed text is.
+- A repository script is still read only to its first 200,000 characters, as before this slice.
+- Other files the checker reads (the checker's configuration, a baseline, CODEOWNERS, instruction files, a settings snapshot) are read as before.
+
+Proposed by scheduled run `accentor`.
+
+**Status.** Proposed 2026-11-28 (slice 2d.30).

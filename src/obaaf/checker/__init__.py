@@ -263,6 +263,10 @@ def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None =
                 text = script.read(200_000)
         except (OSError, RuntimeError):
             continue
+        # Bash drops a NUL byte from a script after its first line and dash anywhere, so `cla\0ude` runs
+        # `claude` (flagship slice 2d.30, #429). The widest reading drops every one; bash refuses a script with
+        # one in its first 80 bytes, in which nothing runs, so reading that one as dropped finds no less.
+        text = text.replace("\0", "")
         found = wf_mod.matches_any(commands, text)
         if memo is not None:
             memo[("script", str(path))] = found
@@ -1218,6 +1222,9 @@ def _read_local_action(root: Path, folder: str) -> tuple[list, str | None]:
             odd = "nesting too deep to read"
         if odd:
             raise _ActionFileError(f"{name} contains a value the checker does not read ({odd})")
+        odd = wf_mod.unreadable_text(raw)       # flagship slice 2d.30 (#429): as in a workflow
+        if odd:
+            raise _ActionFileError(f"{name} {odd}")
         # A composite step's `uses` the checker cannot place, as in a workflow (flagship slice 2d.15, #245):
         # space round it, a respelled reference, or a value that is not text.
         runs = raw.get("runs")

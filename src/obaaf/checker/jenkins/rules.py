@@ -1376,7 +1376,7 @@ class JenkinsRules:
             if m:
                 return f"runs an agent CLI ({m.group(0).strip()})"
         for rel in self._scripts(info.script):
-            text = self._read(rel)
+            text = self._read_script(rel)
             if text and any(prefilter.search(rx, text) for rx in self.agent_cmds):
                 return f"runs an agent in the script {rel}"
         return None
@@ -1462,6 +1462,14 @@ class JenkinsRules:
         except (OSError, RuntimeError):
             return None
         return self._files[rel]
+
+    def _read_script(self, rel: str) -> str | None:
+        """A repository script a step runs, as `_read` reads it, with every NUL byte dropped: dash drops one from
+        a script anywhere and bash after the first line, so `cla\0ude` runs `claude` (flagship slice 2d.30, #429).
+        Bash refuses a script with one in its first 80 bytes, and then nothing runs, so dropping it finds no less.
+        Other files (a Dockerfile, a pod spec, a requirements file) are read as before."""
+        text = self._read(rel)
+        return text.replace("\0", "") if text else text
 
     # ------------------------------------------------------------------ helpers
     def stages(self) -> dict:
@@ -2975,7 +2983,7 @@ class JenkinsRules:
         once per path and folder."""
         key = (rel, folder)
         if key not in self._script_cache:
-            body = self._read(rel) if rel != "?" else None
+            body = self._read_script(rel) if rel != "?" else None
             body = self._prepared(body) if body else None
             builds: list = []
             if body:
@@ -3030,7 +3038,7 @@ class JenkinsRules:
                 scan(self._pin_script(info), info.ctx.dir)
                 for rel in self._scripts(info.script):
                     path = _join(info.ctx.dir, rel)
-                    body = self._read(path) if path != "?" else None
+                    body = self._read_script(path) if path != "?" else None
                     if body:
                         scan(self._prepared(body), info.ctx.dir)
 

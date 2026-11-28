@@ -27,6 +27,22 @@ class LimitExceeded(LexError):
     """A resource ceiling was reached: the file is reported as not analyzed, never as clean."""
 
 
+# Flagship slice 2d.30 (#429): a NUL character, which `sh` drops from the script it runs (dash anywhere, bash after
+# the first line), so `sh "cla\u0000ude -p x"` runs `claude`; and a lone surrogate, which cannot be written as
+# UTF-8. A Jenkinsfile that holds either, as written or through an escape, is not read one way.
+_UNREADABLE_CHAR = re.compile("[\0\ud800-\udfff]")
+
+
+def _unreadable_char(char: str) -> str:
+    """Why a file that holds `char` (a NUL or a lone surrogate) is not read, for a `LexError`."""
+    if char == "\0":
+        return ("holds a NUL character (U+0000), as written or through an escape such as \\u0000 or \\0; sh drops "
+                "one from the script it runs, so `cla\\0ude` runs `claude`, and the checker does not read text that "
+                "holds one; remove it")
+    return (f"holds a lone surrogate (U+{ord(char):04X}), as written or through an escape; it cannot be written as "
+            "UTF-8, so the checker cannot tell what Jenkins makes of it; remove it")
+
+
 @dataclass(frozen=True)
 class Tok:
     kind: str                   # ident, num, str, op, nl, eof
@@ -88,6 +104,11 @@ class Lexer:
         if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
             raise LimitExceeded(f"file exceeds {MAX_BYTES} bytes", 1, 1)
         self.src = translate_unicode_escapes(text)
+        found = _UNREADABLE_CHAR.search(self.src)
+        if found:
+            before = self.src[:found.start()]
+            raise LexError(_unreadable_char(found.group()), before.count("\n") + 1,
+                           found.start() - before.rfind("\n"))
         self.pos = 0
         self.line = 1
         self.col = 1
@@ -443,7 +464,10 @@ class Lexer:
                 # (flagship slice 2d.2i; it was kept as a line end, which split `gpg \\n--import`).
                 if nxt == "u" and (m := _UNICODE_ESCAPE.match(src, self.pos)):
                     # \u0020 (and \uu0020) is the character it names (flagship slice 2d.2l: it was read as u0020).
-                    buf.append(chr(int(m.group(1), 16)))
+                    char = chr(int(m.group(1), 16))
+                    if _UNREADABLE_CHAR.match(char):
+                        raise LexError(_unreadable_char(char), self.line, self.col)
+                    buf.append(char)
                     self._advance(m.end() - self.pos)
                 elif nxt and nxt in "01234567":
                     # \120 is P: Groovy 2.4 reads \0 to \377 as an octal escape, as Java does (the review of #365:
@@ -454,6 +478,8 @@ class Lexer:
                             digits += self._advance()
                         else:
                             break
+                    if int(digits, 8) == 0:
+                        raise LexError(_unreadable_char("\0"), self.line, self.col)
                     buf.append(chr(int(digits, 8)))
                 elif nxt != "\n":
                     buf.append({"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}.get(nxt, nxt))
