@@ -354,9 +354,38 @@ class TheFirstReviewTest(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(UNREAD, found[0])
 
+    def test_r1b_pytorch_a_callers_value_of_many_defaulted_parts(self):
+        # A caller's value of twelve `x || 'default'` parts, read through an action's input (pytorch's
+        # `_linux-build.yml` shape, the second review): more values than the checker reads, as a value it does not know.
+        called = ("on:\n  workflow_call:\n    inputs:\n      test-matrix: {type: string}\njobs:\n  build:\n"
+                  "    runs-on: ubuntu-24.04\n    steps:\n      - uses: some/filter-action@" + SHA + "\n"
+                  "        with:\n          test-matrix: ${{ inputs.test-matrix }}\n")
+        entries = "".join(f"          {{ config: \"default\", shard: {n}, runner: \"${{{{ github.event.inputs.runner || "
+                          f"'linux.arm64.2xlarge' }}}}\" }},\n" for n in range(12))
+        caller = ("on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n"
+                  "    uses: ./.github/workflows/called.yml\n    with:\n      test-matrix: |\n        { include: [\n"
+                  + entries + "        ]}\n")
+        _lanes, errors = self.files({".github/workflows/called.yml": called, ".github/workflows/caller.yml": caller})
+        self.assertEqual(errors, [])
+
+    def test_r1a_pytorch_three_callers_and_a_substitution_a_later_line_closes(self):
+        # pytorch's `_binary-test-linux.yml` shape (the second review): three callers' values of three inputs in one
+        # `env` value, put into a `$(` that a later line closes.
+        called = ("on:\n  workflow_call:\n    inputs:\n      host: {type: string}\n      image: {type: string}\n"
+                  "      tag: {type: string}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    env:\n"
+                  "      DOCKER_IMAGE: ${{ inputs.host }}pytorch/${{ inputs.image }}:${{ inputs.tag }}\n    steps:\n"
+                  "      - shell: bash\n        run: |\n          container_name=$(docker run \\\n            --detach \\\n"
+                  "            \"${DOCKER_IMAGE}\"\n          )\n          docker exec -t \"${container_name}\" make test\n")
+        caller = "on: push\njobs:\n" + "".join(
+            f"  b{n}:\n    uses: ./.github/workflows/called.yml\n    with:\n      host: reg{n}.example.com/\n"
+            f"      image: manylinux-cuda{n}\n      tag: tag-{n}\n" for n in range(3))
+        _lanes, errors = self.files({".github/workflows/called.yml": called, ".github/workflows/caller.yml": caller})
+        self.assertEqual(errors, [])
+
     def test_fourth_review_a_workflow_written_stand_in_is_still_refused(self):
-        # Read on its own with `stand_ins`, this text would be taken for the checker's stand-in; the reading made before
-        # the callers' values are put in refuses it, so the step is an error of its file.
+        # The callers' values put in wrap `inputs.unused` in the checker's own `format('{0}{1}', inputs.unused, '')`,
+        # so the workflow's outer `format()` no longer begins with `inputs` and is not taken for a stand-in: the step
+        # is an error of its file.
         big = "fromJSON('[" + ",".join(f'"t{n}"' for n in range(4100)) + ",\"claude\"]')[github.run_attempt]"
         called = ("on: {workflow_call: {inputs: {unused: {type: string}}}}\njobs:\n  run:\n    runs-on: ubuntu-24.04\n"
                   f"    env: {{ANTHROPIC_API_KEY: '{KEY}'}}\n    steps:\n"

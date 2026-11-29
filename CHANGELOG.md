@@ -11,7 +11,7 @@ Slice 2d.32, #434 (its second point); decision D-158, proposed. GitHub works out
 - **The lanes now also read each step with every `${{ }}` the checker knows a text for worked out:** literals alone, a default after another context, and the job's matrix written out in the file, one combination at a time, as GitHub's documentation describes `include`. That holds in a step's command lines, with its `env` put in, and in an action's inputs and a `docker://` step's arguments. Only texts are put in.
 - **A gate can go red**: such a job is now an agent job and gets every agent rule. A step whose reading the checker refuses (a NUL `fromJSON` makes, more values than it reads, more readings of one line than it makes) is an error of its file.
 
-On this repository, on the first adopter and on 1,260 workflow files of 50 public repositories the reports are byte-identical with `flagship` `f769ff5`. **Not changed:** a matrix that is not a mapping, `matrix.*`, OBAAF-GHA-026's reading of options (`claude ${{ matrix.flags }}` is still "cannot tell" there), and the rest of #434 (a script run from another folder, Groovy's computed strings, letter case).
+On this repository and on the first adopter, text, JSON, SARIF and `--lanes` are byte-identical with `flagship` `f769ff5`; on 1,260 workflow files of 50 public repositories, `--lanes` and JSON are. **Not changed:** a matrix that is not a mapping, `matrix.*`, OBAAF-GHA-026's reading of options (`claude ${{ matrix.flags }}` is still "cannot tell" there), and the rest of #434 (a script run from another folder, Groovy's computed strings, letter case).
 
 ### A command's name that bash makes no longer hides an agent
 

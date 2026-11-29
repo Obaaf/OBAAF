@@ -3498,10 +3498,10 @@ Slice 2d.32 (#434, point 2; D-158). Before it, `run: ${{ fromJSON('"claude"') }}
 **What changed in response.**
 - Expressions that read the matrix are read one combination at a time, the combinations worked out from `include` as GitHub documents them; the same expression twice in a line takes one value.
 - Only texts are put in; the checker's stand-in for callers' values is read as each caller's value.
-- Past a line's bound, expressions that also read another context are read in pairs, then alone; only the known part is refused.
+- Past a line's bound, expressions that also read another context are read in pairs, or alone where the pairs pass it too; only the known part is refused.
 - The reading covers every place a command is read.
 - bash_made reads up to 64 readings of a line as scripts of their own where they would nest past its bound.
 
 **Stated, not fixed.** Every item under D-158's stated limits.
 
-All the review's cases are tests in `tests/test_known_expressions.py`.
+Every blocking case of the four passes is a test in `tests/test_known_expressions.py`, pytorch's two shapes included; the forms that held, and the cost cases, are not.
