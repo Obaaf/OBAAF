@@ -1089,7 +1089,17 @@ rules:
       (`env.get("F", "--yolo")`); code the checker cannot split. Literal pieces are joined and matched
       (`"--" + "yolo"`), a name given a literal is that literal, and one value in one place of a list
       (`["claude", "-p", prompt]`) is one word that is not one of these options, as a quoted variable is in
-      bash. Read
+      bash. A step names the tool in its own texts (its command lines and inputs), and through an `env`
+      value of the step, its job or its workflow where a text of the step reads that variable (its name as
+      a word, in any letter case, or any variable at all where the step reads one by a name the checker
+      cannot see or prints them all: `${!n}`, `eval`, a name reference, `printenv`, `export -p`,
+      `compgen`, `envsubst`, `os.environ`, `getenv`, `process.env[...]`, `toJSON(env)`), where the value's
+      `${{ }}` names it, or where the value, read as a bash `run` or a PowerShell script is read here, runs
+      the tool (`claude`, `uvx openhands`, `node .../cli.js`, `xvfb-run claude`, `C:\npm\claude.cmd`,
+      `python3 -c` code that runs it, `pwsh -Command "claude ..."`, a scoped package anywhere, and prose
+      whose first word is not a data command); a value no text of the step reads that does not (an
+      attribute list such as `gh-aw.engine.id=claude`, a model's name, a folder `.claude/skills`) is not the
+      step naming the tool (flagship slice 2d.38). Read
       in the job's steps and in the steps of the local composite actions it uses. A value only another
       scanner calls dangerous is not reported. Not read: a quoted word that starts with a variable or a
       substitution (`claude -p "$PROMPT"`) is taken for one word that is not one of these options, though

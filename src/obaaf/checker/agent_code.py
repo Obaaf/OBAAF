@@ -1424,7 +1424,7 @@ def _command_line(code: _Code, expr: Expr) -> None:
                 quote = ch
     probe = af.Reading()
     sub_ctx = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, True, set(), probe,
-                          depth=ctx.depth + 1, loose=True, prose=False)
+                          depth=ctx.depth + 1, loose=True, prose=False, started=ctx.started)
     af._read_text("".join(shell), sub_ctx)
     for fid in probe.unknown:
         probe.unknown[fid] = {f"{code.family}: {af._fact_text(expr.shown)}": None}
@@ -1761,7 +1761,7 @@ def _read_words(code: _Code, words: list) -> None:
     words = [w if isinstance(w, af.Word) else af.Word(text=w, shown=w) for w in words]
     probe = af.Reading()
     sub = af._Context(list(code.ctx.programs), code.ctx.packages, code.ctx.flags, {}, True, set(), probe,
-                      depth=code.ctx.depth + 1, loose=True)
+                      depth=code.ctx.depth + 1, loose=True, started=code.ctx.started)
     af._read_program_args(words, sub)
     for fid, ws in probe.unknown.items():
         probe.unknown[fid] = {f"{code.family}: {af._fact_text(w)}": None for w in ws}
@@ -2483,7 +2483,7 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             # The script's own `mentioned`, not `True` (2d.23): `bash -c '$X --y'` is "cannot tell" only in a
             # script that names the tool; bash's own readers still test a command word and `IFS=` for the letters.
             probe = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(), ctx.reading,
-                                depth=ctx.depth + 1, loose=True)
+                                depth=ctx.depth + 1, loose=True, started=ctx.started)
             af._read_text(words[i + 2][0], probe)
             return
         elif low in ("npx", "bunx", "pnpx", "pnpm", "yarn"):
@@ -2675,7 +2675,7 @@ def program_lines(text: str, family: str, programs: list, packages: list) -> lis
 def _read_shell_args(args: list, ctx: af._Context, family: str, words: list) -> None:
     probe = af.Reading()
     sub = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, True, set(), probe, depth=ctx.depth + 1,
-                      loose=True)
+                      loose=True, started=ctx.started)
     af._read_program_args(args, sub)
     line = " ".join(w[0] for w in words)
     for fid in probe.unknown:
