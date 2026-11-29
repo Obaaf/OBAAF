@@ -707,7 +707,7 @@ def _opaque_command(words: list, at: int) -> bool:
         head = rest[i]
         text = head.text
         known = _MARKED_RE.sub("", text) if head.computed else text
-        if "/" in known:
+        if "/" in known and "{" not in known:
             return False                # a path, whatever the expansions in it give: a program, never a builtin
         if "{" in known:
             # A brace is several words, the first the name (`{set,-x}`, `t{r..r}ap`, `{t..t}{r..r}ap`, and
@@ -720,10 +720,14 @@ def _opaque_command(words: list, at: int) -> bool:
                     return True
             braced = _brace_words(known) if len(known) <= _LONG_NAME else None
             if braced is None or _OPAQUE_NAMES & set(braced):
-                return True
+                return True             # (`{source,/dev/stdin}`: a word of it, not the whole, is the name)
             if not braced:
                 i, wrapped = i + 1, True
                 continue
+            if "/" in braced[0]:
+                return False            # the name is a path: a program
+        if "/" in known:
+            return False
         if head.computed:
             # A name the checker cannot read may be `set` (`S=set; $S -x`): its literal words are read as `set` reads
             # them. Read as any builtin, such a name made 61 of 1,045 scripts of a local corpus opaque (`$AWK`, and the
@@ -1042,7 +1046,7 @@ def _loud_arithmetic(text: str, numbers: frozenset = frozenset()) -> bool:
             elif text[j] == closer:
                 depth -= 1
             j += 1
-        body = text[begin:j]
+        body = re.sub(r"\$\{#(?:[A-Za-z_][A-Za-z0-9_]*)?\}", "0", text[begin:j])     # a length is a number
         if "`" in body or "$(" in body or "[" in body or re.search(r"\$(?![A-Za-z_{])|\$\{\s*(?![A-Za-z_])", body):
             return True
         if any(name not in numbers for name in _IDENTIFIER_RE.findall(body)):

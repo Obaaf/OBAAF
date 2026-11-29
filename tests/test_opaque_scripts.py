@@ -320,6 +320,15 @@ class ThirdReviewTest(unittest.TestCase):
             with self.subTest(script=script):
                 self.assertEqual(outcome(script, env=f"BODY: {BODY}\nSAFE: fixed"), UNREAD)
 
+    def test_the_fifth_reviews_cases(self):
+        """The fifth review (`68be818`): a brace name with a `/` in one of its words; on `523a635` too."""
+        for script in ("{source,/dev/stdin} <<< 'set -\"x\"'\n" + GROUP, "{.,/dev/stdin} <<< 'set -\"x\"'\n" + GROUP,
+                       "{set,-x,/}\n" + GROUP):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+        self.assertEqual(outcome('echo "N=$(( ${#GITHUB_SHA} + 1 ))" >> "$GITHUB_ENV"'), [])
+        self.assertEqual(outcome('{./a,./b} x\n' + GROUP), [])
+
     def test_ordinary_scripts_stay_clean(self):
         for script in ('i=0; ((i++))', 'i=0; while (( i < 2 )); do i=$((i+1)); done', 'for ((i=0; i<2; i++)); do :; done',
                        '# retry ((up to 3 times))', 'read -r -p "$PROMPT" ans < /dev/null || true',
