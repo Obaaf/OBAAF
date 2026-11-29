@@ -1224,7 +1224,7 @@ rules:
       without an `env:` entry; the deprecated `set-env` and `add-path` commands in a step's output. A
       sanitized value is reported as any other. Not a finding (slice 2d.41): a step whose every write of the
       text is the builtin `echo`, with no option, of one line that begins with a literal `NAME=` and whose
-      every expansion is a variable of the step's `env` whose every value, in any scope and letter case, is
+      every expansion is a variable the step's own `env` sets whose every value, in any scope and letter case, is
       a branch's, a tag's or a repository's name (`github.head_ref`, the head's `ref`, `label` and
       repository's `name`, `full_name` and `default_branch`, `workflow_run.head_branch` and the like) or
       literal text, and not one bash sets itself (`REPLY`, `_`), read whole, trimmed, cut, case-changed or
@@ -1237,8 +1237,9 @@ rules:
       value names the runner's files, where the script sets the variable or names it other than as its
       expansion (`printf -vNAME`, `read 'NAME[0]'`), where a `read`, `mapfile`, `printf -v` or the like is
       given a name it cannot read or the script runs a computed command, `builtin`, `command`, `eval`,
-      `source` or an indirect expansion, where the job runs in a `container:`, where an unquoted expansion meets a `shell:` other than GitHub's own forms of bash and sh
-      or an earlier step that may set variables, where a label of the job names Windows (then "cannot
+      `source` or an indirect expansion, where the job runs in a `container:`, where the `shell:` is not
+      GitHub's own form of bash or sh or an earlier step of the job may set variables for later ones,
+      where an unquoted expansion meets a script that names `IFS` or `shopt`, where a label of the job names Windows (then "cannot
       tell"), and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`), names it in
       a step any of whose texts names a way to write the runner's files (`core.addPath` included), uses a
       local action, or, in a job a privileged event or `workflow_call` starts, names it at all.

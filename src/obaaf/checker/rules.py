@@ -1075,8 +1075,10 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
             return echo_line(before, depth + 1) if before is not None else None
         if name != "echo" or opaque:
             return None
-        if args and args[0].text.startswith("-") or any(w.splits or w.glob or w.brace or w.expr for w in args):
-            return None             # an option (`-n` leaves the line open, `-e` reads escapes), or several words
+        if args and args[0].text.startswith("-") or any(w.splits or w.glob or w.brace or w.expr or '$"' in w.shown
+                                                        for w in args):
+            return None             # an option (`-n` leaves the line open, `-e` reads escapes), several words, or
+                                    # `$"..."`, which bash may translate
         if loose_words and any(w.unquoted for w in args):
             return None
         pieces = _MARKED_RE.split(" ".join(w.text for w in args))
@@ -2210,13 +2212,17 @@ class WorkflowRules:
         return flags[step.index] if step.index < len(flags) else True
 
     @staticmethod
-    def _line_free_names(scopes: list, held_names: frozenset) -> frozenset:
+    def _line_free_names(scopes: list, held_names: frozenset, step: Step | None = None) -> frozenset:
         """The names of `held_names` whose every value, in the workflow's, the job's and the step's `env` under any
         letter case, is text that cannot hold a line break (`_line_free_value`; flagship slice 2d.41), and that bash
-        does not set itself (`_SHELL_SET_NAMES`). None where an `env` names `IFS`."""
+        does not set itself (`_SHELL_SET_NAMES`), and, given `step`, that the step's own `env` sets as spelled (the
+        runner gives a step's own `env` over what earlier steps write to GITHUB_ENV, and the job's and workflow's
+        under it; the fourth review). None where an `env` names `IFS`."""
         if any(str(key).strip().upper() == "IFS" for scope in scopes for key in scope):
             return frozenset()
-        return frozenset(name for name in held_names if str(name).upper() not in _SHELL_SET_NAMES
+        own = step.env if step is not None and isinstance(step.env, dict) else None
+        return frozenset(name for name in held_names if (own is None or name in own)
+                         and str(name).upper() not in _SHELL_SET_NAMES
                          and not str(name).upper().startswith(_SHELL_SET_PREFIXES) and all(
             _line_free_value(value) for scope in scopes for key, value in scope.items()
             if str(key).lower() == name.lower()))
@@ -2340,15 +2346,17 @@ class WorkflowRules:
                 outside = bool(re.search(r"\s-[a-zA-Z]*x|xtrace", given)) or any(
                     re.match(r"\s*(SHELLOPTS|BASHOPTS|BASH_ENV|BASH_FUNC_|ENV\s*$)", str(k))
                     for scope in scopes for k in scope)
-                # An extended glob turned on outside the script: in its `shell:` (`bash -O extglob`), or by an
-                # earlier step through GITHUB_ENV (`BASHOPTS=extglob`), which the checker does not follow.
-                loose = not self._STOCK_SHELL_RE.match(given) or self._earlier_sets_variables(job, step)
-                # A job in a container runs its steps with the image's and `container.env`'s variables, which
-                # the checker does not read (`BASHOPTS`, `BASH_ENV`; the third review): no line is vouched for.
-                single_line = frozenset() if job.raw.get("container") is not None else self._line_free_names(
-                    scopes, held_names)
+                # No line is vouched for (flagship slice 2d.41, from its reviews) where code the checker does not
+                # read runs before the script or changes its shell: a `shell:` other than GitHub's own forms of
+                # bash and sh (`bash -O extglob`, `bash -c "HEAD_REF=...; . {0}"`), an earlier step of the job
+                # that can set variables for later ones (`BASHOPTS=extglob`, `BASH_FUNC_echo%%`, `BASH_ENV`, or a
+                # new value for a job's `env` name, which only a step's own `env` overrides), or a `container:`,
+                # whose image and `container.env` set variables for every step.
+                vouch = (self._STOCK_SHELL_RE.match(given) and not self._earlier_sets_variables(job, step)
+                         and job.raw.get("container") is None)
+                single_line = self._line_free_names(scopes, held_names, step) if vouch else frozenset()
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
-                                            single_line, loose)
+                                            single_line, False)
             if shells - {"bash", "sh"} and (held_names or every or source) and (
                     self._RUNNER_FILE_TEXT_RE.search(_squeeze(script)) or path_in_env) \
                     and (found is None or found.state != "written"):

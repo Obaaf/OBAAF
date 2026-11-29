@@ -13,8 +13,9 @@ Slice 2d.41, #424; decision D-167, proposed. OBAAF-GHA-028 reports an outsider's
   - the write goes to GITHUB_PATH;
   - `NAME` is one a runner or a tool reads (`BASH_ENV`, `PATH`, `NODE_...`, `GIT_...`, `INPUT_...` and the like);
   - another write to GITHUB_ENV in the step may leave its line open or opens the runner's multi-line form (`echo "NOTES<<EOF"`);
-  - the variable is one bash sets itself (`REPLY`, `_`);
-  - an unquoted expansion where an extended glob may be on;
+  - the variable is one bash sets itself (`REPLY`, `_`), or only the job's or the workflow's `env` sets it;
+  - the step's `shell:` is not GitHub's own form of bash or sh, an earlier step of the job may set variables for later ones, or the job runs in a `container:`;
+  - the script sets the variable in any form, or runs `eval`, `source`, `builtin`, `command` or a computed command;
   - a later step reads `NAME` through `${{ }}`, writes it to the runner's files (`core.addPath(process.env.BRANCH)` included) or uses a local action;
   - in a job that `pull_request_target`, `workflow_run`, a comment event or `workflow_call` starts, a later step names `NAME` at all.
 - **A high can become a medium.** Where a job's matrix also runs the step on Windows, it is "cannot tell", as a Windows job alone was.

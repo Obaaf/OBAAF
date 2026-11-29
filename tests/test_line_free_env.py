@@ -237,10 +237,10 @@ class ReviewTest(unittest.TestCase):
         earlier = workflow(unquoted).replace("    steps:\n", "    steps:\n      - run: echo BASHOPTS=extglob >> "
                                              "\"$GITHUB_ENV\"\n", 1)
         self.assertEqual(severities(earlier), ["high"])
-        # Quoted, the text is one word whatever the glob options.
+        # Since the fourth review a `shell:` that is not GitHub's own form vouches for no line, quoted or not.
         quoted = workflow(SAFE).replace("        run: |\n          echo \"BRANCH",
                                         "        shell: bash -O extglob -e {0}\n        run: |\n          echo \"BRANCH")
-        self.assertEqual(severities(quoted), [])
+        self.assertEqual(severities(quoted), ["high"])
 
     def test_a_tilde_or_an_ampersand_in_a_replacement(self):
         for part in ("${HEAD_REF/-/~-}", "${HEAD_REF/-/~}", "${HEAD_REF/-/~+}", "${HEAD_REF#~}", "${HEAD_REF/a/&}"):
@@ -363,6 +363,34 @@ class ThirdReviewTest(unittest.TestCase):
         text = workflow("echo BRANCH=$HEAD_REF >> \"$GITHUB_ENV\"").replace(
             "        run: |\n          echo BRANCH", "        shell: bash - pipefail {0}\n        run: |\n          echo BRANCH")
         self.assertEqual(severities(text), ["high"])
+
+
+class FourthReviewTest(unittest.TestCase):
+    """The ways past the fourth head (5eb94fe) that the review's fourth pass found."""
+
+    def test_a_job_level_value_an_earlier_step_can_replace(self):
+        # Only a step's own `env` is given over what earlier steps write to GITHUB_ENV.
+        self.assertEqual(severities(workflow(SAFE, env="", job_env=f"HEAD_REF: {HEAD_REF}")), ["high"])
+        earlier = workflow(SAFE, env="", job_env=f"HEAD_REF: {HEAD_REF}").replace(
+            "    steps:\n", "    steps:\n      - run: ./.github/scripts/normalize-ref.sh\n", 1)
+        self.assertEqual(severities(earlier), ["high"])
+        # In the step's own `env` it is vouched for, with the job's value of the same name line-free too.
+        self.assertEqual(severities(workflow(SAFE, job_env=f"HEAD_REF: {HEAD_REF}")), [])
+
+    def test_code_outside_the_script_that_changes_echo_or_the_variable(self):
+        for earlier in ("echo 'BASH_FUNC_echo%%=() { builtin printf \"%s\\nX=1\\n\" \"$*\"; }' >> \"$GITHUB_ENV\"",
+                        "echo \"BASH_ENV=$RUNNER_TEMP/helper.sh\" >> \"$GITHUB_ENV\"", "echo A=1 >> \"$GITHUB_ENV\""):
+            with self.subTest(earlier=earlier):
+                text = workflow(SAFE).replace("    steps:\n", "    steps:\n      - run: |\n          "
+                                              + earlier + "\n", 1)
+                self.assertEqual(severities(text), ["high"])
+        shell = workflow(SAFE, env=f"HEAD_REF: {HEAD_REF}\nTITLE: {TITLE}").replace(
+            "        run: |\n          echo \"BRANCH",
+            "        shell: 'bash -c \"HEAD_REF=\\\"$TITLE\\\"; . {0}\"'\n        run: |\n          echo \"BRANCH")
+        self.assertEqual(severities(shell), ["high"])
+
+    def test_a_translated_string(self):
+        self.assertEqual(severities(workflow('echo $"BRANCH=$HEAD_REF" >> "$GITHUB_ENV"')), ["high"])
 
 
 class GuardsTest(unittest.TestCase):
