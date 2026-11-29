@@ -8,6 +8,7 @@ releases, and which caches can it read.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 import shlex
@@ -2032,6 +2033,11 @@ ENV_PUT_IN_ACTIONS_UNREAD = ("its env values, put into the command lines it runs
 ENV_EXPRESSIONS_WORKFLOW_UNREAD = ("its command lines hold `${{ }}` expressions that read `env` whose readings would "
                                    "take the text the checker makes of its workflow's command lines past what it "
                                    f"reads (more than {ENV_PUT_IN_WORKFLOW:,} characters)")
+# Flagship slice 2d.32: the same for the expressions the lanes work out without `env` (`env_expr.plan_known`).
+KNOWN_EXPRESSIONS_UNREAD = "its command lines hold `${{ }}` expressions the checker does not work out"
+KNOWN_EXPRESSIONS_WORKFLOW_UNREAD = ("its command lines hold `${{ }}` expressions whose readings would take the text "
+                                     "the checker makes of its workflow's command lines past what it reads (more "
+                                     f"than {ENV_PUT_IN_WORKFLOW:,} characters)")
 
 # Flagship slice 2d.19d: what stands for an expression whose text may hold what a scope written as one expression
 # gives, when `_scope_at_program` reads its line, and the words read past before a command's program beside
@@ -2226,6 +2232,9 @@ class PutIns:
         # values in every reading and the lines copied for readings past the first, `env_expr.Plan`), each step's
         # counted before it is made.
         self.copies = PutInLedger()
+        # Flagship slice 2d.32: the text the lanes make of command lines whose `${{ }}` expressions the checker works
+        # out without `env` (literals, the job's matrix; `env_expr.plan_known`), counted as `copies` counts its own.
+        self.known = PutInLedger()
         self.unread = unread
         self._numbered = 0
 
@@ -2422,18 +2431,9 @@ class Step:
             commands = tuple(commands)      # read more than once below
         own = self._command_text()
         found: list[str] = []
-        lines: list = []
-        if self.uses and self.uses.strip().lower().startswith("docker://"):
-            entry, args = self.with_.get("entrypoint"), self.with_.get("args")
-            lines.append(" ".join(v for v in (entry, args) if isinstance(v, str)))
-        elif self.uses and not self.confines:
-            for name, given in self.with_.items():
-                if isinstance(given, str) and not (name == "script" and self.uses_action("actions/github-script")):
-                    lines.append(given)
-        shell = self.raw.get("shell")
-        if isinstance(shell, str):
-            lines.append(shell)
-        lines.extend(v for v in self.env.values() if isinstance(v, str))
+        lines = self._other_command_lines()
+        # Each with the `${{ }}` the checker knows a text for worked out (flagship slice 2d.32), read as it is.
+        lines = lines + list(self._known_readings(own)[1])
         # The patterns' (pattern, flags) pairs, which key the readings kept by text, worked out where first needed.
         kept: list = []
 
@@ -2456,6 +2456,10 @@ class Step:
         # written out would be, not only command by command as a `$NAME` value is below.
         worked = self.env_expressions_text(own)
         made, put, _why = self._env_put_in_reading(own)
+        # `${{ }}` expressions whose text the checker knows without `env` (literals, `fromJSON` of them, the job's
+        # matrix written out), worked out in each of those texts (flagship slice 2d.32, #434 point 2): each reading
+        # is read as the script written out would be, as `worked` is.
+        known = self._known_readings(own)[0]
         if put is not None and put != own:
             if patterns_key() in made.found:
                 found.extend(made.found[patterns_key()])
@@ -2499,7 +2503,7 @@ class Step:
             programs, packages = _agent_program_names()
             ran = self.__dict__.setdefault("_programs_run", {})
             signature = tuple((p.pattern, p.flags) for p in commands)
-            for text_read in dict.fromkeys(t for t in (own, worked, put) if t):
+            for text_read in dict.fromkeys(t for t in (own, worked, put, *known) if t):
                 key = (text_read, signature)
                 if key not in ran:
                     ran[key] = [line for line in agent_code.program_lines(text_read, family, programs, packages)
@@ -2509,9 +2513,9 @@ class Step:
         # `cla${NOPE}ude`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x`, `"$(echo claude)"`, with the
         # `env` the step runs with. Before, each of these was in no agent lane. Not for a step only PowerShell or cmd
         # runs, which read `$` and quotes otherwise (2d.25, 2d.27a read those shells).
-        for text_read in self._bash_texts(own, worked, put):
+        for text_read in self._bash_texts(own, worked, put, known):
             found.extend(_made_hits(self._bash_made(text_read)[0], patterns_key(), commands))
-        text = "\n".join(p for p in [own, worked if worked != own else None, probe, *found] if p)
+        text = "\n".join(p for p in [own, worked if worked != own else None, *known, probe, *found] if p)
         return _joined_readings(text)
 
     def env_expressions_text(self, own: str | None = None) -> str | None:
@@ -2614,6 +2618,120 @@ class Step:
         if text is None:
             text = made[1] = env_expr.build(own, plan)
         return text, plan.size, plan.readings, None
+
+    def _other_command_lines(self) -> list:
+        """The places other than the step's command lines where `agent_text` reads a command (every input of an
+        action other than OBAAF's egress action and github-script's `script`, a `docker://` step's entrypoint and
+        arguments, the step's `shell`, its own `env` values)."""
+        lines: list = []
+        if self.uses and self.uses.strip().lower().startswith("docker://"):
+            entry, args = self.with_.get("entrypoint"), self.with_.get("args")
+            lines.append(" ".join(v for v in (entry, args) if isinstance(v, str)))
+        elif self.uses and not self.confines:
+            for name, given in self.with_.items():
+                if isinstance(given, str) and not (name == "script" and self.uses_action("actions/github-script")):
+                    lines.append(given)
+        shell = self.raw.get("shell")
+        if isinstance(shell, str):
+            lines.append(shell)
+        lines.extend(v for v in self.env.values() if isinstance(v, str))
+        return lines
+
+    def _known_readings(self, own: str | None = None) -> tuple:
+        """(texts, why) for the lanes' known reading (flagship slice 2d.32, #434 point 2): the command lines
+        `agent_text` reads (`own`, its `${{ }}` expressions that read `env` worked out, and its `env` put in), each
+        with every `${{ }}` expression the checker knows a text for worked out (`env_expr.plan_known`: literals,
+        `fromJSON` of them, the job's matrix written out in the file), where that makes a text that differs; and
+        why the checker did not make one (an expression it refuses, a bound), which makes the step an error of its
+        file. Before, `run: ${{ matrix.tool }} -p x` with `tool: [claude]` and `run: ${{ fromJSON('"claude"') }} -p x`
+        were in no agent lane."""
+        own = self._command_text() if own is None else own
+        cache = self.__dict__.setdefault("_known", {})
+        found = cache.get(own)
+        if found is not None:
+            return found
+        table = self.job.matrix_table() if self.job is not None else None
+        texts: list = []
+        line_texts: list = []
+        why = None
+        candidates = [own] if own else []
+        if own:
+            # The `env` put in may bring an expression in: `AG: ${{ matrix.tool }}` read through `$AG` (GitHub works
+            # an `env` value out before the step runs).
+            for text in (self.env_expressions_text(own), self.env_put_in(own)):
+                if text and text not in candidates:
+                    candidates.append(text)
+        for text in candidates:
+            if not env_expr.may_add_known(text, table is not None):
+                continue
+            made, why = self._known_text(text, table)
+            if why is not None:
+                break
+            if made is not None and made != text and made not in texts:
+                texts.append(made)
+        if why is None:
+            # The other places a command is read (an action's inputs, a `docker://` step's arguments, `shell`, the
+            # step's `env` values): before, `command: ${{ matrix.tool }} -p x` given to a retry action was in no lane
+            # where `command: claude -p x` is (found by the review).
+            for text in self._other_command_lines():
+                if not env_expr.may_add_known(text, table is not None):
+                    continue
+                made, why = self._known_text(text, table)
+                if why is not None:
+                    break
+                if made is not None and made != text and made not in line_texts:
+                    line_texts.append(made)
+        if why is not None:
+            texts, line_texts = [], []
+        found = cache[own] = (tuple(texts), tuple(line_texts), why)
+        return found
+
+    def _known_text(self, text: str, table) -> tuple:
+        """(made, why): `text` with the expressions `env_expr.plan_known` works out put in, or None and why not.
+        Made once for the same text, runner, `env` values (by their ids) and matrix, and kept on the workflow's
+        ledger (`PutIns.known`); each step's use of it is settled there once, as `_env_expressions` settles its own."""
+        case = env_expr.env_case(self.job)
+        scopes = self._env_scopes()
+        names = env_expr.names_read(text)
+        entries = tuple(tuple((name, value) for name, value in scope.items() if env_expr.relevant(name, names, case))
+                        if isinstance(scope, dict) else scope for scope in scopes)
+        digest = hashlib.blake2b(repr(tuple(
+            (id(scope), tuple((repr(name), id(value)) for name, value in entry) if isinstance(scope, dict) else
+             repr(scope)) for scope, entry in zip(scopes, entries))).encode("utf-8", "surrogatepass"),
+            digest_size=20).digest()
+        stand_ins = bool(self.job is not None and self.job.workflow.caller_inputs_put_in)
+        key = ("known-expressions", text, case, digest, id(table), stand_ins)
+        put_ins = self.put_ins
+        made = put_ins.known.made.get(key) if put_ins is not None else None
+        if made is None:
+            why = None
+            try:
+                env = env_expr.Env(scopes, case, matrix=table)
+                env.stand_ins = bool(self.job is not None and self.job.workflow.caller_inputs_put_in)
+                plan = env_expr.plan_known(text, env, room=put_ins.known.room if put_ins is not None else None)
+            except env_expr.Unread as error:
+                plan, why = None, f"{KNOWN_EXPRESSIONS_UNREAD} ({error})"
+                if put_ins is not None:
+                    put_ins.known.room = max(0, put_ins.known.room - getattr(error, "spent", 0))
+            except env_expr.NoRoom as error:
+                plan, why = None, KNOWN_EXPRESSIONS_WORKFLOW_UNREAD
+                if put_ins is not None:
+                    put_ins.known.room = max(0, put_ins.known.room - getattr(error, "spent", 0))
+            kept = (table, tuple(value for entry in entries if isinstance(entry, tuple) for _name, value in entry))
+            made = [plan, None, why, kept]
+            if put_ins is not None:
+                put_ins.known.made[key] = made
+        plan, why = made[0], made[2]
+        if plan is None:
+            return None, why
+        if not plan.units:
+            return text, None
+        if put_ins is not None and not put_ins.known.settle((self.seq, key), plan.copies):
+            return None, KNOWN_EXPRESSIONS_WORKFLOW_UNREAD
+        if made[1] is None:
+            made[1] = env_expr.build(text, plan)
+        self.__dict__.setdefault("_known_plans", {})[made[1]] = (text, plan)
+        return made[1], None
 
     def shell_family(self) -> str | None:
         """`pwsh` or `cmd` where the step's `run` script is given to PowerShell or cmd, as OBAAF-GHA-026 reads it
@@ -2797,7 +2915,8 @@ class Step:
         """Whether the step's `env` values, put into its command lines, make a text longer than the checker
         reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16); or
         the words bash makes of them do (`bash_made.UNREAD`, flagship slice 2d.31)."""
-        return self.env_put_in() is None or self._bash_made_why() is not None
+        return (self.env_put_in() is None or self._known_readings()[2] is not None
+                or self._bash_made_why() is not None)
 
     @property
     def env_put_in_why(self) -> str | None:
@@ -2807,9 +2926,11 @@ class Step:
         its command lines were not all made (`bash_made.UNREAD`, flagship slice 2d.31); None when the text is
         made."""
         why = self._env_put_in_reading(self._command_text())[2]
+        if why is None:
+            why = self._known_readings()[2]
         return why if why is not None else self._bash_made_why()
 
-    def _bash_texts(self, own, worked, put) -> list:
+    def _bash_texts(self, own, worked, put, known=()) -> list:
         """The texts `agent_text` reads that bash may run, for `bash_made` (flagship slice 2d.31): `own` and
         `worked` where they are texts, unless the step's `run` is given to PowerShell or cmd only (its `shell`,
         or a Windows runner with no other)."""
@@ -2818,7 +2939,23 @@ class Step:
                 and "bash" in shell_env.runner_shells(self.job)):
             return []
         # `put` is `own` with the step's `env` put in, which `_bash_made` gives the reading as its names' values.
-        return list(dict.fromkeys(t for t in (own, worked) if t))
+        # `known` are the known reading's texts (flagship slice 2d.32), read as `worked` is; where one, with each line's
+        # readings one under another, is more than bash_made reads (each reading of a line opens a `$(` a later line
+        # closes: found by the second review on pytorch's workflows), each of its first `_BASH_VARIANTS` readings is
+        # read as a script of its own instead, every line at that reading. A name only bash makes from a later reading
+        # is not seen there (D-158); one written out in it still is, in the readings one under another.
+        texts = [t for t in (own, worked) if t]
+        plans = self.__dict__.get("_known_plans", {})
+        for text in known:
+            if not text:
+                continue
+            source = plans.get(text)
+            if source is None or self._bash_made(text)[1] is None:
+                texts.append(text)
+                continue
+            written, plan = source
+            texts.extend(env_expr.build_variant(written, plan, j) for j in range(min(plan.readings, _BASH_VARIANTS)))
+        return list(dict.fromkeys(texts))
 
     def _bash_made(self, text: str) -> tuple:
         from obaaf.checker import bash_made
@@ -2833,7 +2970,7 @@ class Step:
             return None
         worked = self.env_expressions_text(own)
         put = self._env_put_in_reading(own)[1]
-        for text_read in self._bash_texts(own, worked, put):
+        for text_read in self._bash_texts(own, worked, put, self._known_readings(own)[0]):
             why = self._bash_made(text_read)[1]
             if why is not None:
                 return why
@@ -3007,6 +3144,60 @@ class Job:
                 else:
                     names += values
         return list(dict.fromkeys(names)), complete
+
+    def matrix_table(self) -> "env_expr.Matrix | None":
+        """The values each key of the job's matrix may give where the matrix is written out in the file, read the
+        widest way for the lanes' known reading (flagship slice 2d.32, #434 point 2; `env_expr.Matrix`): a key's
+        list and every `include` entry's value, `exclude` not taken out. None where `strategy.matrix` is not a
+        mapping (`${{ fromJSON(needs.a.outputs.m) }}`) or the job has none: `matrix` is then a context the checker
+        does not know, as before. A list written as one expression, or a value holding `${{`, is a value the
+        checker does not know; an `include` that is not a list of mappings, or a key that is not text, leaves the
+        matrix open (a key it does not list may be set)."""
+        cache = self.__dict__.get("_matrix_table", _UNREAD)
+        if cache is not _UNREAD:
+            return cache
+        table = None
+        strategy = self.raw.get("strategy")
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if isinstance(matrix, dict):
+            values: dict = {}
+            open_ = self.workflow.has_merge_key
+
+            def add(key, value, absent: bool) -> None:
+                nonlocal open_
+                if not isinstance(key, str):
+                    open_ = True        # a key YAML gives as a number or a boolean: GitHub names it by its text
+                    return
+                slot = values.setdefault(key.upper() if key.isascii() else key, [])
+                slot.extend(matrix_value(value))
+                if absent:
+                    slot.append(None)
+
+            for key, listed in matrix.items():
+                if key in ("include", "exclude"):
+                    continue
+                if isinstance(listed, list):
+                    for value in listed:
+                        add(key, value, False)
+                else:
+                    # `os: ${{ fromJSON(inputs.os) }}` (not known), or not a list (GitHub refuses it, or reads it as one
+                    # value): read as one value.
+                    add(key, listed, False)
+            include = matrix.get("include")
+            if isinstance(include, list):
+                for entry in include:
+                    if isinstance(entry, dict):
+                        for key, value in entry.items():
+                            # A key only `include` gives is absent from the rows it does not extend.
+                            add(key, value, not (isinstance(key, str) and key in matrix))
+                    else:
+                        open_ = True
+            elif include is not None:
+                open_ = True
+            table = env_expr.Matrix({k: env_expr._unique(v) if len(v) <= env_expr.EXPRESSION_VALUES else v
+                                     for k, v in values.items()}, open_, _matrix_rows(matrix, open_))
+        self.__dict__["_matrix_table"] = table
+        return table
 
     def _matrix_values(self, name: str) -> list[str] | None:
         """The text values a matrix written out in the file gives `name`, from its list and its
@@ -3786,6 +3977,129 @@ def _first_word_forms(segment: str) -> list[str]:
     if "/" in first and not first.startswith("@"):
         return [segment, f"{first.rsplit('/', 1)[-1]} {rest}".rstrip()]
     return [segment]
+
+
+# The most readings of one line for which bash_made reads each reading as a script of its own (`Step._bash_texts`).
+_BASH_VARIANTS = 64
+# The most text the known reading of one matrix value may make (flagship slice 2d.32).
+_MATRIX_VALUE_TEXT = 100_000
+# The most combinations of a matrix the lanes' known reading works out one by one (flagship slice 2d.32). GitHub runs
+# at most 256 jobs of one matrix in a workflow run (its documentation; not checked here); past this bound each key's
+# values are read on their own.
+MATRIX_ROWS = 1024
+
+
+def _matrix_rows(matrix: dict, open_: bool) -> "list | None":
+    """The combinations of a matrix written out in the file (flagship slice 2d.32), each an `env_expr.Matrix` of one
+    value for each key it sets (null for a key it does not), as GitHub's documentation describes them: every
+    combination of the keys' lists; then each `include` entry is added to every combination whose original values
+    it does not change (its other keys added, or put over what an earlier entry added), and is a combination of its
+    own where it fits none. `exclude` is not taken out, so where the matrix has one, each `include` entry is also a
+    combination of its own (an excluded combination it would have extended may be gone). None where they cannot be
+    listed: the matrix is `open`, a key's list is not a list, or there are more than `MATRIX_ROWS`."""
+    if open_:
+        return None
+    keys = [key for key in matrix if key not in ("include", "exclude")]
+    # A key's list written as one expression (`python: ${{ fromJSON(inputs.pythons) }}`) is one value the checker
+    # does not know in each combination (found by the review: read key by key, eleven `include` entries made a line
+    # of three of their keys an error of the file).
+    lists = [listed if isinstance(listed, list) else [listed] for listed in (matrix[key] for key in keys)]
+    include = matrix.get("include") or []
+    if not isinstance(include, list):
+        return None
+    count = 1
+    for listed in lists:
+        count *= len(listed)
+        if count > MATRIX_ROWS:
+            return None
+    if count + len(include) * (2 if "exclude" in matrix else 1) > MATRIX_ROWS:
+        return None
+    combos = [dict(zip(keys, combo)) for combo in itertools.product(*lists)] if keys else []
+    original = set(keys)
+    alone: list = []
+    for entry in include:
+        if not isinstance(entry, dict):
+            return None
+        fits = maybe = False
+        for combo in combos:
+            same = [_same_matrix_value(combo[key], value) for key, value in entry.items() if key in original]
+            if all(answer is not False for answer in same):
+                combo.update({key: value for key, value in entry.items() if key not in original})
+                fits = True
+                maybe = maybe or None in same
+        if not fits or maybe or "exclude" in matrix:
+            alone.append(dict(entry))
+    rows = []
+    for combo in combos + alone:
+        values: dict = {}
+        for key, value in combo.items():
+            if not isinstance(key, str):
+                return None
+            values.setdefault(key.upper() if key.isascii() else key, []).extend(matrix_value(value))
+        rows.append(env_expr.Matrix(values, False))
+    return rows
+
+
+def _same_matrix_value(a, b) -> bool | None:
+    """Whether an `include` entry's value is a combination's original value: None where the checker cannot tell
+    (either holds an expression; the entry is then also a combination of its own), False for values of another type
+    (GitHub's comparison is not copied)."""
+    if any(isinstance(v, str) and expr_mod.OPEN in v for v in (a, b)):
+        return None
+    if type(a) is not type(b):
+        return False
+    return a == b
+
+
+def matrix_value(value, depth: int = 0) -> list:
+    """The values the lanes' known reading gives a matrix's value written in the file (flagship slice 2d.32): the
+    value as YAML gives it; a date as the text GitHub's YAML 1.2 reads, which holds no date (`2024-05-01`); a value
+    JSON cannot hold (a set, bytes) or one nested past 64 levels as one the checker does not know; and text holding
+    `${{ }}`, which GitHub works out when it makes the matrix, as written and as each of the first 16 texts the known
+    reading makes of it without `env` or the matrix (`${{ inputs.t || 'claude' }}` gives `claude`, `${{ 'cla' }}ude`
+    `claude`). An object or an array is each of the objects its fields' values make, at most 16."""
+    import datetime
+    if isinstance(value, str):
+        if expr_mod.OPEN not in value:
+            return [value]
+        # The value as written, which the lanes read as they read a `run` written so, and each of the first 16 texts
+        # the known reading makes of it (`claude -p 'Fix ${{ github.event.issue.number }}'` is read as written; `${{
+        # 'cla' }}ude` gives `claude`; found by the second review: such a value was one the checker does not know).
+        try:
+            env = env_expr.Env([], "both")
+            plan = env_expr.plan_known(value, env, room=_MATRIX_VALUE_TEXT)
+        except (env_expr.Unread, env_expr.NoRoom, expr_mod.TooComplex, RecursionError):
+            return [env_expr.UNKNOWN]
+        if not plan.units:
+            return [value]
+        variants = [env_expr.build_variant(value, plan, j) for j in range(min(16, plan.readings))]
+        return list(dict.fromkeys([*variants, value]))
+    if value is None or isinstance(value, (bool, int, float)):
+        return [value]
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return [value.isoformat()]
+    if depth > 64:
+        return [env_expr.UNKNOWN]
+    if isinstance(value, (dict, list)):
+        # An object or an array: each of its fields' values, at most 16 objects in all (a field with several values
+        # is each of them); past that, one the checker does not know.
+        pairs = list(value.items()) if isinstance(value, dict) else list(enumerate(value))
+        if isinstance(value, dict) and any(not isinstance(k, str) for k, _v in pairs):
+            return [env_expr.UNKNOWN]
+        choices = []
+        count = 1
+        for _k, v in pairs:
+            choices.append(matrix_value(v, depth + 1))
+            count *= len(choices[-1])
+        if count > 16:
+            # Past 16, each field as written (its last value) or as its one value (found by the third review: five
+            # defaulted fields beside `tool: claude` made the whole object one the checker does not know).
+            choices = [[got[-1]] for got in choices]
+        out = []
+        for picked in itertools.product(*choices):
+            out.append({k: c for (k, _v), c in zip(pairs, picked)} if isinstance(value, dict) else list(picked))
+        return out
+    return [env_expr.UNKNOWN]
 
 
 # Values of an image output's `push` that do not push (flagship slice 2d.14), as buildx reads a boolean.
