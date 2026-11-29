@@ -3622,3 +3622,58 @@ Slice 2d.40 (#450; D-166). OBAAF-GHA-010's pattern fallback read inside string l
 **Held:** every real spelling the reviewer tried gives the same finding on base and head: `['iss''ue']`, tabs and newlines inside brackets, mixed quotes, `[ "x" ]`, nested brackets, an index after `)` or a call, `*`, `format`, `join`, `toJSON`, `fromJSON`, `case`, upper case, `}}` and `${{` inside strings, a name split by a string, odd numbers of quotes; through a script, a job `env`, a matrix `include`, job outputs through `needs`, a local called workflow's input, a local composite action's input and OBAAF-GHA-028. 46,109 generated bodies lost no field in `_untrusted_fields` (with and without `objects`). The fallback stays linear (about 1.1 s for a 400,000-character input on both). The run's own: the corpus of 47 public repositories unchanged (9,843 findings), and this repository and the first adopter byte-identical with `c16a964` in 12 outputs.
 
 **Fixed after passes 1 and 2:** tests of the legacy message and its v0.1 fingerprint, directly and through an `env` value; the two cases that tested nothing new taken out; D-166's reason, stated limits and `docs/upgrading.md` corrected.
+
+## 2d.41: a branch's name written to GITHUB_ENV after a literal `NAME=`
+
+Slice 2d.41 (#424; D-167). OBAAF-GHA-028 no longer reports a step whose every write of the text is a literal `echo` of one line `NAME=` whose only expansions are of a branch's, a tag's or a repository's name. Such text cannot hold a line break, so the line sets that one variable. The way past that matters is a write the slice drops where an outsider's text still sets another variable, ends the line, or reaches a later place the checker would follow for an `env:` entry. One Opus 5.5 sub-agent that wrote none of it reviewed it.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `6e4aa533` | 6 | See the list below the table. Not blocking: the later steps were read again for each step that asked, so 900 steps took 64 s against the base's 10 s, and 1,800 steps took 123 s against 11 s. The kept-name list lacks names such as `CLASSPATH`, `KUBECONFIG` and `AWS_CONFIG_FILE`, which D-167 states as a limit. The premise job is advisory and shows no lone carriage return. |
+| 2 | `040b843d` | 4 | All six of pass 1 fixed (the PowerShell case is now a medium, as for a Windows job alone); cost back to the base's (900 steps 9.95 s against 10.1 s). Got past: a script that sets the variable where the assignment reader does not look (`printf -vHEAD_REF '%s' "$TITLE"`, `read -r -d '' 'HEAD_REF[0]' <<< "$TITLE"`, a `mapfile -C` callback; verified in bash 5.2); a later step with `env: DEST: ${{ github.path }}` and `run: echo "$BRANCH" >> "$DEST"`, or github-script with `env: K: BRANCH` and `core.addPath(process.env[process.env.K])`; a `shell:` of `bash -i {0}` or `bash -c "shopt -s ext""glob; . {0}"`. D-167's PowerShell sentence claimed every runner, where the code reads the labels (a self-hosted or computed label is read as bash; no exploit, since PowerShell's `$HEAD_REF` reads no variable). Not blocking: past the 20,000-value limit a later step's `${{ env.BRANCH }}` was missed. |
+| 3 | `4e37a4a5` | 2 | Pass 2's fixed. Got past: a wrapper or a computed command before a setter or `eval` (`p=HEAD; builtin read -r -d '' "${p}_REF" <<< "$TITLE"`, `command eval "${p}_REF=\$TITLE"`, `printf -v"${p}_REF" '%s' "$TITLE"`, `time read "$n"`, `c=printf; $c -v "$n"`; verified in bash 5.2); `container: {image: ubuntu:24.04, env: {BASHOPTS: extglob}}` with an unquoted expansion. Not blocking: `${!n:=$TITLE}` (only where the branch is empty); `bash - pipefail {0}` counted as GitHub's form. |
+| 4 | `5eb94fe9` | 2 | Pass 3's fixed, and every earlier pass's reproducers still match the base. Got past through code outside the script: a job-level `env` value an earlier step replaces through GITHUB_ENV (`{ echo "HEAD_REF<<EOF"; gh pr view ... -q .title; echo EOF; } >> "$GITHUB_ENV"`, or a repository script), which only a step's own `env` overrides; an earlier step's `BASH_FUNC_echo%%=() { ... }` or `BASH_ENV=` line, or `shell: bash -c "HEAD_REF=\"$TITLE\"; . {0}"`, under a quoted line (verified in bash 5.2). Not blocking: `echo $"BRANCH=$HEAD_REF"` (locale translation). |
+| 5 | `b5b6bd5d` | 1 | Pass 4's fixed; no regression below the base. Got past: an earlier step `env: OUT: ${{ github.env }}` with `run: echo 'BASH_FUNC_echo%%=() { ... }' >> "$OUT"` (author-written; `_earlier_sets_variables` reads only `run` and `with`). Not blocking, now stated in D-167: an earlier repository script or remote action that writes GITHUB_ENV in its own code is not seen. |
+| 6 | `d91e80fc` | 0 | Pass 5's reproducer now high, as on the base; an earlier remote action still dropped, as D-167 states. The new check raised on no odd step shape (`uses: 123`, `run: ~`, a list under `with:`), is read once for each job (1,800 steps 11.2 s against the base's 11.1 s), and reads every field but `if`. Every reproducer of passes 1 to 5 gives the base's finding, but for the documented PowerShell medium. |
+
+Pass 1's six blocking findings:
+
+1. A literal `echo "NOTES<<EOF"` before the line opens the runner's multi-line form, so the branch's name becomes NOTES's value, and a later `${{ env.NOTES }}` reads it.
+2. A later actions/github-script step's `core.addPath(process.env.BRANCH)` or `core.exportVariable('BASH_ENV', process.env.BRANCH)` was not read as writing the runner's files.
+3. An extended glob turned on outside the script was missed: `shell: bash -O extglob -e {0}`, `defaults.run.shell`, or an earlier step's `BASHOPTS=extglob`. With it, an unquoted `!(z)` branch name matched a file named `BRANCH=a<LF>BASH_ENV=evil.sh`. Verified in bash 5.2.
+4. A `~` in a replacement (`${HEAD_REF/-/~-}`) is tilde-expanded to `OLDPWD`, a folder name that can hold a line feed. Verified.
+5. Variables bash sets itself (`REPLY` after a bare `read`, `$_`, `BASH_REMATCH`, `OPTARG`, `MAPFILE`) were taken for the `env` value. Verified with a multi-line title.
+6. A job whose matrix also runs the step on Windows lost the PowerShell "cannot tell", because a "set" result counted as an answer.
+
+**Held:** the reviewer could not get past the change with any of these.
+
+- Values: block scalars, `\r` and `\n` escapes, `${{ }}` with spaces, an index, a function or `||`, `env['x']`, a matrix, an env written as one expression, letter-case clashes across the three scopes, and composite-action inputs put in.
+- Bash: `echo` options (`-n`, `-e`, `--`), `$'\n'`, a backslash, `\c`, a literal newline, `$@`, `builtin`, `command`, `./echo`, a function or an alias, reassignment, and a glob character after an unquoted expansion.
+- Writes before the line: `echo -n`, `printf`, `| tr`, a `cat` here-document, a group, `||`, `1<>`, `exec 3>>`, a command substitution naming the file, `cp`, `truncate`, `sed -i`, `_runner_file_commands` and `${{ github.env }}`.
+- Later reads: `env['BRANCH']`, `toJSON(env)`, a computed index, `fromJSON(toJSON(env)).BRANCH`, `format`, `||`, `env.*`, a later local action, and the caller's later steps after a composite action's line.
+- Robustness: no traceback in 30,000 fuzzed scripts and odd values.
+
+**Fixed after pass 1**, each fixed by class and each a test in `ReviewTest`:
+
+- every other write to GITHUB_ENV must print an empty line or one that begins `NAME=`, and no `env:` value may name the runner's files;
+- a later text counts where it names a way to write the runner's files as the rule itself reads one (`_RUNNER_FILE_TEXT_RE`);
+- an unquoted expansion counts only where neither the `shell:` nor an earlier step can turn on an extended glob;
+- no `~` or `&` in a pattern or a replacement;
+- bash's own variables (`_SHELL_SET_NAMES`) are never taken for an `env` value;
+- a "set" in a step that may run in PowerShell is "cannot tell";
+- the later steps are read once for each job (`_later_index`), and a test holds the work to the number of steps;
+- the reviewer's names were added to the kept list.
+
+**Fixed after pass 2**, each a test in `SecondReviewTest`:
+
+- a name any command but `echo` names as a word other than its expansion, an option's attached value included, is not vouched for, and neither is any name where a `read`, `mapfile`, `readarray`, `getopts` or `wait` is given a word the checker cannot read or a callback;
+- a later step counts every word it holds where any of its texts names a way to write the runner's files;
+- an unquoted expansion counts only under no `shell:` or GitHub's own forms of bash and sh;
+- past the node limit a later step is taken to read `env`;
+- D-167's PowerShell sentence says what the code reads.
+
+**Fixed after pass 3**, each a test in `ThirdReviewTest`: no line is vouched for in a script that runs a computed command, `builtin`, `command`, `time`, `coproc`, `eval`, `source`, `.`, `let`, `unset`, `enable`, `trap`, `exec` with a computed word, `printf -v` with a name the checker cannot read, or `${!...}`; nor in a job with a `container:`; `-o pipefail` needs its `o`.
+
+**Fixed after pass 4**, each a test in `FourthReviewTest`: only a name the step's own `env` sets is vouched for (a premise step in the CI job shows that a step's own `env` is given over GITHUB_ENV); a `shell:` other than GitHub's own forms, or an earlier step that may set variables for later ones, vouches for no line; `$"..."` is not read.
+
+**Fixed after pass 5** (`FifthReviewTest`): an earlier step any of whose texts, its `env` values and `shell:` included, names a way to write the runner's files, or an earlier local action, vouches for no line.
