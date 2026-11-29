@@ -1257,7 +1257,8 @@ rules:
       the one before whatever its status. Read whole means every other command of the script is an
       assignment, `echo` or `printf` (with a literal format) of literal text or plain expansions, `set` with `-e`, `-u` or
       `-o pipefail`, `:`, `true` or `exit`, at the top of the script, with no command substitution, `${{ }}`,
-      here-document, here-string, continued line, `(` outside the delimiter's command substitution,
+      here-document, here-string, output to a file named by an expansion, continued line, `(` outside the
+      delimiter's command substitution,
       background job, redirection of a numbered descriptor (the checker reads `2>>` as `>>`) or arithmetic
       context, and that no assignment and no `env` sets `PATH`, `BASH_CMDS` or another name bash or a program
       steers by. The text was fixed when the event started the run, before the delimiter was drawn, so no

@@ -398,3 +398,19 @@ class ThirdReviewTest(unittest.TestCase):
         script = DD + "\nprintf 'Saving %s\\n' \"$BODY\"\n" + FirstReviewTest.BLOCK.replace(
             'echo "$BODY"', "printf '%s\\n' \"$BODY\"")
         self.assertEqual(severities(workflow(script, on="pull_request_target")), [])
+
+
+class FourthReviewTest(unittest.TestCase):
+    """The fourth review: a command outside the block that writes to a file named by the outsider's text, which bash
+    globs, may write into the step's GITHUB_ENV (`.../_runner_file_commands/set_env_*`) outside any block."""
+
+    def test_a_target_from_the_text(self):
+        env = f"BODY: {BODY}\nTITLE: ${{{{ github.event.pull_request.title }}}}"
+        for line in ('echo "$TITLE" >> $BODY', 'echo "$TITLE" >> "$BODY"', 'echo x > ${BODY}.txt', 'echo x >> *.log'):
+            with self.subTest(line=line):
+                script = DD + "\n" + line + "\n" + FirstReviewTest.BLOCK
+                self.assertNotEqual(severities(workflow(script, on="pull_request_target", env=env)), [], script)
+
+    def test_literal_targets_still_hold(self):
+        script = DD + '\necho "saving" >&2\necho "x" >> notes.txt\necho "y" > /dev/null\n' + FirstReviewTest.BLOCK
+        self.assertEqual(severities(workflow(script, on="pull_request_target")), [])

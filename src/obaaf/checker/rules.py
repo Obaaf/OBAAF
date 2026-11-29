@@ -1116,6 +1116,10 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
             return False
         if any(w.redirect and w.redirect_op in ("<", "<&", "<>", "<<", "<<-") for w in words):
             return False
+        # The fourth review: a target written with an expansion (`>> $BODY`, which bash also globs) may be the
+        # runner's file; only literal targets and the runner's own file variables are read.
+        if any(w.redirect and _target(w) is None and (w.computed or "\x03" in w.text) for w in words):
+            return False
         at = _command_name(words)[1]
         args = [w for w in words[at + 1:] if not w.redirect]
         for word in words[:at]:
