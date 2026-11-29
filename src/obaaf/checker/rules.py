@@ -707,6 +707,13 @@ def _opaque_command(words: list, at: int) -> bool:
         head = rest[i]
         text = head.text
         known = _MARKED_RE.sub("", text) if head.computed else text
+        if head.glob:
+            # A glob that matches nothing leaves no word under `nullglob` (`./no[n]e set -x`), whatever its `/`s: the
+            # next word may be the name. One that matches is a file's path, a program.
+            if _set_traces([w for w in rest[i + 1:] if not w.computed]):
+                return True
+            i, wrapped = i + 1, True
+            continue
         if "/" in known and "{" not in known:
             return False                # a path, whatever the expansions in it give: a program, never a builtin
         if "{" in known:
@@ -736,8 +743,8 @@ def _opaque_command(words: list, at: int) -> bool:
                 return True
             if known and _names_opaque(known, rest[i + 1:], True):
                 return True             # `"$NOPE"tr''ap ...`, `"$NOPE"eval ...`: its expansions may give nothing
-            if not known or head.glob:
-                # It may expand to no word at all (`$NOPE`, `"$@"`, a glob under `nullglob`): the next is the name.
+            if not known:
+                # It may expand to no word at all (`$NOPE`, `"$@"`): the next is the name.
                 i, wrapped = i + 1, True
                 continue
             return False
