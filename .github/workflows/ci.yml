@@ -622,3 +622,71 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./tests/premise/composite-env-default
+
+  github-env-line-premise:
+    # What slice 2d.41 (#424) assumes before OBAAF-GHA-028 lets a branch's or a repository's name written after a
+    # literal `NAME=` stand: that such text cannot end a line of GITHUB_ENV. Git refuses a branch name with a line
+    # feed or a carriage return (any byte below 0x20), and takes one with U+2028; the runner ends a line of
+    # GITHUB_ENV only at a line feed (and, on Windows, a carriage return before one), so U+0085, U+2028, U+2029
+    # and the other characters Python's `splitlines` breaks at leave the variable whole and set nothing else. The
+    # first step shows git's side, the second writes one such line, and the third asserts what the runner set. The
+    # last two show that a step's own `env` is given over a value an earlier step wrote to GITHUB_ENV, which is why
+    # only a name the step's own `env` sets is vouched for. It checks nothing out, holds no secret and writes only
+    # to the steps' own GITHUB_ENV. The characters do not include a lone carriage return (git refuses one). Run
+    # 46284931103 showed every assertion on ubuntu24 20261122.23.1 (runner 2.338.2) and win25-vs2026 20261123.321.1.
+    name: "Runner premise: a line of GITHUB_ENV ends only at a line feed (2d.41, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Git refuses a branch name with a line break, and takes one with U+2028
+        shell: bash
+        run: |
+          git --version
+          if git check-ref-format --branch "$(printf 'premise\nPREMISE_X=1')"; then exit 1; fi
+          if git check-ref-format --branch "$(printf 'premise\rPREMISE_X=1')"; then exit 1; fi
+          echo "git: a line feed and a carriage return refused"
+          # Git for Windows is given its arguments through the system's code page, so U+2028 is shown elsewhere.
+          if [ "$RUNNER_OS" != Windows ]; then
+            git check-ref-format --branch "$(printf 'premise\342\200\250PREMISE_X=1')"
+            echo "git: U+2028 taken"
+          fi
+
+      - name: Write one line that holds every other character a reader might break at
+        shell: bash
+        run: |
+          printf 'PREMISE_LINE=a\302\205PREMISE_C1=1\342\200\250PREMISE_C2=1\342\200\251PREMISE_C3=1\013PREMISE_C4=1\014PREMISE_C5=1\034PREMISE_C6=1\035PREMISE_C7=1\036PREMISE_C8=1\n' >> "$GITHUB_ENV"
+
+      - name: The runner set that one variable to the whole text
+        shell: python
+        run: |
+          import os
+          want = ("a\x85PREMISE_C1=1\u2028PREMISE_C2=1\u2029PREMISE_C3=1\x0bPREMISE_C4=1\x0cPREMISE_C5=1\x1c"
+                  "PREMISE_C6=1\x1dPREMISE_C7=1\x1ePREMISE_C8=1")
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = os.environ.get("PREMISE_LINE")
+          print("PREMISE_LINE:", ascii(got))
+          others = sorted(name for name in os.environ if name.upper().startswith("PREMISE_C"))
+          print("other PREMISE_C variables:", others)
+          assert got == want, ascii(got)
+          assert not others, others
+
+      - name: Write a name the next step's own env also sets
+        shell: bash
+        run: echo "PREMISE_OWN=from-github-env" >> "$GITHUB_ENV"
+
+      - name: The step's own env is given over GITHUB_ENV
+        shell: python
+        env:
+          PREMISE_OWN: from-step-env
+        run: |
+          import os
+          print("PREMISE_OWN:", os.environ.get("PREMISE_OWN"))
+          assert os.environ.get("PREMISE_OWN") == "from-step-env"
