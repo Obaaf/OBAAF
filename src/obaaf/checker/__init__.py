@@ -256,9 +256,11 @@ def _script_folders(step, run: str | None) -> tuple:
     slice 2d.33, #434 point 3): the root, as before; the folder the step runs in, its `working-directory` or else its
     job's or its workflow's `defaults.run.working-directory`, where written as text or worked out by the lanes' known
     reading (`${{ matrix.dir }}`); and, from each of those, each folder a literal `cd` or `pushd` in its `run` names
-    (`cd sub && ./run.sh`), each taken from every folder before it. Before, `./run.sh` was read from the root only, so
-    `working-directory: sub` with an agent in `sub/run.sh` was in no agent lane. A folder named with a variable, an
-    absolute path or `-` is not followed; at most `SCRIPT_FOLDERS`."""
+    (`cd sub && ./run.sh`, `(cd sub; ./run.sh)`, `if cd sub; then ...`), each taken from every folder before it. A
+    folder that begins with the workspace (`$GITHUB_WORKSPACE/sub`, `${{ github.workspace }}/sub`) is taken from the
+    root, where the repository is checked out by default. Before, `./run.sh` was read from the root only, so
+    `working-directory: sub` with an agent in `sub/run.sh` was in no agent lane. A folder named with any other variable,
+    an absolute path or `-` is not followed; at most `SCRIPT_FOLDERS`."""
     written = step.raw.get("working-directory")
     for holder in (step.job.raw if step.job is not None else None,
                    step.job.workflow.raw if step.job is not None else None):
@@ -268,25 +270,52 @@ def _script_folders(step, run: str | None) -> tuple:
         run_defaults = defaults.get("run") if isinstance(defaults, dict) else None
         if isinstance(run_defaults, dict):
             written = run_defaults.get("working-directory")
-    starts = [""]
-    if isinstance(written, str) and written.strip():
-        texts = [written]
-        if wf_mod.expr_mod.OPEN in written:
+    if isinstance(written, int) and not isinstance(written, bool):
+        written = wf_mod.as_text(written)       # `working-directory: 2024`, which YAML reads as a number
+    out = [""]
+    seen = {""}
+
+    def add(folder) -> None:
+        if folder is not None and folder not in seen and len(out) < SCRIPT_FOLDERS:
+            seen.add(folder)
+            out.append(folder)
+    if isinstance(written, str) and written.strip() and len(written) <= _FOLDER_TEXT:
+        texts = [_WORKSPACE_EXPR_RE.sub("$GITHUB_WORKSPACE", written)]
+        if wf_mod.expr_mod.OPEN in texts[0]:
             table = step.job.matrix_table() if step.job is not None else None
-            made, _why = step._known_text(written, table)
+            made, _why = step._known_text(texts[0], table)
             texts = [line for line in (made or "").split("\n") if wf_mod.expr_mod.OPEN not in line]
         for text in texts:
-            folder = _relative_folder("", text)
-            if folder is not None and folder not in starts:
-                starts.append(folder)
-    # Each `cd` is taken from every folder found before it, so `pushd deep` then `cd er` reaches `deep/er`.
-    out = list(starts)
+            add(_relative_folder("", _from_workspace(text)[0]))
+    # Each `cd` is taken from every folder found before it, so `pushd deep` then `cd er` reaches `deep/er`; the list is
+    # bounded as it is made (found by the review: 16 `cd`s of a publish script made 2**16 folders first).
     for target in _cd_folders(run or ""):
+        if len(out) >= SCRIPT_FOLDERS:
+            break
+        rest, rooted = _from_workspace(target)
+        if rooted:
+            add(_relative_folder("", rest))
+            continue
         for start in list(out):
-            folder = _relative_folder(start, target)
-            if folder is not None and folder not in out:
-                out.append(folder)
-    return tuple(out[:SCRIPT_FOLDERS])
+            add(_relative_folder(start, target))
+    return tuple(out)
+
+
+# The longest `working-directory` read for a folder (flagship slice 2d.33).
+_FOLDER_TEXT = 4096
+_WORKSPACE_EXPR_RE = re.compile(r"\$\{\{\s*github\s*(?:\.\s*workspace|\[\s*'workspace'\s*\])\s*\}\}", re.I)
+_WORKSPACE_VAR_RE = re.compile(r"^(?:\$GITHUB_WORKSPACE|\$\{GITHUB_WORKSPACE\})(?=/|$)")
+# Words a shell reads before a command's name, which `cd` may follow (`if cd sub; then`, `(cd sub && ...)`).
+_BEFORE_COMMAND = frozenset({"(", "{", "if", "then", "do", "elif", "else", "while", "until", "!", "time"})
+
+
+def _from_workspace(target: str) -> tuple:
+    """(the folder, whether it is taken from the root): a folder that begins with the workspace's variable is the rest
+    of it, from the root."""
+    match = _WORKSPACE_VAR_RE.match(target.strip())
+    if match is None:
+        return target, False
+    return target.strip()[match.end():].lstrip("/") or ".", True
 
 
 def _relative_folder(start: str, target: str) -> str | None:
@@ -310,27 +339,32 @@ def _relative_folder(start: str, target: str) -> str | None:
 
 def _cd_folders(run_text: str) -> list:
     """The folders a literal `cd` or `pushd` in `run_text` names, in order, read word by word as `_lexed_script_targets`
-    reads a line; a word with a variable or a quote the lexer cannot close is not followed."""
+    reads a line, after the words a shell reads before a command's name (`(`, `{`, `if`, `then`, `do`, `!`); a word
+    with a variable other than the workspace's, or a quote the lexer cannot close, is not followed."""
     if "cd" not in run_text and "pushd" not in run_text:
         return []
     out: list = []
     for line in run_text.splitlines():
         if "cd" not in line and "pushd" not in line:
             continue
+        line = _WORKSPACE_EXPR_RE.sub("$GITHUB_WORKSPACE", line)
         try:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lexer = shlex.shlex(line, posix=True, punctuation_chars="();&|")
             lexer.whitespace_split = True
             tokens = list(lexer)
         except ValueError:
             continue
         command: list = []
         for token in tokens + [";"]:
-            if token in (";", "&&", "||", "&", "|", ";;"):
+            # The lexer joins a run of these characters into one word (`);`, `)&&`): any such word ends a command.
+            if (token and all(ch in "();&|" for ch in token)) or token == "}":
                 if len(command) >= 2 and command[0] in _CD_COMMANDS:
                     args = [a for a in command[1:] if not a.startswith("-")]
                     if args and args[0] not in out:
                         out.append(args[0])
                 command = []
+            elif not command and token in _BEFORE_COMMAND - {"("}:
+                continue
             else:
                 command.append(token)
         if len(out) >= SCRIPT_FOLDERS:

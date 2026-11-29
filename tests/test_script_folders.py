@@ -64,6 +64,27 @@ class FoldersTest(unittest.TestCase):
                 "          run: cd sub && ./run.sh\n")
         self.assertEqual(lane(step), "agent")
 
+    def test_the_reviews_forms(self):
+        # The first review of 2d.33: a subshell, a group, `if`, the workspace by its variable or its expression, a number.
+        for steps in ("      - run: (cd sub && ./run.sh)\n", "      - run: '{ cd sub && ./run.sh; }'\n",
+                      "      - run: if cd sub; then ./run.sh; fi\n", "      - run: time cd sub; ./run.sh\n",
+                      "      - run: cd \"$GITHUB_WORKSPACE/sub\" && ./run.sh\n",
+                      "      - run: cd ${{ github.workspace }}/sub && ./run.sh\n",
+                      "      - run: ./run.sh\n        working-directory: ${{ github.workspace }}/sub\n"):
+            with self.subTest(steps=steps):
+                self.assertEqual(lane(steps), "agent")
+        self.assertEqual(lane("      - run: ./run.sh\n        working-directory: 2024\n", files={"2024/run.sh": AGENT}),
+                         "agent")
+
+    def test_many_cds_cost_what_one_does(self):
+        # The first review: sixteen `cd packages/pN && npm publish && cd ../..` lines made 2**16 folders first.
+        import time
+        run = "".join(f"          cd packages/p{n} && npm publish && cd ../..\n" for n in range(16))
+        start = time.perf_counter()
+        for _ in range(5):
+            lane("      - run: |\n" + run)
+        self.assertLess(time.perf_counter() - start, 10)
+
     def test_folders_that_are_not_followed(self):
         for run in ("cd $DIR && ./run.sh", "cd /tmp && ./run.sh", "cd ~ && ./run.sh", "cd - && ./run.sh",
                     "cd .. && ./run.sh"):
