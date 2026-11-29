@@ -877,8 +877,14 @@ _ARITHMETIC_RE = re.compile(
     r"|\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*:(?![-=+?])(?!\s*-?[0-9]+\s*(?::\s*-?[0-9]+\s*)?\})"
     r"|[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]*\]\+?="
     r"|(?<![\w.-])(?:declare|typeset|local|readonly|export)\b[^\n;|&]*\s-[A-Za-z]*i")
-_STEERING_NAMES = frozenset({"PATH", "ENV", "SHELLOPTS", "CDPATH", "EXECIGNORE", "GLOBIGNORE", "IFS",
-                             "POSIXLY_CORRECT", "PS4", "HOME"})
+_DELIMIT_STEERING_NAMES = frozenset({"PATH", "ENV", "SHELLOPTS", "CDPATH", "EXECIGNORE", "GLOBIGNORE", "IFS",
+                                     "POSIXLY_CORRECT", "PS4", "HOME"})
+
+
+def _delimit_steers(name) -> bool:
+    """A name bash or a program it runs steers by (`steers`, `_DELIMIT_STEERING_NAMES`, any `BASH...`), in upper case."""
+    upper = str(name).strip().upper()
+    return steers(upper) or upper in _DELIMIT_STEERING_NAMES or upper.startswith("BASH")
 # A plain expansion, `$NAME` or `${NAME}`: the only kind a line of a block's value may hold (not `${NAME@P}`,
 # whose prompt expansion expands what the outsider wrote, `$EOF` included).
 _PLAIN_REF_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
@@ -947,8 +953,9 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
         return {}
     if "(" in script.replace("$(", "") or "${{" in script or _ARITHMETIC_RE.search(script):
         return {}
-    if any(name.upper() in _STEERING_NAMES or name.upper().startswith("BASH")
-           for name in (*assigned, *set_otherwise)) or any(info[1] == "hash" for info in infos):
+    if "\\\n" in script or "\\\r" in script or "<<<" in script:
+        return {}                   # a continued line or a here-string, which the lexer may read otherwise
+    if any(_delimit_steers(name) for name in (*assigned, *set_otherwise)) or any(info[1] == "hash" for info in infos):
         return {}
 
     def sequential(k: int) -> bool:
@@ -974,7 +981,7 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
             candidates.setdefault(match.group(1), k)
     candidates = {name: k for name, k in candidates.items() if name not in refused
                   and len(assigned.get(name, ())) == 1 and name not in set_otherwise and name not in holding
-                  and name not in known and not _RUNNER_VALUES_RE.match(name) and name.upper() not in _STEERING_NAMES
+                  and name not in known and not _RUNNER_VALUES_RE.match(name) and not _delimit_steers(name)
                   and name.upper() not in _SHELL_SET_NAMES and not name.upper().startswith(_SHELL_SET_PREFIXES)}
     if not candidates or len(candidates) > _MAX_DELIMITERS:
         return {}
@@ -1002,7 +1009,7 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
     def value_line(k: int) -> bool:
         command, name, parts, _s, _o = infos[k]
         args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
-        if not (name in ("echo", "printf") and not command.stdin or name == "cat" and command.stdin and not args):
+        if name not in ("echo", "printf") or command.stdin:
             return False
         if parts.substitution or parts.indirect or parts.positional or any(w.inner or w.expr for w in command.words):
             return False
@@ -1088,13 +1095,66 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
                 block = (found[0], found[1], k, [])
         return roles, used
 
+    def plain_command(k: int) -> bool:
+        """The second review of 2d.42: a command the checker reads whole, outside a block. The whole script must be
+        read (every command a block's, a delimiter's assignment or one of these), or no block is vouched for: an
+        assignment of literal text or plain expansions to a name that steers nothing; the builtin `echo` or `printf`
+        of literal text or plain expansions (where it writes is the caller's); `set` with `-e`, `-u`, `-o pipefail`
+        and the like; `:` or `true` alone; `exit` with a number. At the top of the script, with no command
+        substitution, `${{ }}`, here-document or input redirection."""
+        command, name, _parts, _s, _o = infos[k]
+        words = command.words
+        if ctx.get(k) != (0, None) or command.stdin or any(w.inner or w.expr for w in words):
+            return False
+        if words and not words[0].redirect and words[0].text in _LEADING_WORDS:
+            return False
+        if any(w.redirect and w.redirect_op in ("<", "<&", "<>", "<<", "<<-") for w in words):
+            return False
+        at = _command_name(words)[1]
+        args = [w for w in words[at + 1:] if not w.redirect]
+        for word in words[:at]:
+            match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", word.text, re.S)
+            if word.redirect:
+                continue
+            if not match or match.group(1) in candidates or _delimit_steers(match.group(1)) \
+                    or any(not _PLAIN_REF_RE.fullmatch(part) for part in _MARKED_RE.findall(match.group(2))):
+                return False
+        if not name:
+            return True
+        if name in ("echo", "printf"):
+            if name == "printf" and args and args[0].text.startswith("-"):
+                return False
+            if name == "echo" and any(w.text.startswith("-") and not re.fullmatch(r"-[neE]+", w.text)
+                                      for w in args[:1]):
+                return False
+            return all(_PLAIN_REF_RE.fullmatch(part) for w in args for part in _MARKED_RE.findall(w.text))
+        if any(w.computed for w in args):
+            return False
+        if name == "set":
+            return all(re.fullmatch(r"[-+][euo]+|pipefail|errexit|nounset|--", w.text) for w in args)
+        if name in (":", "true"):
+            return not args
+        return name == "exit" and all(w.text.isdigit() for w in args)
+
     delimiters = set(candidates)
     for _attempt in range(3):
         roles, used = recognise(delimiters)
         wrong = {name for name in delimiters if mentions[name] != used.get(name, set())}
-        if not wrong:
-            return roles
-        delimiters -= wrong
+        if wrong:
+            delimiters -= wrong
+            continue
+        if not roles:
+            return {}
+        # The script read whole: each command is a block's, a used delimiter's assignment or `plain_command`; and the
+        # raw text agrees with the lexer, so a command substitution or a `<<` it did not see refuses every block.
+        assignments = {candidates[name] for name in used}
+        if any(k not in roles and k not in assignments and not plain_command(k) for k in range(len(infos))):
+            return {}
+        openers = sum(1 for role in roles.values() if role[0] in ("open", "group"))
+        if script.count("$(") + script.count("`") // 2 != len(assignments) or script.count("`") % 2 \
+                or script.count("<<") != openers:
+            return {}
+        return roles
     return {}                       # a delimiter dropped changed what another's blocks were: none is vouched for
 
 
@@ -1143,9 +1203,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     if problem:
         return RunnerFileWrite("unresolved", frozenset(held) or frozenset({"*"}), _SINK_FILES,
                                "the checker cannot read the script as bash")
-    # Tracing turned on in a quoted form (`set -"x"`, `set "-x"`) is tracing too (the first review of 2d.42; D-154
-    # says "in any of its forms"): the script is read again with its quotes taken out (`_squeeze`).
-    opaque = opaque or bool(_OPAQUE_RE.search(script)) or bool(_OPAQUE_RE.search(_squeeze(script)))
+    opaque = opaque or bool(_OPAQUE_RE.search(script))
     infos = []                  # (command, name, parts, plain sets {name: parts}, other names set)
     skip = set()
     array_words: set = set()
@@ -2663,9 +2721,7 @@ class WorkflowRules:
                 # Flagship slice 2d.42: the runner's multi-line form with a delimiter drawn at random is read on the
                 # same terms, and not where an `env` sets `PATH` or another name bash steers by, which may decide
                 # what the drawing command runs.
-                delimit = bool(vouch) and not any(
-                    str(k).strip().upper() in _STEERING_NAMES or str(k).strip().upper().startswith("BASH")
-                    for scope in scopes for k in scope)
+                delimit = bool(vouch) and not any(_delimit_steers(k) for scope in scopes for k in scope)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
                                             single_line, False, delimit)
             if shells - {"bash", "sh"} and (held_names or every or source) and (

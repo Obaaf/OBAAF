@@ -72,8 +72,11 @@ class TheFormTest(unittest.TestCase):
         'echo "$D" >> $GITHUB_ENV',
         'D=$(openssl rand -base64 24)\necho "PR_TEXT<<${D}" >>"$GITHUB_ENV"\nprintf \'%s\\n\' "$BODY" >>"$GITHUB_ENV"\n'
         'echo "${D}" >>"$GITHUB_ENV"',
-        'D=$(uuidgen)\necho "PR_TEXT<<$D" >> "$GITHUB_ENV"\ncat <<END >> "$GITHUB_ENV"\n$BODY\nEND\n'
+        'D=$(uuidgen)\necho "PR_TEXT<<$D" >> "$GITHUB_ENV"\necho "$BODY" >> "$GITHUB_ENV"\n'
         'echo "$D" >> "$GITHUB_ENV"',
+        # What else the script may hold, read whole: GitHub's shell options, a log line, a plain assignment.
+        'set -euo pipefail\n' + DD + '\necho "Saving the text"\nTEXT="$BODY"\n'
+        '{\n  echo "PR_TEXT<<$EOF"\n  echo "$TEXT"\n  echo "$EOF"\n} >> "$GITHUB_ENV"\necho "A=1" >> "$GITHUB_ENV"',
         'D=$(cat /proc/sys/kernel/random/uuid)\necho "PR_TEXT<<$D" >> "$GITHUB_ENV"\necho "$BODY" >> "$GITHUB_ENV"\n'
         'echo "$D" >> "$GITHUB_ENV"',
         'D=$(head -c 32 /dev/urandom | base64)\necho "PR_TEXT<<$D" >> "$GITHUB_ENV"\necho "$BODY" >> "$GITHUB_ENV"\n'
@@ -322,16 +325,55 @@ class FirstReviewTest(unittest.TestCase):
         self.assertIn("OBAAF-GHA-010", {f.rule for f in found.findings})
 
     def test_tracing_turned_on_in_a_quoted_form(self):
-        for line in ('set -"x"', 'set "-x"', "set -'x'"):
+        for line in ('set -"x"', 'set "-x"', "set -'x'", "set -o xtrace"):
             with self.subTest(line=line):
                 self.assert_kept(DD + "\n" + line)
-        # And for the rest of OBAAF-GHA-028: a clean write is no longer vouched for (D-154).
-        for line in ('set -"x"', 'set "-x"'):
-            found = rules._runner_file_writes(f'{line}\necho "A=$OTHER" >> "$GITHUB_ENV"', frozenset({"BODY"}),
-                                              clean=frozenset({"OTHER"}))
-            self.assertEqual(found.state, "unresolved", line)
 
-    def test_what_still_holds(self):
-        # Parentheses only in command substitutions, a default, a literal offset: still no finding.
-        script = (DD + '\nTITLE="${BODY:0:80}"\nX="${UNSET:-none}"\n' + self.BLOCK)
-        self.assertEqual(severities(workflow(script, on="pull_request_target")), [])
+
+class SecondReviewTest(unittest.TestCase):
+    """The second review's ways past `c0d6901`, each run in bash 5.2: the raw-text guards missed forms of what they
+    list, so the whole script must now be read (`plain_command`), and the raw text must agree with the lexer."""
+
+    BLOCK = FirstReviewTest.BLOCK
+
+    def assert_kept(self, before, block=None):
+        script = before + "\n" + (block or self.BLOCK)
+        self.assertNotEqual(severities(workflow(script, on="pull_request_target")), [], script)
+
+    def test_arithmetic_the_patterns_missed(self):
+        draw = "EOF=$(openssl rand -hex 16)\nx=E\nx+=OF=7\n"
+        for line in ("[[ $x -e\\\nq 7 ]] || true", 'declare -"i" n\nn=$x', 'declare "-i" n\nn=$x',
+                     'test -v "a[x]" || true', ": $\\\n[x]", ': "${@:x}"', "read 'a[x]' <<< v",
+                     "[[ -v a[x] ]] || true"):
+            with self.subTest(line=line):
+                self.assert_kept(draw + line)
+
+    def test_a_steering_name_set_through_read(self):
+        self.assert_kept("read 'BASH_CMDS[openssl]' <<< /bin/echo\n" + DD)
+        self.assert_kept("read 'PATH[0]' <<< /usr/local/sbin\n" + DD)
+
+    def test_text_fetched_after_the_draw_into_a_held_name(self):
+        self.assert_kept(DD + "\nBODY=$(gh api repos/o/r/issues/comments/1 --jq .body)")
+        self.assert_kept(DD + '\nX="$BODY $(gh api repos/o/r/issues/comments/1 --jq .body)"',
+                         self.BLOCK.replace('echo "$BODY"', 'echo "$X"'))
+        self.assert_kept(DD + "\ndeclare -p\nsleep 3")
+
+    def test_a_here_document_the_lexer_ends_early(self):
+        self.assert_kept("cat <<true\\\nY >/dev/null\nPATH=\"$PWD/tools:$PATH\"\ntrue\nY\n" + DD)
+
+    def test_a_value_line_of_cat(self):
+        self.assert_kept(DD, self.BLOCK.replace('echo "$BODY" >> "$GITHUB_ENV"', 'cat <<END >> "$GITHUB_ENV"\n$BODY\nEND'))
+
+    def test_any_other_command_refuses_the_block(self):
+        for line in ("ls", "if true; then :; fi", "for f in a; do :; done", "{ :; }", "! true", "f=x; $f",
+                     'echo "${BODY:0:80}"', 'TITLE="${BODY,,}"', "printf -v X '%s' y", "echo $(date)"):
+            with self.subTest(line=line):
+                self.assert_kept(DD + "\n" + line)
+
+    def test_no_tracing_is_not_read_as_tracing(self):
+        # The second review: reading the script with its quotes taken out (a fix tried for quoted tracing) made
+        # `grep -q 'func main\(\)'` a function and `grep -c "set" "-x"` tracing, and was quadratic. It was taken out.
+        for line in ("grep -q 'func main\\(\\)' main.go || true", 'echo "$BODY" | grep -c "set" "-x" || true'):
+            script = f'echo "VERSION=1.2" >> "$GITHUB_ENV"\n{line}'
+            with self.subTest(line=line):
+                self.assertEqual(severities(workflow(script)), [])
