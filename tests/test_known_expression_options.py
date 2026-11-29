@@ -224,7 +224,8 @@ class TheFirstReviewTest(unittest.TestCase):
 
     def test_fromjson_of_text_strict_json_refuses(self):
         # The runner's reader takes more than strict JSON; the checker reads such a value as null, which is not
-        # every text GitHub may put in.
+        # every text GitHub may put in. Since slice 2d.35 it also reads what that reader may make of the text
+        # (`env_expr._lenient_json`), so the option is found, and the text as written stays "cannot tell" beside it.
         for run, extra in (("claude ${{ fromJSON('''" + SKIP + "''') }} -p x", ""),
                            ("claude ${{ fromJSON('\"" + SKIP + "\" x') }} -p x", ""),
                            ("claude ${{ fromJSON('[\"" + SKIP + "\",]')[0] }} -p x", ""),
@@ -232,7 +233,7 @@ class TheFirstReviewTest(unittest.TestCase):
                            ("claude ${{ fromJSON('{f: ''" + SKIP + "''}').f }} -p x", ""),
                            ("claude ${{ fromJSON(matrix.f) }} -p x", matrix("f: [\"'" + SKIP + "'\"]"))):
             with self.subTest(run=run):
-                self.assertEqual(gha026(target(run, extra=extra)), CANNOT_TELL)
+                self.assertEqual(gha026(target(run, extra=extra)), sorted(CANNOT_TELL + HIGH))
 
     def test_keys_outside_ascii(self):
         # .NET's comparison folds `ſ` onto `S` (not checked on GitHub): read the widest way, by the lanes too.

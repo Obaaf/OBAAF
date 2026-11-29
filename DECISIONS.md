@@ -160,6 +160,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-158 | The lanes also read each step with every `${{ }}` the checker knows a text for worked out: literals alone (`fromJSON`, `format`, `join`, `toJSON`, a default after another context), and the job's matrix written out in the file, one combination at a time; only texts are put in; a refusal of such an expression, or readings past the bounds, make the step an error of its file | Proposed |
 | D-159 | A repository script a step runs is read for an agent from the root and from the folder the step runs in (its `working-directory`, or its job's or workflow's `defaults.run.working-directory`) and from each folder a literal `cd` or `pushd` in its `run` names; a folder that begins with the workspace is taken from the root | Proposed |
 | D-160 | OBAAF-GHA-026 reads the texts D-158 works out: in a step's command lines and the other places a command is read, each `${{ }}` of literals or of the job's matrix written out in the file is worked out, and each reading is read on its own in place of the text where every value of every expression is a text and at most one line varies (at most 64 readings and 64,000 characters), or beside the text as written where one line varies otherwise; a key written with `ı` or `ſ` also counts for the ASCII key .NET folds it onto | Proposed |
+| D-161 | Where strict JSON refuses a text given to `fromJSON`, what the runner's reader (Newtonsoft's `JToken.ReadFrom`) may make of it is read beside null: the first value, in single or double quotes, with property names without quotes, comments, a comma before `]` or `}`, `NaN`, `Infinity` and `undefined`, the text after it unread; not checked on GitHub | Proposed |
 
 ---
 
@@ -1700,6 +1701,22 @@ The line is drawn where an agent's name written out would be seen. A value at an
 Proposed by scheduled run `dickcissel`.
 
 **Status.** Proposed 2026-11-28 (slice 2d.27a).
+
+### D-161 `fromJSON` of text strict JSON refuses: what the runner's reader takes
+
+**Decision.** From slice 2d.35 (#444, its first item, found by slice 2d.34's first review), run `treepie`.
+
+- **The problem.** GitHub's `fromJSON` reads its text with Newtonsoft's `JToken.ReadFrom`, which takes more than strict JSON (`Rules._json_text` reads an agent action's settings that way since slice 2d.5c2b). The expression reader read every text strict JSON refuses as null, as if GitHub failed the step. So on `pull_request_target` with a model key, each of these was `trusted (default)`, with no agent rule: `run: ${{ fromJSON('''claude''') }} -p x` written with a single-quoted string, `fromJSON('["claude",]')[0]`, `fromJSON('/*c*/"claude"')`, `fromJSON('// c` and a line break and `"claude"')`, `fromJSON('{f: ''claude''}').f`, `fromJSON('{"f": "claude",}').f`, and the same through `env` or the matrix. OBAAF-GHA-026 was "cannot tell" for a warned option given that way, never the finding.
+- **What the checker does now** (`env_expr._lenient_json`). Where `json.loads` refuses the text, the reader also reads it as that reader may: the first value, a string in single or double quotes (with JSON's escapes; a pair of `\u` escapes for one character outside the BMP is that character), an object whose property names may be without quotes (letters, digits, `_` and `$`), `//` and `/* */` comments, white space as Python's `isspace` has it, a comma before `]` or `}`, `true`, `false`, `null`, `undefined` (null), `NaN`, `Infinity`, `-Infinity` and JSON's numbers, each word or number ending at a separator; the text after the first value is not read. That value is put in beside null, so the lanes read both. Anything else (a bare word, an escape JSON does not have, two commas, a text that ends inside a value, more than 64 levels) is not read and stays null alone, as before. A reading that holds a lone surrogate is left out (D-156 does not look for one in such a text); a `\u0000` escape in such a text is an error of the file, as before.
+- **Not whole.** OBAAF-GHA-026 still reads the text as written beside the readings (`Env.unparsed`, D-160), so a warned option given that way is now the high finding beside "cannot tell" for the rest.
+
+**Reason.** #444 item 1 is a way past every agent rule, in the GitHub checker's queue, found by 2d.34's review, under the precedents F-385 and F-372 (F-530). Which forms the runner's reader takes was read from the checker's own notes (`Rules._json_text`, D-156) and Newtonsoft's documented leniency; **what GitHub's runner does with each form was not run on GitHub**, so the reading is put in beside null, never in place of it, and the rule keeps "cannot tell". Compared with `flagship` `88d07dc` and with 2d.34's head: this repository's gate text, JSON, SARIF, `--summary` and `--lanes`, and the first adopter's CI command, text, JSON, SARIF and `--lanes` (a read-only export of `dfe80e5`), are byte-identical.
+
+**Consequences.**
+- **Can fail a check that passed:** such a job is now an agent job and gets every agent rule; OBAAF-GHA-026 gives the high finding for a warned option given that way.
+- **Stated limits.** Newtonsoft's other forms are not read: a constructor (`new Date(...)`), a number in hexadecimal or with a sign `+`, a comment inside a string's place in an object's name, two commas in a row (which it may read as an undefined value). Whether its reader takes a comma before `]` or `}`, `undefined`, white space beyond JSON's, and comments in every place read here was not checked; each is read the widest way.
+
+**Status.** Proposed 2026-11-29 (slice 2d.35).
 
 ### D-160 OBAAF-GHA-026 reads the texts the known reading works out
 

@@ -81,6 +81,150 @@ _HOLDS_UNREADABLE = object()
 _JSON_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")       # `\u0000` after an even number of backslashes
 
 
+# Flagship slice 2d.35 (#444 item 1): what `_lenient_json` gives where it does not read the text.
+_NOT_READ = object()
+_LENIENT_ESCAPES = {'"': '"', "'": "'", "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_LENIENT_NAME = re.compile(r"[A-Za-z0-9_$]+")
+_LENIENT_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_LENIENT_WORDS = (("-Infinity", float("-inf")), ("Infinity", float("inf")), ("NaN", float("nan")), ("true", True),
+                  ("false", False), ("null", None), ("undefined", None))
+
+
+class _NotRead(Exception):
+    pass
+
+
+def _lenient_json(text: str):
+    """What the runner's reader may make of `text` where strict JSON refuses it (flagship slice 2d.35, #444 item 1),
+    or `_NOT_READ`. GitHub's `fromJSON` reads with Newtonsoft's `JToken.ReadFrom`, as `Rules._json_text` reads a
+    value too: it reads the first value and leaves the text after it unread, takes a string in single quotes, a
+    property name without quotes, `//` and `/* */` comments, a comma before `]` or `}`, and `NaN`, `Infinity` and
+    `undefined`. Not checked on GitHub, so the lanes read this value beside the null strict JSON gives, and the known
+    reading is not whole (`Env.unparsed`). Anything else (a bare word, an escape JSON does not have, a text that ends
+    inside a value, more than `MAX_DEPTH` levels) is not read."""
+    n = len(text)
+
+    def skip(i: int) -> int:
+        while i < n:
+            if text[i].isspace() or text[i] == "﻿":
+                i += 1
+            elif text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end + 1
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    raise _NotRead
+                i = end + 2
+            else:
+                break
+        return i
+
+    def string(i: int) -> tuple:
+        quote = text[i]
+        i += 1
+        out: list = []
+        while True:
+            j = i
+            while j < n and text[j] != quote and text[j] != "\\":
+                j += 1
+            out.append(text[i:j])
+            if j >= n:
+                raise _NotRead
+            if text[j] == quote:
+                return "".join(out), j + 1
+            if j + 1 >= n:
+                raise _NotRead
+            escape = text[j + 1]
+            if escape == "u":
+                digits = text[j + 2:j + 6]
+                if len(digits) != 4 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                    raise _NotRead
+                code = int(digits, 16)
+                i = j + 6
+                # A pair of escapes for one character outside the BMP is that character, as .NET's UTF-16 string
+                # holds it (a high and a low surrogate); a lone one stays a lone surrogate, which `_holds_unreadable` finds.
+                low = text[i + 2:i + 6] if text.startswith("\\u", i) else ""
+                if 0xD800 <= code < 0xDC00 and len(low) == 4 and all(c in "0123456789abcdefABCDEF" for c in low) and (
+                        0xDC00 <= int(low, 16) < 0xE000):
+                    code = 0x10000 + ((code - 0xD800) << 10) + (int(low, 16) - 0xDC00)
+                    i += 6
+                out.append(chr(code))
+            elif escape in _LENIENT_ESCAPES:
+                out.append(_LENIENT_ESCAPES[escape])
+                i = j + 2
+            else:
+                raise _NotRead
+
+    def ends(i: int) -> bool:
+        # A word or a number ends at a separator, as the reader requires (`trueish` is not `true`).
+        return i >= n or text[i].isspace() or text[i] in ",]}/)"
+
+    def value(i: int, depth: int) -> tuple:
+        if depth > MAX_DEPTH:
+            raise _NotRead
+        i = skip(i)
+        if i >= n:
+            raise _NotRead
+        ch = text[i]
+        if ch in "\"'":
+            return string(i)
+        if ch == "[":
+            items: list = []
+            i += 1
+            while True:
+                i = skip(i)
+                if i < n and text[i] == "]":
+                    return items, i + 1
+                item, i = value(i, depth + 1)
+                items.append(item)
+                i = skip(i)
+                if i < n and text[i] == ",":
+                    i += 1
+                elif i < n and text[i] == "]":
+                    return items, i + 1
+                else:
+                    raise _NotRead
+        if ch == "{":
+            fields: dict = {}
+            i += 1
+            while True:
+                i = skip(i)
+                if i < n and text[i] == "}":
+                    return fields, i + 1
+                if i < n and text[i] in "\"'":
+                    key, i = string(i)
+                else:
+                    match = _LENIENT_NAME.match(text, i)
+                    if match is None:
+                        raise _NotRead
+                    key, i = match.group(0), match.end()
+                i = skip(i)
+                if i >= n or text[i] != ":":
+                    raise _NotRead
+                fields[key], i = value(i + 1, depth + 1)
+                i = skip(i)
+                if i < n and text[i] == ",":
+                    i += 1
+                elif i < n and text[i] == "}":
+                    return fields, i + 1
+                else:
+                    raise _NotRead
+        for word, made in _LENIENT_WORDS:
+            if text.startswith(word, i) and ends(i + len(word)):
+                return made, i + len(word)
+        match = _LENIENT_NUMBER.match(text, i)
+        if match is not None and ends(match.end()):
+            number = match.group(0)
+            return (float(number) if any(c in number for c in ".eE") else int(number)), match.end()
+        raise _NotRead
+
+    try:
+        return value(0, 0)[0]
+    except (_NotRead, RecursionError, ValueError, OverflowError):
+        return _NOT_READ
+
+
 def _holds_unreadable(value) -> bool:
     """Whether a value `json.loads` made holds such a character in a key or a text, looked at without recursion."""
     todo = [value]
@@ -318,6 +462,8 @@ class Env:
         # 2d.34: `Plan.whole`).
         self.unparsed: set = set()
         self.loose = False
+        # What the runner's reader may make of such a text (`_lenient_json`, flagship slice 2d.35), by the text.
+        self.lenient: dict = {}
         self.fields: dict = {}
         self.folded_fields: dict = {}
         self.kept: list = []
@@ -860,8 +1006,15 @@ class _Reader:
                             parsed = None           # GitHub fails the step: nothing runs
                             # Not established: the runner's reader takes more than strict JSON (a string in single
                             # quotes, text after the first value, comments), so the known reading is not whole
-                            # (`Plan.whole`, flagship slice 2d.34's review).
+                            # (`Plan.whole`, flagship slice 2d.34's review), and what that reader may make of the text
+                            # is read beside null (`_lenient_json`, flagship slice 2d.35: before, a string in single
+                            # quotes given to `fromJSON` in a program's place put its job in no agent lane).
                             self.env.unparsed.add(value)
+                            # A NUL that reader would make is the regular expression's below; a lone surrogate is
+                            # not looked for (D-156), so a reading that holds one is left out.
+                            lenient = _lenient_json(value)
+                            if lenient is not _NOT_READ and not _holds_unreadable(lenient):
+                                self.env.lenient[value] = lenient
                             # The runner's reader also takes a string in single quotes and leaves what follows the
                             # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
                             # anywhere in it counts, by a regular expression (a reader in Python took 4 to 7 times as
@@ -878,6 +1031,8 @@ class _Reader:
                         raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
                                      "`\\ud800`), which dash drops from a script anywhere and bash past its first lines")
                     out.append(memo[value])
+                    if value in self.env.lenient:
+                        out.append(self.env.lenient[value])
                 elif value is ENV_OBJECT or value is ALL_VALUES:
                     raise Unread("passes the whole `env` to fromJSON")
                 else:
