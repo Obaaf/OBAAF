@@ -207,16 +207,106 @@ class TheRowsTest(unittest.TestCase):
         ])
 
     def test_unlisted(self):
-        for text in ("a: ${{ fromJSON(inputs.a) }}", "a: [x]\ninclude: ${{ fromJSON(inputs.i) }}",
-                     "a: [x]\ninclude: [x]"):
+        for text in ("a: [x]\ninclude: ${{ fromJSON(inputs.i) }}", "a: [x]\ninclude: [x]"):
             with self.subTest(text=text):
                 self.assertIsNone(self.rows(text))
+
+    def test_a_list_written_as_one_expression_is_one_unknown_value(self):
+        rows = self.rows("a: ${{ fromJSON(inputs.a) }}\ninclude:\n  - {a: x, b: y}\n  - {b: z}")
+        # The first entry may or may not extend the combination (`a` is not known): it does, and is a combination of
+        # its own; the second extends the original combination only, putting `z` over the `y` the first added.
+        self.assertEqual(rows, [{"A": env_expr.UNKNOWN, "B": "z"}, {"A": "x", "B": "y"}])
 
     def test_past_the_bound(self):
         values = list(range(33))
         import yaml
         self.assertIsNone(wf._matrix_rows({"a": values, "b": values}, False))
         self.assertIsNone(wf._matrix_rows(yaml.safe_load("a: [1]"), True))
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+class TheFirstReviewTest(unittest.TestCase):
+    """What the first review of 2d.32 found on its first head, each now a test."""
+
+    def files(self, files):
+        with TempDir() as tmp:
+            root = tmp / "repo"
+            for rel, body in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            from obaaf import checker
+            notes: list = []
+            errors: list = []
+            rows = checker.lanes(root, notes=notes, errors=errors, seen=[])
+            result = checker.check(root)
+        return {f"{path}#{job}": lane for path, job, lane, _reason in rows}, list(result.errors)
+
+    def test_b1_many_callers_of_a_called_workflow(self):
+        # vercel/next.js's shape: the checker's own reading of a called workflow's input joins every caller's value;
+        # each caller gives one (before, 13 callers made 2**13 readings, an error of the file).
+        called = ("on: {workflow_call: {inputs: {stepName: {type: string, required: true}}}}\njobs:\n  build:\n"
+                  "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo \"${{ inputs.stepName }}\"\n")
+        jobs = "".join(f"  t{n}:\n    strategy: {{matrix: {{group: [1, 2]}}}}\n    uses: ./.github/workflows/called.yml\n"
+                       f"    with:\n      stepName: test-{n}-${{{{ matrix.group }}}}\n" for n in range(13))
+        lanes, errors = self.files({".github/workflows/called.yml": called,
+                                    ".github/workflows/caller.yml": "on: pull_request\njobs:\n" + jobs})
+        self.assertEqual(errors, [])
+
+    def test_b1_each_caller_gives_its_own_value(self):
+        called = ("on: {workflow_call: {inputs: {tool: {type: string}}}}\njobs:\n  run:\n    runs-on: ubuntu-24.04\n"
+                  f"    env: {{ANTHROPIC_API_KEY: '{KEY}'}}\n    steps:\n      - run: ${{{{ inputs.tool }}}} -p x\n")
+        caller = ("on: pull_request_target\njobs:\n"
+                  "  a: {uses: ./.github/workflows/called.yml, with: {tool: echo}, secrets: inherit}\n"
+                  "  b: {uses: ./.github/workflows/called.yml, with: {tool: claude}, secrets: inherit}\n")
+        lanes, _errors = self.files({".github/workflows/called.yml": called, ".github/workflows/caller.yml": caller})
+        self.assertEqual(lanes[".github/workflows/called.yml#run"], "agent")
+
+    def test_b2_a_date_in_a_matrix_value(self):
+        for body in ("rust:\n  - {channel: nightly, date: 2024-05-01}", "include: [{pins: [2024-05-01]}]"):
+            with self.subTest(body=body):
+                text = target("echo \"testing ${{ matrix.rust }} ${{ matrix.pins }}\"", extra=matrix(body))
+                self.assertEqual(problems(text), [])
+                self.assertEqual(lane(text), "trusted")
+        self.assertEqual(lane(target("cla${{ matrix.d }} -p x", extra=matrix("d: [2024-05-01]"))), "trusted")
+
+    def test_b3_a_key_written_as_one_expression_and_an_include_list(self):
+        entries = "\n".join(f"  - {{name: job{n}, os: os{n}, script: ./ci/run{n}.sh}}" for n in range(11))
+        text = target("echo \"${{ matrix.name }} on ${{ matrix.os }}\" && ${{ matrix.script }}",
+                      extra=matrix("python: ${{ fromJSON(inputs.pythons) }}\ninclude:\n" + entries))
+        self.assertEqual(problems(text), [])
+        self.assertEqual(lane(target("${{ matrix.tool }} -p x",
+                                     extra=matrix("python: ${{ fromJSON(inputs.p) }}\ninclude:\n  - {tool: claude}"))),
+                         "agent")
+
+    def test_b4_many_conditional_flags_on_one_command(self):
+        flags = "".join(f"  ${{{{ inputs.opt{n} && '--enable-opt{n}' || '' }}}} \\\n" for n in range(11))
+        text = target("./configure \\\n" + flags + "  --prefix=/usr\nmake")
+        self.assertEqual(problems(text), [])
+        self.assertEqual(lane(text), "trusted")
+        # Each is still read on its own.
+        flags = "".join(f"  ${{{{ inputs.opt{n} && '--x{n}' || '' }}}} \\\n" for n in range(11))
+        self.assertEqual(lane(target("${{ inputs.t || 'claude' }} \\\n" + flags + "  -p x")), "agent")
+
+    def test_b5_other_actions_inputs_and_docker_arguments(self):
+        retry = (f"      - uses: nick-fields/retry@{SHA}\n        with:\n          timeout_minutes: 5\n"
+                 "          command: {command}\n")
+        for command in ("claude -p x", "${{ matrix.tool }} -p x", "${{ fromJSON('\"claude\"') }} -p x"):
+            with self.subTest(command=command):
+                text = target("echo hi", extra=matrix("tool: [claude]")) + retry.format(command=command)
+                self.assertEqual(lane(text), "agent")
+        docker = ("      - uses: docker://node:20\n        with:\n          entrypoint: npx\n"
+                  "          args: ${{ matrix.pkg }} -p x\n")
+        text = target("echo hi", extra=matrix("pkg: ['@anthropic-ai/claude-code']")) + docker
+        self.assertEqual(lane(text), "agent")
+
+    def test_a_matrix_value_that_is_one_expression(self):
+        for value in ("${{ 'claude' }}", "${{ inputs.t || 'claude' }}"):
+            with self.subTest(value=value):
+                self.assertEqual(lane(target("${{ matrix.tool }} -p x", extra=matrix(f"tool: [\"{value}\"]"))),
+                                 "agent")
 
 
 @unittest.skipUnless(shutil.which("bash"), "bash is not installed")

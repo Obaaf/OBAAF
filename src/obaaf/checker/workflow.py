@@ -2034,7 +2034,7 @@ ENV_EXPRESSIONS_WORKFLOW_UNREAD = ("its command lines hold `${{ }}` expressions 
                                    "take the text the checker makes of its workflow's command lines past what it "
                                    f"reads (more than {ENV_PUT_IN_WORKFLOW:,} characters)")
 # Flagship slice 2d.32: the same for the expressions the lanes work out without `env` (`env_expr.plan_known`).
-KNOWN_EXPRESSIONS_UNREAD = "its command lines hold a `${{ }}` expression the checker does not work out"
+KNOWN_EXPRESSIONS_UNREAD = "its command lines hold `${{ }}` expressions the checker does not work out"
 KNOWN_EXPRESSIONS_WORKFLOW_UNREAD = ("its command lines hold `${{ }}` expressions whose readings would take the text "
                                      "the checker makes of its workflow's command lines past what it reads (more "
                                      f"than {ENV_PUT_IN_WORKFLOW:,} characters)")
@@ -2431,18 +2431,9 @@ class Step:
             commands = tuple(commands)      # read more than once below
         own = self._command_text()
         found: list[str] = []
-        lines: list = []
-        if self.uses and self.uses.strip().lower().startswith("docker://"):
-            entry, args = self.with_.get("entrypoint"), self.with_.get("args")
-            lines.append(" ".join(v for v in (entry, args) if isinstance(v, str)))
-        elif self.uses and not self.confines:
-            for name, given in self.with_.items():
-                if isinstance(given, str) and not (name == "script" and self.uses_action("actions/github-script")):
-                    lines.append(given)
-        shell = self.raw.get("shell")
-        if isinstance(shell, str):
-            lines.append(shell)
-        lines.extend(v for v in self.env.values() if isinstance(v, str))
+        lines = self._other_command_lines()
+        # Each with the `${{ }}` the checker knows a text for worked out (flagship slice 2d.32), read as it is.
+        lines = lines + list(self._known_readings(own)[1])
         # The patterns' (pattern, flags) pairs, which key the readings kept by text, worked out where first needed.
         kept: list = []
 
@@ -2628,6 +2619,24 @@ class Step:
             text = made[1] = env_expr.build(own, plan)
         return text, plan.size, plan.readings, None
 
+    def _other_command_lines(self) -> list:
+        """The places other than the step's command lines where `agent_text` reads a command (every input of an
+        action other than OBAAF's egress action and github-script's `script`, a `docker://` step's entrypoint and
+        arguments, the step's `shell`, its own `env` values)."""
+        lines: list = []
+        if self.uses and self.uses.strip().lower().startswith("docker://"):
+            entry, args = self.with_.get("entrypoint"), self.with_.get("args")
+            lines.append(" ".join(v for v in (entry, args) if isinstance(v, str)))
+        elif self.uses and not self.confines:
+            for name, given in self.with_.items():
+                if isinstance(given, str) and not (name == "script" and self.uses_action("actions/github-script")):
+                    lines.append(given)
+        shell = self.raw.get("shell")
+        if isinstance(shell, str):
+            lines.append(shell)
+        lines.extend(v for v in self.env.values() if isinstance(v, str))
+        return lines
+
     def _known_readings(self, own: str | None = None) -> tuple:
         """(texts, why) for the lanes' known reading (flagship slice 2d.32, #434 point 2): the command lines
         `agent_text` reads (`own`, its `${{ }}` expressions that read `env` worked out, and its `env` put in), each
@@ -2643,6 +2652,7 @@ class Step:
             return found
         table = self.job.matrix_table() if self.job is not None else None
         texts: list = []
+        line_texts: list = []
         why = None
         candidates = [own] if own else []
         if own:
@@ -2656,11 +2666,24 @@ class Step:
                 continue
             made, why = self._known_text(text, table)
             if why is not None:
-                texts = []
                 break
             if made is not None and made != text and made not in texts:
                 texts.append(made)
-        found = cache[own] = (tuple(texts), why)
+        if why is None:
+            # The other places a command is read (an action's inputs, a `docker://` step's arguments, `shell`, the
+            # step's `env` values): before, `command: ${{ matrix.tool }} -p x` given to a retry action was in no lane
+            # where `command: claude -p x` is (found by the review).
+            for text in self._other_command_lines():
+                if not env_expr.may_add_known(text, table is not None):
+                    continue
+                made, why = self._known_text(text, table)
+                if why is not None:
+                    break
+                if made is not None and made != text and made not in line_texts:
+                    line_texts.append(made)
+        if why is not None:
+            texts, line_texts = [], []
+        found = cache[own] = (tuple(texts), tuple(line_texts), why)
         return found
 
     def _known_text(self, text: str, table) -> tuple:
@@ -2676,16 +2699,18 @@ class Step:
             (id(scope), tuple((repr(name), id(value)) for name, value in entry) if isinstance(scope, dict) else
              repr(scope)) for scope, entry in zip(scopes, entries))).encode("utf-8", "surrogatepass"),
             digest_size=20).digest()
-        key = ("known-expressions", text, case, digest, id(table))
+        stand_ins = bool(self.job is not None and self.job.workflow.caller_inputs_put_in)
+        key = ("known-expressions", text, case, digest, id(table), stand_ins)
         put_ins = self.put_ins
         made = put_ins.known.made.get(key) if put_ins is not None else None
         if made is None:
             why = None
             try:
                 env = env_expr.Env(scopes, case, matrix=table)
+                env.stand_ins = bool(self.job is not None and self.job.workflow.caller_inputs_put_in)
                 plan = env_expr.plan_known(text, env, room=put_ins.known.room if put_ins is not None else None)
             except env_expr.Unread as error:
-                plan, why = None, f"{KNOWN_EXPRESSIONS_UNREAD} (one {error})"
+                plan, why = None, f"{KNOWN_EXPRESSIONS_UNREAD} ({error})"
                 if put_ins is not None:
                     put_ins.known.room = max(0, put_ins.known.room - getattr(error, "spent", 0))
             except env_expr.NoRoom as error:
@@ -2889,7 +2914,7 @@ class Step:
         """Whether the step's `env` values, put into its command lines, make a text longer than the checker
         reads (`env_put_in` is None), so that `agent_text` does not read them put in (flagship slice 2d.16); or
         the words bash makes of them do (`bash_made.UNREAD`, flagship slice 2d.31)."""
-        return (self.env_put_in() is None or self._known_readings()[1] is not None
+        return (self.env_put_in() is None or self._known_readings()[2] is not None
                 or self._bash_made_why() is not None)
 
     @property
@@ -2901,7 +2926,7 @@ class Step:
         made."""
         why = self._env_put_in_reading(self._command_text())[2]
         if why is None:
-            why = self._known_readings()[1]
+            why = self._known_readings()[2]
         return why if why is not None else self._bash_made_why()
 
     def _bash_texts(self, own, worked, put, known=()) -> list:
@@ -3128,10 +3153,7 @@ class Job:
                     open_ = True        # a key YAML gives as a number or a boolean: GitHub names it by its text
                     return
                 slot = values.setdefault(key.upper() if key.isascii() else key, [])
-                if isinstance(value, str) and expr_mod.OPEN in value:
-                    slot.append(env_expr.UNKNOWN)
-                else:
-                    slot.append(value)
+                slot.extend(matrix_value(value))
                 if absent:
                     slot.append(None)
 
@@ -3141,10 +3163,10 @@ class Job:
                 if isinstance(listed, list):
                     for value in listed:
                         add(key, value, False)
-                elif isinstance(listed, str) and expr_mod.OPEN in listed:
-                    add(key, listed, False)     # `os: ${{ fromJSON(inputs.os) }}`: not known
                 else:
-                    add(key, listed, False)     # not a list: GitHub refuses it, or reads it as one value
+                    # `os: ${{ fromJSON(inputs.os) }}` (not known), or not a list (GitHub refuses it, or reads it as one
+                    # value): read as one value.
+                    add(key, listed, False)
             include = matrix.get("include")
             if isinstance(include, list):
                 for entry in include:
@@ -3958,9 +3980,10 @@ def _matrix_rows(matrix: dict, open_: bool) -> "list | None":
     if open_:
         return None
     keys = [key for key in matrix if key not in ("include", "exclude")]
-    lists = [matrix[key] for key in keys]
-    if any(not isinstance(listed, list) for listed in lists):
-        return None
+    # A key's list written as one expression (`python: ${{ fromJSON(inputs.pythons) }}`) is one value the checker
+    # does not know in each combination (found by the review: read key by key, eleven `include` entries made a line
+    # of three of their keys an error of the file).
+    lists = [listed if isinstance(listed, list) else [listed] for listed in (matrix[key] for key in keys)]
     include = matrix.get("include") or []
     if not isinstance(include, list):
         return None
@@ -3977,12 +4000,14 @@ def _matrix_rows(matrix: dict, open_: bool) -> "list | None":
     for entry in include:
         if not isinstance(entry, dict):
             return None
-        fits = False
+        fits = maybe = False
         for combo in combos:
-            if all(key not in original or _same_matrix_value(combo[key], value) for key, value in entry.items()):
+            same = [_same_matrix_value(combo[key], value) for key, value in entry.items() if key in original]
+            if all(answer is not False for answer in same):
                 combo.update({key: value for key, value in entry.items() if key not in original})
                 fits = True
-        if not fits or "exclude" in matrix:
+                maybe = maybe or None in same
+        if not fits or maybe or "exclude" in matrix:
             alone.append(dict(entry))
     rows = []
     for combo in combos + alone:
@@ -3990,20 +4015,68 @@ def _matrix_rows(matrix: dict, open_: bool) -> "list | None":
         for key, value in combo.items():
             if not isinstance(key, str):
                 return None
-            values.setdefault(key.upper() if key.isascii() else key, []).append(
-                env_expr.UNKNOWN if isinstance(value, str) and expr_mod.OPEN in value else value)
+            values.setdefault(key.upper() if key.isascii() else key, []).extend(matrix_value(value))
         rows.append(env_expr.Matrix(values, False))
     return rows
 
 
-def _same_matrix_value(a, b) -> bool:
-    """Whether an `include` entry's value is a combination's original value. Values of another type, or that
-    hold an expression, are not the same (GitHub's comparison is not copied)."""
+def _same_matrix_value(a, b) -> bool | None:
+    """Whether an `include` entry's value is a combination's original value: None where the checker cannot tell
+    (either holds an expression; the entry is then also a combination of its own), False for values of another type
+    (GitHub's comparison is not copied)."""
+    if any(isinstance(v, str) and expr_mod.OPEN in v for v in (a, b)):
+        return None
     if type(a) is not type(b):
         return False
-    if isinstance(a, str) and expr_mod.OPEN in a:
-        return False
     return a == b
+
+
+def matrix_value(value, depth: int = 0) -> list:
+    """The values the lanes' known reading gives a matrix's value written in the file (flagship slice 2d.32): the
+    value as YAML gives it; a date as the text GitHub's YAML 1.2 reads, which holds no date (`2024-05-01`); a value
+    JSON cannot hold (a set, bytes) or one nested past 64 levels as one the checker does not know; and a value that is
+    one `${{ }}` expression, which GitHub works out when it makes the matrix, as each text the checker knows for it
+    without `env` (`${{ inputs.t || 'claude' }}` gives `claude`) and a value it does not know. Other text holding `${{`
+    is a value the checker does not know."""
+    import datetime
+    if isinstance(value, str):
+        if expr_mod.OPEN not in value:
+            return [value]
+        found = env_expr.spans(value) if value.count(expr_mod.OPEN) == 1 else []
+        if len(found) == 1 and value.strip() == value[found[0][0]:found[0][1]]:
+            try:
+                toks = expr_mod.tokens(found[0][2])
+                env = env_expr.Env([], "both")
+                texts = env_expr._known_texts(env_expr._Reader(toks, env).read(), env)
+            except (env_expr.Unread, expr_mod.TooComplex, RecursionError):
+                texts = []
+            return [*texts, env_expr.UNKNOWN]
+        return [env_expr.UNKNOWN]
+    if value is None or isinstance(value, (bool, int, float)):
+        return [value]
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return [value.isoformat()]
+    if depth > 64:
+        return [env_expr.UNKNOWN]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                return [env_expr.UNKNOWN]
+            got = matrix_value(v, depth + 1)
+            if len(got) != 1:
+                return [env_expr.UNKNOWN]
+            out[k] = got[0]
+        return [out]
+    if isinstance(value, list):
+        items = []
+        for v in value:
+            got = matrix_value(v, depth + 1)
+            if len(got) != 1:
+                return [env_expr.UNKNOWN]
+            items.append(got[0])
+        return [items]
+    return [env_expr.UNKNOWN]
 
 
 # Values of an image output's `push` that do not push (flagship slice 2d.14), as buildx reads a boolean.
