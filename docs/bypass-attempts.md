@@ -3505,3 +3505,16 @@ Slice 2d.32 (#434, point 2; D-158). Before it, `run: ${{ fromJSON('"claude"') }}
 **Stated, not fixed.** Every item under D-158's stated limits.
 
 Every blocking case of the four passes is a test in `tests/test_known_expressions.py`, pytorch's two shapes included; the forms that held, and the cost cases, are not.
+
+## 2d.33: a repository script run from another folder
+
+Slice 2d.33 (#434, the GitHub part of point 3; D-159). Before it, `run: ./run.sh` with `working-directory: sub` and `run: cd sub && ./run.sh`, with `claude -p x` in `sub/run.sh`, were `trusted (default)` on `pull_request_target` with a model key. One Opus 5.5 sub-agent that wrote none of it reviewed the head against `flagship` `6b999d8`, with bash 5.2 for what runs, and compared the base and the head over 1,260 workflow files of 50 public repositories.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `fd324ff` | 2 | each `cd` was taken from every folder found before it before the list was cut, so sixteen `cd packages/pN && npm publish && cd ../..` lines took 4.2 s against 0.45 s for one step; `(cd sub && ./run.sh)`, `{ cd sub; ... }`, `if cd sub; then`, and the workspace by its variable or expression (`cd "$GITHUB_WORKSPACE/sub"`, `working-directory: ${{ github.workspace }}/sub`) were not followed. About 30 forms held |
+| 2 | `a913e02` | 0 | both fixed (one step 0.72 s against 0.70 s); 29 parsing cases held (`case` patterns, `$(cd sub && ...)`, heredocs into `bash`, quoted `\|`, nested subshells, a comment). Not blocking: backticks, `command cd`, a continued `cd \`, a folder kept in a variable, a quoted `;` read as a separator, two overstated sentences in D-159 (corrected) |
+
+**What changed in response.** The list of folders is bounded as it is made; the words a shell reads before a command's name are read past, and a joined run of `();&|` ends a command; a folder that begins with the workspace is taken from the root; a `working-directory` YAML reads as a number is its text.
+
+**Stated, not fixed.** Every item under D-159's stated limits. The blocking cases are tests in `tests/test_script_folders.py`.
