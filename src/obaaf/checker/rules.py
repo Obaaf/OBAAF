@@ -3235,17 +3235,24 @@ class WorkflowRules:
             readers = self._known_flag_readers = [(programs, packages) for _tool, _name, _flags, programs, packages,
                                                   _args in agent_tools.flag_readers(self.detection)]
         cache = self.__dict__.setdefault("_may_name_cache", {})
-        key = (step.seq, id(step.raw), id(job))
-        if key not in cache:
-            own = [step.run, step.raw.get("shell"), *step.with_.values(), *step.env.values()]
-            for scope in (job.env, self.wf.env):
-                if isinstance(scope, dict):
-                    own.extend(scope.values())
+
+        def names(texts) -> bool:
+            return any(agent_flags.appears(t, programs, packages) for t in texts if isinstance(t, str)
+                       for programs, packages in readers)
+        # The job's part (its and its workflow's `env` values, its matrix) once for the job, not once for each step
+        # (the third review: a job `env` of 2,000 values read again for each of 400 steps took 20 s, 11 s on the base).
+        job_key = ("job", id(job))
+        if job_key not in cache:
+            shared = [v for scope in (job.env, self.wf.env) if isinstance(scope, dict) for v in scope.values()]
             strategy = job.raw.get("strategy")
             if isinstance(strategy, dict):
-                own.extend(_strings_in(strategy.get("matrix"), 2000))
-            cache[key] = (any(agent_flags.appears(t, programs, packages) for t in own if isinstance(t, str)
-                              for programs, packages in readers), step, job)
+                shared.extend(_strings_in(strategy.get("matrix"), 2000))
+            cache[job_key] = (names(shared), job)
+        if cache[job_key][0]:
+            return True
+        key = (step.seq, id(step.raw), id(job))
+        if key not in cache:
+            cache[key] = (names([step.run, step.raw.get("shell"), *step.with_.values(), *step.env.values()]), step, job)
         if cache[key][0]:
             return True
         return any(agent_flags.appears(t, programs, packages) for t in texts for programs, packages in readers)
