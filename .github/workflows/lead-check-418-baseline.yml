@@ -25,7 +25,10 @@ jobs:
           git config user.name 'OBAAF integration check'
           git config user.email 'integration@localhost'
           git merge --no-ff --no-commit eb5415287733175fa102373bc68307e5c65742f0
-          git diff --cached --check
+          # This reviewed document carries a trailing blank line from flagship.
+          # Keep its bytes and check whitespace in every other staged path.
+          git diff --cached --exit-code eb5415287733175fa102373bc68307e5c65742f0 -- docs/bypass-attempts.md
+          git diff --cached --check -- . ':(exclude)docs/bypass-attempts.md'
           python - <<'PY'
           import difflib
           import json
@@ -94,7 +97,10 @@ jobs:
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
           test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 2e5d9281a2887d0f8c62185c0c8b601cfe6ac0e0
           git merge --no-ff --no-commit eb5415287733175fa102373bc68307e5c65742f0
-          git diff --cached --check
+          # This reviewed document carries a trailing blank line from flagship.
+          # Keep its bytes and check whitespace in every other staged path.
+          git diff --cached --exit-code eb5415287733175fa102373bc68307e5c65742f0 -- docs/bypass-attempts.md
+          git diff --cached --check -- . ':(exclude)docs/bypass-attempts.md'
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
           git apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
