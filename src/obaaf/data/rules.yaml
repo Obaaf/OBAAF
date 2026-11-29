@@ -1221,13 +1221,28 @@ rules:
       Not followed: what a program or an action does with the environment it is given, other than as above;
       text a step reads from the repository's files, an artifact or the network; values set while the job
       runs (step outputs, an earlier step's GITHUB_ENV); the head branch's name in `GITHUB_HEAD_REF` read
-      without an `env:` entry; the deprecated `set-env` and `add-path` commands in a step's output. A text
-      that cannot hold a line break (a branch name, a sanitized value) is reported as any other.
+      without an `env:` entry; the deprecated `set-env` and `add-path` commands in a step's output. A
+      sanitized value is reported as any other. Not a finding (slice 2d.41): a step whose every write of the
+      text is the builtin `echo`, with no option, of one line that begins with a literal `NAME=` and whose
+      every expansion is a variable of the step's `env` whose every value, in any scope and letter case, is
+      a branch's, a tag's or a repository's name (`github.head_ref`, the head's `ref`, `label` and
+      repository's `name`, `full_name` and `default_branch`, `workflow_run.head_branch` and the like) or
+      literal text, read whole, trimmed, cut, case-changed or with matches replaced by literal text; such
+      text cannot hold a line break, so the line sets that one variable, as an `env:` entry would. It stays a
+      finding where the write goes to GITHUB_PATH, where `NAME` is one a runner or a tool reads (`BASH_ENV`,
+      `PATH`, `LD_...`, `NODE_...`, `GIT_...`, `INPUT_...`, `GITHUB_...` and the like), where another write to
+      GITHUB_ENV in the step is not an `echo` of literal text (it may leave its line open), where the script
+      sets the variable, and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`),
+      writes it to the runner's files, uses a local action, or, in a job a privileged event or
+      `workflow_call` starts, names it at all.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same
       expression in its own `env:` (`env: TITLE: ${{ github.event.pull_request.title }}`) and read it there
-      quoted (`"$TITLE"`). Never put a folder whose name such text gives on PATH. If what is written is not
-      that text (the checker said it cannot tell), accept the finding and say why.
+      quoted (`"$TITLE"`). Never put a folder whose name such text gives on PATH. A branch's or a
+      repository's name may be written as one line, `echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"`, with
+      `HEAD_REF: ${{ github.head_ref }}` in the step's `env` and nothing else written there; a later step then
+      reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. If what is written is not that text (the checker
+      said it cannot tell), accept the finding and say why.
 
   # The checker's own configuration. A declaration that tells the checker which rules a job gets
   # is a control like any other: one that does nothing is reported, never dropped without a word.
