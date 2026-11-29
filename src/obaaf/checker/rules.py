@@ -925,6 +925,12 @@ def _random_delimiter_source(inner: str) -> bool:
     return 8 <= int(sizes[0][3:]) <= 57
 
 
+def _literal_format(args: list) -> bool:
+    """Whether `printf`'s first argument is literal text that is not an option (the third review of 2d.42: with an
+    expansion there, the outsider's `-vEOF` makes `printf` assign the delimiter by a name the checker never sees)."""
+    return bool(args) and not args[0].computed and "\x03" not in args[0].text and not args[0].text.startswith("-")
+
+
 def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanced: bool, echo_line, content,
                       assigned: dict, holding: set, set_otherwise: set, vouched: set = frozenset(),
                       known: frozenset = frozenset()) -> dict:
@@ -1009,7 +1015,7 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
     def value_line(k: int) -> bool:
         command, name, parts, _s, _o = infos[k]
         args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
-        if name not in ("echo", "printf") or command.stdin:
+        if name not in ("echo", "printf") or command.stdin or name == "printf" and not _literal_format(args):
             return False
         if parts.substitution or parts.indirect or parts.positional or any(w.inner or w.expr for w in command.words):
             return False
@@ -1122,7 +1128,7 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
         if not name:
             return True
         if name in ("echo", "printf"):
-            if name == "printf" and args and args[0].text.startswith("-"):
+            if name == "printf" and not _literal_format(args):
                 return False
             if name == "echo" and any(w.text.startswith("-") and not re.fullmatch(r"-[neE]+", w.text)
                                       for w in args[:1]):

@@ -377,3 +377,24 @@ class SecondReviewTest(unittest.TestCase):
             script = f'echo "VERSION=1.2" >> "$GITHUB_ENV"\n{line}'
             with self.subTest(line=line):
                 self.assertEqual(severities(workflow(script)), [])
+
+
+class ThirdReviewTest(unittest.TestCase):
+    """The third review's way past `881326c`: `printf` given an expansion as its first argument takes the outsider's
+    `-vEOF` as an option and assigns the delimiter (in bash 5.2 the runner then set a variable from BODY)."""
+
+    def test_printf_with_an_expansion_for_its_format(self):
+        env = f"BODY: {BODY}\nTITLE: ${{{{ github.event.pull_request.title }}}}"
+        block = FirstReviewTest.BLOCK
+        for line in ('printf "$TITLE" "$BODY"', 'printf "$TITLE"', 'printf "${TITLE}x" y', "printf -v X '%s' y",
+                     "printf -- '%s' x"):
+            with self.subTest(line=line):
+                script = "EOF=$(openssl rand -hex 16)\n" + line + "\n" + block
+                self.assertNotEqual(severities(workflow(script, on="pull_request_target", env=env)), [], script)
+        inside = block.replace('echo "$BODY" >> "$GITHUB_ENV"', 'printf "$TITLE" "$BODY" >> "$GITHUB_ENV"')
+        self.assertNotEqual(severities(workflow(DD + "\n" + inside, on="pull_request_target", env=env)), [])
+
+    def test_printf_with_a_literal_format_still_holds(self):
+        script = DD + "\nprintf 'Saving %s\\n' \"$BODY\"\n" + FirstReviewTest.BLOCK.replace(
+            'echo "$BODY"', "printf '%s\\n' \"$BODY\"")
+        self.assertEqual(severities(workflow(script, on="pull_request_target")), [])
