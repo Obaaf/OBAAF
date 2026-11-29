@@ -846,10 +846,223 @@ def _names_runner_files(text: str) -> bool:
             or _names_file_context(text))
 
 
+# Flagship slice 2d.42 (#424, D-168): the runner's multi-line form of GITHUB_ENV, `NAME<<DELIMITER`, the value's
+# lines, then a line that is the delimiter, with a delimiter the step draws at random. The outsider's text is fixed
+# when the event starts the run, before the delimiter is drawn, so it holds a line equal to the delimiter only by a
+# chance of at most one in 2**64 for each of its lines; every line of it is then part of that one variable's value.
+# The commands taken as drawing it: at least 8 bytes from the kernel's random source, printed on one line in an
+# alphabet with no space, quote, backslash or line break (GNU `base64` breaks its lines at 76 characters, so at most
+# 57 bytes; `openssl rand -base64` at 64, so at most 48), and a version 4 UUID. GitHub's page on workflow commands
+# gave the `dd` form until 2023. Any other command (`$RANDOM`, `date +%s`, a digest of the run's number) is not.
+_DD_OPERANDS = ("if=/dev/urandom", "count=1")
+_DD_OPTIONAL = frozenset({"status=none", "2>/dev/null", "iflag=fullblock"})
+# A single `&` (a job sent to the background, whose writes may come between a block's), and a redirection with a
+# file descriptor's number or name before it, which the lexer reads as plain `>`/`>>` (`echo ... 2>> "$GITHUB_ENV"`
+# writes the opener's line to the log, not the file), unless it goes to a descriptor or to `/dev/null`.
+_BACKGROUND_RE = re.compile(r"(?<![&>|<])&(?![&>])")
+_FD_REDIRECT_RE = re.compile(r"(?<![\w$}])(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\s*>(?:>|\|)?(?!\s*&)(?!\s*/dev/null\b)")
+_DELIMITER_REF_RE = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})\Z")
+_WORD_IN_TEXT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# More delimiters than any script needs is read as none (each costs a pass over the script's commands).
+_MAX_DELIMITERS = 16
+
+
+def _random_delimiter_source(inner: str) -> bool:
+    """Whether a command substitution's script is one of the commands taken as drawing a delimiter at random (see
+    `_DD_OPERANDS`), written plainly: its words split on spaces, `|` between two of them."""
+    if any(mark in inner for mark in ("||", "&", ";", "`", "$", "\\", "'", '"', "\n", "\r")):
+        return False
+    text = re.sub(r"\s*\|\s*", " | ", " ".join(inner.split()))
+    text = re.sub(r"2>\s+/dev/null", "2>/dev/null", text)
+    match = re.fullmatch(r"openssl rand -hex ([0-9]{1,4})", text)
+    if match:
+        return 8 <= int(match.group(1)) <= 4096
+    match = re.fullmatch(r"openssl rand -base64 ([0-9]{1,2})", text)
+    if match:
+        return 8 <= int(match.group(1)) <= 48
+    if text in ("uuidgen", "uuidgen -r", "uuidgen --random", "cat /proc/sys/kernel/random/uuid"):
+        return True
+    parts = text.split(" | ")
+    if len(parts) != 2 or parts[1] != "base64":
+        return False
+    match = re.fullmatch(r"head -c ?([0-9]{1,2}) /dev/urandom", parts[0])
+    if match:
+        return 8 <= int(match.group(1)) <= 57
+    words = parts[0].split(" ")
+    if words[0] != "dd":
+        return False
+    operands = words[1:]
+    sizes = [w for w in operands if re.fullmatch(r"bs=[0-9]{1,2}", w)]
+    if len(sizes) != 1 or len(operands) != len(set(operands)) or any(
+            operands.count(each) != 1 for each in _DD_OPERANDS) or any(
+            w not in _DD_OPERANDS and w not in _DD_OPTIONAL and w not in sizes for w in operands):
+        return False
+    return 8 <= int(sizes[0][3:]) <= 57
+
+
+def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanced: bool, echo_line, content,
+                      assigned: dict, holding: set, set_otherwise: set) -> dict:
+    """The commands of a bash or sh script (`_runner_file_writes`'s `infos`) that write the runner's multi-line form
+    to GITHUB_ENV with a delimiter drawn at random (flagship slice 2d.42, D-168): {index: role}, where the role is
+    ("open", NAME), ("content",) or ("close", NAME) for a block written by one command for each line, and
+    ("group", NAME) for the closer of a `{ ...; }` group redirected as a whole, ("inside",) for that group's commands.
+
+    A delimiter is a variable the script sets once, by a plain assignment that is a command of its own at the top
+    of the script, to one command substitution of `_random_delimiter_source`, and reads nowhere but in its blocks'
+    first and last lines. A block's first line is `echo "NAME<<$DELIMITER"` (NAME not one `_line_kept_name` keeps),
+    its last `echo "$DELIMITER"`, both the builtin `echo` with no option (`echo_line`), and every command between
+    them writes a value's lines: `echo`, `printf` or `cat` of a here-document whose text is the outsider's
+    (`content` "written") or is vouched for ("clean"), with no command substitution, positional parameter or
+    indirect name. Each command of a block is at the top of the script (or directly inside its one group) and runs
+    after the one before it whatever their status (no `&&`, `||`, pipe or `&`), and, outside a group, appends to
+    GITHUB_ENV with `>>` and has no other redirection. Nothing is vouched for in a script that sends a job to the
+    background, redirects a numbered descriptor other than to a descriptor or `/dev/null`, sets `PATH`, runs `hash`,
+    or whose compound commands the lexer could not pair. Whether an earlier line written elsewhere leaves a line
+    open is the caller's (`other_written`)."""
+    if not balanced or _BACKGROUND_RE.search(script) or _FD_REDIRECT_RE.search(script):
+        return {}
+    if "PATH" in assigned or "PATH" in set_otherwise or any(info[1] == "hash" for info in infos):
+        return {}
+
+    def sequential(k: int) -> bool:
+        command = infos[k][0]
+        if command.piped or command.ended_by not in ("\n", ";", ""):
+            return False
+        return k == 0 or infos[k - 1][0].ended_by in ("\n", ";")
+
+    candidates: dict = {}           # a delimiter's name: the index of its assignment
+    refused: set = set()
+    for k, (command, name, _parts, _sets, _others) in enumerate(infos):
+        if name or len(command.words) != 1 or command.stdin or ctx.get(k) != (0, None) or not sequential(k):
+            continue
+        word = command.words[0]
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", word.text, re.S)
+        if word.redirect or not match:
+            continue
+        marked = _MARKED_RE.fullmatch(match.group(2))
+        if match.group(1) in candidates:
+            refused.add(match.group(1))
+        if marked and marked.group(1).startswith(("$(", "`")) and len(word.inner) == 1 \
+                and not marked.group(1).startswith("$((") and _random_delimiter_source(word.inner[0]):
+            candidates.setdefault(match.group(1), k)
+    candidates = {name: k for name, k in candidates.items() if name not in refused
+                  and len(assigned.get(name, ())) == 1 and name not in set_otherwise and name not in holding
+                  and name.upper() not in _SHELL_SET_NAMES and not name.upper().startswith(_SHELL_SET_PREFIXES)}
+    if not candidates or len(candidates) > _MAX_DELIMITERS:
+        return {}
+    # Each command's words, read once: a delimiter's every mention but its assignment, in any of them.
+    mentions: dict = {name: set() for name in candidates}
+    for k, (command, _n, _p, _s, _o) in enumerate(infos):
+        texts = [w.shown for w in command.words] + [w.text for w in command.words] + [
+            inner for w in command.words for inner in w.inner] + [text for _kind, text, _l in command.stdin]
+        for name in {word for text in texts for word in _WORD_IN_TEXT_RE.findall(text)} & candidates.keys():
+            if k != candidates[name]:
+                mentions[name].add(k)
+
+    def reference(part: str) -> str | None:
+        match = _DELIMITER_REF_RE.match(part)
+        return match and (match.group(1) or match.group(2))
+
+    def appends(k: int) -> bool:
+        """One redirection, `>>` to GITHUB_ENV, and no other word that names the runner's files."""
+        command = infos[k][0]
+        targets = [w for w in command.words if w.redirect]
+        return (len(targets) == 1 and targets[0].redirect_op == ">>" and _target(targets[0]) == "GITHUB_ENV"
+                and not any(_names_runner_files(w.text) or _names_runner_files(w.shown)
+                            for w in command.words if not w.redirect))
+
+    def value_line(k: int) -> bool:
+        command, name, parts, _s, _o = infos[k]
+        args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
+        if not (name in ("echo", "printf") and not command.stdin or name == "cat" and command.stdin and not args):
+            return False
+        if parts.substitution or parts.indirect or parts.positional or any(w.inner for w in command.words):
+            return False
+        if any(_names_runner_files(text) for _kind, text, _l in command.stdin):
+            return False
+        return content(k) in ("written", "clean")
+
+    def recognise(delimiters: set) -> tuple:
+        roles: dict = {}
+        used: dict = collections.defaultdict(set)
+
+        def opener(k: int):
+            pieces = echo_line(k) if infos[k][1] == "echo" else None
+            if pieces is None or len(pieces) != 3 or pieces[2] != "":
+                return None
+            match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)<<", pieces[0])
+            delimiter = reference(pieces[1])
+            if not match or delimiter not in delimiters or candidates[delimiter] > k or _line_kept_name(match.group(1)):
+                return None
+            return match.group(1), delimiter
+
+        def closes(k: int, delimiter: str) -> bool:
+            pieces = echo_line(k) if infos[k][1] == "echo" else None
+            return pieces is not None and len(pieces) == 3 and pieces[0] == "" and pieces[2] == "" \
+                and reference(pieces[1]) == delimiter
+
+        for closer, (token, opened, inner) in members.items():
+            command = infos[closer][0]
+            if token != "{" or ctx.get(closer) != (0, None) or not sequential(closer) or command.stdin:
+                continue
+            if len(command.words) != 2 or not appends(closer):
+                continue
+            if opened > 0 and infos[opened - 1][0].ended_by not in ("\n", ";"):
+                continue
+            seq = [m for m in inner if not (m == opened and len(infos[m][0].words) == 1)]
+            if len(seq) < 2 or any(ctx.get(m) != (1, "{") or any(w.redirect for w in infos[m][0].words)
+                                   or infos[m][0].piped or infos[m][0].ended_by not in ("\n", ";")
+                                   or m > opened and infos[m - 1][0].ended_by not in ("\n", ";") for m in seq):
+                continue
+            first = opener(seq[0])
+            if first is None or not closes(seq[-1], first[1]) or not all(value_line(m) for m in seq[1:-1]):
+                continue
+            roles[closer] = ("group", first[0])
+            for m in seq:
+                roles[m] = ("inside",)
+            if opened not in roles:
+                roles[opened] = ("inside",)
+            used[first[1]] |= {seq[0], seq[-1]}
+
+        block = None
+        for k in range(len(infos)):
+            if k in roles:
+                block = None
+                continue
+            plain = ctx.get(k) == (0, None) and sequential(k) and appends(k)
+            if block is not None:
+                name, delimiter, start, lines = block
+                if plain and closes(k, delimiter):
+                    roles[start] = ("open", name)
+                    roles[k] = ("close", name)
+                    for each in lines:
+                        roles[each] = ("content",)
+                    used[delimiter] |= {start, k}
+                    block = None
+                    continue
+                if plain and value_line(k):
+                    lines.append(k)
+                    continue
+                block = None
+            found = opener(k) if plain else None
+            if found is not None:
+                block = (found[0], found[1], k, [])
+        return roles, used
+
+    delimiters = set(candidates)
+    for _attempt in range(3):
+        roles, used = recognise(delimiters)
+        wrong = {name for name in delimiters if mentions[name] != used.get(name, set())}
+        if not wrong:
+            return roles
+        delimiters -= wrong
+    return {}                       # a delimiter dropped changed what another's blocks were: none is vouched for
+
+
 def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean: frozenset = frozenset(),
                         source: bool = False, path_in_env: bool = False,
                         opaque: bool = False, single_line: frozenset = frozenset(),
-                        loose: bool = True) -> RunnerFileWrite | None:
+                        loose: bool = True, delimit: bool = False) -> RunnerFileWrite | None:
     """What a bash or sh script writes to GITHUB_ENV or GITHUB_PATH of text an outsider can write. `held`: the
     step's environment variables that hold such text, as `env:` spells them; `every`: an `env:` written as one
     expression, so any variable may; `clean`: the step's other `env:` names, which the checker can vouch for;
@@ -1092,16 +1305,18 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # given one the checker cannot read (`read "$n"`, `mapfile -C ...`), which may be any of them.
     touched: set = set()
     setter_computed = False
-    if single_line:
+    if single_line or delimit:
+        # Flagship slice 2d.42: the same scan for a delimiter drawn at random (`delimiters` below), which may be
+        # set by any of these too; a name's other mentions are counted there.
         touch_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + "|".join(
-            sorted(map(re.escape, single_line), key=len, reverse=True)) + r")(?![A-Za-z0-9_])")
+            sorted(map(re.escape, single_line), key=len, reverse=True)) + r")(?![A-Za-z0-9_])") if single_line else None
         expansion_re = re.compile(r"\$\{?(?:" + "|".join(sorted(map(re.escape, single_line), key=len, reverse=True))
-                                  + r")(?![A-Za-z0-9_])")
+                                  + r")(?![A-Za-z0-9_])") if single_line else None
         for command, name, _p, _s, _o in infos:
             if name == "echo":
                 continue
             texts = [w.shown for w in command.words] + [text for _kind, text, _literal in command.stdin]
-            for text in texts:
+            for text in texts if touch_re is not None else ():
                 touched.update(touch_re.findall(expansion_re.sub("", text)))
             args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
             if name in ("read", "mapfile", "readarray", "getopts", "wait") and any(
@@ -1150,32 +1365,52 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # Each closer's opener, found in one pass with a stack, and what each group's commands print, gathered as the
     # pass goes (each command is read once, whatever the depth).
     group_result: dict = {}
-    stack: list = []            # [opener word, results so far]
+    stack: list = []            # [opener word, results so far, the commands directly inside, where it opened]
+    # Flagship slice 2d.42: for the runner's multi-line form, how many openers are round each command and the
+    # innermost (`(0, None)` at the top of the script), and for each closer its opener, where it opened and the
+    # commands directly inside; `balanced` is false where
+    # a closer matched no opener or an opener was left open, after which no command's place is vouched for.
+    ctx: dict = {}
+    members: dict = {}
+    balanced = True
     for k, (command, name, _p, _s, _o) in enumerate(infos):
         words = command.words
         if id(command) in array_words:
             if stack:
                 stack[-1][1].add(inside(k))     # also a subshell's command, which would print what it prints
+                stack[-1][2].append(k)
+            ctx[k] = (len(stack), stack[-1][0] if stack else None)
             continue
         first = words[0].text if words and plain(words[0]) else ""
         if first in _OPENERS:
             want = _OPENERS[first]
             if stack and (stack[-1][0] == want or stack[-1][0] in (want if isinstance(want, tuple) else ())):
-                _token, results = stack.pop()
+                token, results, inner, opened = stack.pop()
                 group_result[k] = ("written" if "written" in results else
                                    "unresolved" if "unresolved" in results else "clean")
+                members[k] = (token, opened, inner)
                 if stack:
                     stack[-1][1].add(group_result[k])
+                    stack[-1][2].append(k)
             else:
                 stack = []
+                balanced = False
+            ctx[k] = (len(stack), stack[-1][0] if stack else None)
             continue
         tokens = [w.text for w in words[:_command_name(words)[1]] if plain(w) and w.text in _LEADING_WORDS] + (
             [name] if name in ("for", "select", "case") else [])
         for token in tokens:
             if token in _OPENING:
-                stack.append([token, set()])
+                stack.append([token, set(), [], k])
+        ctx[k] = (len(stack), stack[-1][0] if stack else None)
         if stack and k not in group_result:
             stack[-1][1].add(inside(k))
+            stack[-1][2].append(k)
+    balanced = balanced and not stack
+
+    blocks = _delimited_blocks(script, infos, ctx, members, balanced, echo_line, content, assigned, holding,
+                               set_otherwise) \
+        if delimit and not (opaque or every or source or path_in_env or setter_computed) else {}
 
     unread: list = []
     written_files: set = set()
@@ -1184,6 +1419,16 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     other_written = False           # a "written" write that is not such a line, or a write to GITHUB_ENV that may
                                     # leave its line open for the next (any but a literal `echo_line`)
     for k, (command, name, parts, _sets, _others) in enumerate(infos):
+        role = blocks.get(k)
+        if role is not None:
+            # Flagship slice 2d.42: a command of the runner's multi-line form with a delimiter drawn at random
+            # (`_delimited_blocks`), read with its block: what it writes is part of one variable's value.
+            if role[0] == "content" and content(k) == "written" or role[0] == "group" \
+                    and group_result.get(k) == "written":
+                written_files.add("GITHUB_ENV")
+            if role[0] in ("close", "group"):
+                lines.add(role[1])
+            continue
         if any(_names_runner_files(text) for _kind, text, _literal in command.stdin):
             unread.append("a here-document or here-string names the runner's files")
             unread_files |= _SINK_FILES
@@ -2374,8 +2619,11 @@ class WorkflowRules:
                 vouch = (self._STOCK_SHELL_RE.match(given) and not self._earlier_sets_variables(job, step)
                          and not self._earlier_names_runner_files(job, step) and job.raw.get("container") is None)
                 single_line = self._line_free_names(scopes, held_names, step) if vouch else frozenset()
+                # Flagship slice 2d.42: the runner's multi-line form with a delimiter drawn at random is read on the
+                # same terms, and not where an `env` sets `PATH`, which decides what the drawing command runs.
+                delimit = bool(vouch) and not any(str(k).strip().upper() == "PATH" for scope in scopes for k in scope)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
-                                            single_line, False)
+                                            single_line, False, delimit)
             if shells - {"bash", "sh"} and (held_names or every or source) and (
                     self._RUNNER_FILE_TEXT_RE.search(_squeeze(script)) or path_in_env) \
                     and (found is None or found.state != "written"):

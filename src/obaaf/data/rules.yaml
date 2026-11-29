@@ -1242,15 +1242,34 @@ rules:
       where an unquoted expansion meets a script that names `IFS` or `shopt`, where a label of the job names Windows (then "cannot
       tell"), and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`), names it in
       a step any of whose texts names a way to write the runner's files (`core.addPath` included), uses a
-      local action, or, in a job a privileged event or `workflow_call` starts, names it at all.
+      local action, or, in a job a privileged event or `workflow_call` starts, names it at all. Not a finding
+      either (slice 2d.42): the runner's multi-line form with a delimiter the step draws at random, on the
+      same terms for the step, its shell, the earlier and the later steps and `NAME`. The delimiter is a
+      variable set once, by an assignment on a line of its own at the top of the script before the block, to
+      a command that prints at least 8 random bytes on one line (`$(dd if=/dev/urandom bs=N count=1
+      status=none | base64)` with N from 8 to 57, `head -c N /dev/urandom | base64`, `openssl rand -hex N`
+      with N of at least 8, `openssl rand -base64 N` with N from 8 to 48, `uuidgen`,
+      `cat /proc/sys/kernel/random/uuid`), and read nowhere but in the block's first line, `echo
+      "NAME<<$DELIMITER"`, and its last, `echo "$DELIMITER"`; every command between them is `echo`, `printf`
+      or a here-document of `cat` of the text or of text the checker vouches for, with no command
+      substitution. Each line of the block appends to GITHUB_ENV with `>>` and nothing else, or the block is
+      one `{ ...; }` group so redirected, and each runs after the one before whatever its status (no `&&`,
+      `||`, pipe or `&`, and outside any `if` or loop). The text was fixed when the event started the run,
+      before the delimiter was drawn, so no line of it ends the value. It stays a finding where the
+      delimiter is fixed text or drawn otherwise (`$RANDOM`, `date +%s`), where the script sends a job to the
+      background, redirects a numbered descriptor other than to a descriptor or `/dev/null` (the checker
+      reads `2>>` as `>>`), sets `PATH` (or an `env` does) or runs `hash`.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same
       expression in its own `env:` (`env: TITLE: ${{ github.event.pull_request.title }}`) and read it there
       quoted (`"$TITLE"`). Never put a folder whose name such text gives on PATH. A branch's or a
       repository's name may be written as one line, `echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"`, with
       `HEAD_REF: ${{ github.head_ref }}` in the step's `env` and nothing else written there; a later step then
-      reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. If what is written is not that text (the checker
-      said it cannot tell), accept the finding and say why.
+      reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. Other text may be written in the runner's
+      multi-line form with a delimiter drawn in the same step, `EOF=$(dd if=/dev/urandom bs=15 count=1
+      status=none | base64)`, then `echo "NOTES<<$EOF"`, `echo "$TEXT"` and `echo "$EOF"`, each appended to
+      GITHUB_ENV with `>>`. If what is written is not that text (the checker said it cannot tell), accept the
+      finding and say why.
 
   # The checker's own configuration. A declaration that tells the checker which rules a job gets
   # is a control like any other: one that does nothing is reported, never dropped without a word.
