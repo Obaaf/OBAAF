@@ -14,6 +14,7 @@ The grammar and the values are GitHub's own expression implementation's (actions
 these workflows has been run on GitHub.
 """
 
+import json
 import random
 import time
 import unittest
@@ -134,14 +135,17 @@ class ValueBodyTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- a property test against GitHub's values
-# A small evaluator with the semantics of actions/languageservices' evaluator.ts for the operators that decide
-# what a value is made of: `&&` gives the first falsy operand or the last, `||` the first truthy or the last, a
-# comparison and `!` true or false, `contains`/`startsWith`/`endsWith` true or false, `format` its arguments'
-# text, `case` the value after the first predicate that is true (a predicate that is not a boolean is an
-# error), a field of anything but an object null. Each context holds a marker text, an object holding one, or a
-# falsy value; whenever a marker is in the result, the reference must be one `value_body` keeps.
+# A small evaluator with the semantics of actions/languageservices' evaluator.ts for what decides what a value is
+# made of: `&&` gives the first falsy operand (null, false, 0, NaN, '') or the last, `||` the first truthy or the
+# last, a comparison and `!` true or false, `contains`/`startsWith`/`endsWith` true or false, `format`, `join` and
+# `toJSON` their arguments' text, `fromJSON` what its text holds (an error where it is not JSON), `case` the value
+# after the first predicate that is true (a predicate that is not a boolean is an error), a field of anything but
+# an object null. Each leaf is its own context, so each reference is checked on its own; a context holds a marker
+# text, an object, an array or JSON text holding one, or a falsy value. The text is written with only the
+# parentheses GitHub's precedence needs (and some more), so a reader with another precedence reads another tree.
+# Whenever a marker is in the result, its reference must be one `value_body` keeps.
 
-CONTEXTS = ["aa", "bb", "cc", "dd"]
+_PREC = {"or": 1, "and": 2, "eq": 3, "cmp": 4, "not": 5}
 
 
 class _Error(Exception):
@@ -160,62 +164,73 @@ def _text(v):
         return "true"
     if v is False:
         return "false"
-    if isinstance(v, dict):
-        return "{" + ",".join(f"{k}:{_text(x)}" for k, x in v.items()) + "}"   # stands in for toJSON's text
+    if isinstance(v, (dict, list)):
+        return json.dumps(v)
     return str(v)
 
 
-def _gen(rng, depth):
-    if depth <= 0 or rng.random() < 0.25:
-        pick = rng.random()
-        if pick < 0.5:
-            name = rng.choice(CONTEXTS)
-            return ("ctx", name, rng.random() < 0.3)                      # with `.f` after it
-        if pick < 0.7:
-            return ("lit", rng.choice(["'x'", "''", "true", "false", "null", "0", "1"]))
-        return ("lit", "'y'")
-    kind = rng.choice(["or", "and", "cmp", "not", "fn", "fmt", "case", "group", "field"])
+def _gen(rng, depth, names):
+    if depth <= 0 or rng.random() < 0.2:
+        if rng.random() < 0.6:
+            names.append(f"c{len(names)}")
+            return ("ctx", names[-1], rng.random() < 0.3)               # with `.f` after it
+        return ("lit", rng.choice(["'x'", "''", "true", "false", "null", "0", "1", "'y'", "NaN"]))
+    kind = rng.choice(["or", "and", "eq", "cmp", "not", "fn", "fmt", "case", "field", "json", "join", "tojson"])
     if kind in ("or", "and"):
-        return (kind, [_gen(rng, depth - 1) for _ in range(rng.randint(2, 3))])
+        return (kind, [_gen(rng, depth - 1, names) for _ in range(rng.randint(2, 3))])
+    if kind == "eq":
+        return ("eq", rng.choice(["==", "!="]), _gen(rng, depth - 1, names), _gen(rng, depth - 1, names))
     if kind == "cmp":
-        return ("cmp", rng.choice(["==", "!=", "<", "<=", ">", ">="]), _gen(rng, depth - 1), _gen(rng, depth - 1))
+        return ("cmp", rng.choice(["<", "<=", ">", ">="]), _gen(rng, depth - 1, names), _gen(rng, depth - 1, names))
     if kind == "not":
-        return ("not", _gen(rng, depth - 1))
+        return ("not", _gen(rng, depth - 1, names))
     if kind == "fn":
-        return ("fn", rng.choice(["contains", "startsWith", "endsWith"]), _gen(rng, depth - 1), _gen(rng, depth - 1))
+        return ("fn", rng.choice(["contains", "startsWith", "ENDSWITH"]), _gen(rng, depth - 1, names),
+                _gen(rng, depth - 1, names))
     if kind == "fmt":
-        return ("fmt", [_gen(rng, depth - 1) for _ in range(rng.randint(1, 2))])
+        return ("fmt", [_gen(rng, depth - 1, names) for _ in range(rng.randint(1, 2))])
     if kind == "case":
-        return ("case", _gen(rng, depth - 1), _gen(rng, depth - 1), _gen(rng, depth - 1))
-    if kind == "field":
-        return ("field", _gen(rng, depth - 1))
-    return ("group", _gen(rng, depth - 1))
+        return ("case", _gen(rng, depth - 1, names), _gen(rng, depth - 1, names), _gen(rng, depth - 1, names))
+    if kind in ("field", "json", "join", "tojson"):
+        return (kind, _gen(rng, depth - 1, names))
+    raise AssertionError(kind)
 
 
 def _render(node, rng):
+    """(text, precedence): 6 for what may be indexed (a context, a call, a group), 7 for a literal."""
     sp = lambda: rng.choice(["", " ", "  ", "\t", "\n"])           # noqa: E731
+
+    def wrap(child, needed):
+        text, prec = _render(child, rng)
+        if prec < needed or rng.random() < 0.1:
+            return "(" + sp() + text + sp() + ")"
+        return text
+
     kind = node[0]
     if kind == "ctx":
-        return node[1] + (".f" if node[2] else "")
+        return node[1] + (".f" if node[2] else ""), 6
     if kind == "lit":
-        return node[1]
+        return node[1], 7
     if kind in ("or", "and"):
         op = "||" if kind == "or" else "&&"
-        return "(" + (sp() + op + sp()).join(_render(n, rng) for n in node[1]) + ")"
-    if kind == "cmp":
-        return "(" + _render(node[2], rng) + sp() + node[1] + sp() + _render(node[3], rng) + ")"
+        return (sp() + op + sp()).join(wrap(n, _PREC[kind] + 1) for n in node[1]), _PREC[kind]
+    if kind in ("eq", "cmp"):
+        p = _PREC[kind]
+        return wrap(node[2], p) + sp() + node[1] + sp() + wrap(node[3], p + 1), p
     if kind == "not":
-        return "!" + sp() + "(" + _render(node[1], rng) + ")"
+        return "!" + sp() + wrap(node[1], 5), 5
     if kind == "fn":
-        return node[1] + "(" + _render(node[2], rng) + "," + sp() + _render(node[3], rng) + ")"
+        return node[1] + "(" + _render(node[2], rng)[0] + "," + sp() + _render(node[3], rng)[0] + ")", 6
     if kind == "fmt":
         return "format('" + "".join("{%d}" % n for n in range(len(node[1]))) + "', " + \
-            ", ".join(_render(n, rng) for n in node[1]) + ")"
+            ", ".join(_render(n, rng)[0] for n in node[1]) + ")", 6
     if kind == "case":
-        return "case(" + _render(node[1], rng) + ", " + _render(node[2], rng) + ", " + _render(node[3], rng) + ")"
+        return "case(" + ", ".join(_render(n, rng)[0] for n in node[1:]) + ")", 6
     if kind == "field":
-        return "(" + _render(node[1], rng) + ").f"
-    return "(" + _render(node[1], rng) + ")"
+        text, prec = _render(node[1], rng)
+        return (text if prec == 6 else "(" + text + ")") + ".f", 6
+    name = {"json": "fromJSON", "join": "join", "tojson": "toJSON"}[kind]
+    return name + "(" + _render(node[1], rng)[0] + ")", 6
 
 
 def _eval(node, values):
@@ -226,7 +241,8 @@ def _eval(node, values):
             return v.get("f") if isinstance(v, dict) else None
         return v
     if kind == "lit":
-        return {"'x'": "x", "''": "", "true": True, "false": False, "null": None, "0": 0, "1": 1, "'y'": "y"}[node[1]]
+        return {"'x'": "x", "''": "", "true": True, "false": False, "null": None, "0": 0, "1": 1, "'y'": "y",
+                "NaN": float("nan")}[node[1]]
     if kind == "or":
         for n in node[1]:
             r = _eval(n, values)
@@ -239,9 +255,9 @@ def _eval(node, values):
             if _falsy(r):
                 return r
         return r
-    if kind in ("cmp", "fn"):
-        _eval(node[2], values), _eval(node[3], values)
-        return random.choice([True, False])          # its value is true or false whatever the operands
+    if kind in ("eq", "cmp", "fn"):
+        left, right = _text(_eval(node[2], values)), _text(_eval(node[3], values))
+        return (left.lower() == right.lower()) != (node[1] == "!=") if kind == "eq" else left < right
     if kind == "not":
         return _falsy(_eval(node[1], values))
     if kind == "fmt":
@@ -251,10 +267,17 @@ def _eval(node, values):
         if not isinstance(p, bool):
             raise _Error("a predicate that is not true or false")
         return _eval(node[2], values) if p else _eval(node[3], values)
+    v = _eval(node[1], values)
     if kind == "field":
-        v = _eval(node[1], values)
         return v.get("f") if isinstance(v, dict) else None
-    return _eval(node[1], values)
+    if kind == "json":
+        try:
+            return json.loads(_text(v))
+        except ValueError:
+            raise _Error("not JSON") from None
+    if kind == "join":
+        return ",".join(_text(x) for x in v) if isinstance(v, list) else _text(v)
+    return json.dumps(v)                         # toJSON
 
 
 class ValuePropertyTest(unittest.TestCase):
@@ -262,29 +285,50 @@ class ValuePropertyTest(unittest.TestCase):
         rng = random.Random(2037)
         checked = 0
         for _ in range(4000):
-            tree = _gen(rng, rng.randint(1, 5))
-            body = _render(tree, rng)
-            kept_roots = {ref.path[0].value for ref in expr.refs(expr.value_body(body))}
+            names: list = []
+            tree = _gen(rng, rng.randint(1, 5), names)
+            body = _render(tree, rng)[0]
+            kept_names = {ref.path[0].value for ref in expr.refs(expr.value_body(body))}
             for _ in range(6):
                 values = {}
-                for name in CONTEXTS:
+                for name in names:
                     marker = f"<{name}>"
-                    values[name] = rng.choice([marker, "", None, 0, False, True, {"f": marker}, {"f": ""}])
+                    values[name] = rng.choice([marker, "", None, 0, 1, "0", False, True, {"f": marker}, {"f": ""},
+                                               [marker], json.dumps(marker), json.dumps({"f": marker})])
                 try:
                     result = _eval(tree, values)
                 except _Error:
                     continue
                 shown = _text(result)
-                for name in CONTEXTS:
+                for name in names:
                     if f"<{name}>" in shown:
                         checked += 1
-                        self.assertIn(name, kept_roots, f"{body!r} gave {shown!r} with {values!r}")
-        self.assertGreater(checked, 500)
+                        self.assertIn(name, kept_names, f"{body!r} gave {shown!r} with {values!r}")
+        self.assertGreater(checked, 1000)
+
+    def test_a_reader_with_another_precedence_is_caught(self):
+        # The test above would pass a reader that swaps `&&` and `||`; check that it does not.
+        original = expr._ValueParser.expression
+
+        def swapped(parser):
+            parser.depth += 1
+            try:
+                return parser.logical("&&", lambda: parser.logical("||", parser.equality))
+            finally:
+                parser.depth -= 1
+        expr._ValueParser.expression = swapped
+        expr.value_body.cache_clear()
+        try:
+            with self.assertRaises(AssertionError):
+                self.test_no_reference_whose_text_reaches_the_value_is_put_out()
+        finally:
+            expr._ValueParser.expression = original
+            expr.value_body.cache_clear()
 
     def test_what_is_left_is_read_again_the_same_way(self):
         rng = random.Random(7)
         for _ in range(2000):
-            body = _render(_gen(rng, rng.randint(1, 5)), rng)
+            body = _render(_gen(rng, rng.randint(1, 5), []), rng)[0]
             rewritten = expr.value_body(body)
             # What is left is an expression the reader takes again, with no more references to put out.
             self.assertEqual(kept(rewritten), kept(body))

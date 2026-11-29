@@ -408,9 +408,14 @@ rules:
       what the jobs of the repository that call it hand them, their matrix's values and the outputs of
       the jobs they need included, to three levels), an action's `outputs` read in the job, the inputs of
       other actions (since slice 2d.4b2 a local composite action's steps are read with its inputs put in), a `with:`
-      written as one expression, and the `env` of a `parallel` group. It does not work out whether an
-      expression gives text or only true or false, so `contains(github.event.issue.title, 'bug')` is
-      reported too; an acceptance of it names the expression. A matrix that holds one outsider-written
+      written as one expression, and the `env` of a `parallel` group. Since slice 2d.37 a field an
+      expression reads only to compare or test is not expanded: a comparison (`==`, `!=`, `<`, `<=`, `>`,
+      `>=`), `!`, `contains`, `startsWith`, `endsWith`, the status functions, every operand of `&&` but its
+      last (it gives text only when it is empty) and `case`'s predicates give no text, read with GitHub's
+      own precedence, so `startsWith(github.head_ref, 'x') && 'a' || 'b'` is not reported, in a script or in
+      an `env`, matrix, input or output value it reaches; an expression that reader does not take whole is
+      read as written. The finding's expressions are as written, so an acceptance names the expression. A
+      matrix that holds one outsider-written
       field makes every `matrix` reference count. The text becomes part of the script before the shell
       runs, so it can run commands. This is how the Nx compromise began.
     fix: >-
