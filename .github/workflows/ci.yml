@@ -743,6 +743,8 @@ jobs:
       - name: Write an outsider's text in the multi-line form with a delimiter drawn at random
         shell: bash
         run: |
+          # One redirection for each line, as the checker's first form reads it (shellcheck's SC2129 suggests a group).
+          # shellcheck disable=SC2129
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           TEXT=$'first line\nPREMISE_DLM_INJ=1\nPREMISE_DLM_B<<EOF\nEOF\n\nBASH_ENV=/tmp/premise\nlast line'
           echo "PREMISE_DLM<<$EOF" >> "$GITHUB_ENV"

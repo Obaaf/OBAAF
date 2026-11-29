@@ -4,6 +4,19 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The runner's multi-line form with a delimiter drawn at random is no longer a high
+
+Slice 2d.42, #424; decision D-168, proposed. OBAAF-GHA-028 reports an outsider's text that a step writes to GITHUB_ENV, because a line break in it can set any variable for the later steps. It also reported the runner's own multi-line form, `echo "NOTES<<$EOF"`, the text, then `echo "$EOF"`, where the step draws `EOF` at random (`EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)`). GitHub's page on workflow commands warns that the delimiter must not occur on a line of its own within the value, and a delimiter drawn at random is the common way to meet that warning for text the step does not control. The text was fixed when the event started the run, before the delimiter existed, so no line of it can end the value: every line is part of `NOTES`.
+
+- **Now** such a block is not a finding, on the terms slice 2d.41 sets for the step, its shell, the earlier and the later steps and `NOTES`, where all of these hold:
+  - the delimiter is set once, by an assignment on a line of its own at the top of the script before the block, to `dd if=/dev/urandom bs=N count=1 | base64` or `head -c N /dev/urandom | base64` (N from 8 to 57), `openssl rand -hex N` (N of at least 8), `openssl rand -base64 N` (8 to 48), `uuidgen` or `cat /proc/sys/kernel/random/uuid`;
+  - the script reads it only in the block's first line, `echo "NOTES<<$EOF"`, and its last, `echo "$EOF"`;
+  - every command between is `echo`, `printf` or a here-document of `cat` of the text, with no command substitution;
+  - each line appends to GITHUB_ENV with `>>` and nothing else, or the block is one `{ ...; }` group so redirected, and each line runs after the one before whatever its status.
+- **It is still reported** where the delimiter is fixed text or drawn otherwise (`$RANDOM`, `date +%s`), where the script sends a job to the background, redirects a numbered descriptor other than to a descriptor or `/dev/null`, sets `PATH` (or an `env` does) or runs `hash`, and in every case 2d.41 still reports.
+- **A gate can go green.** Such a finding is gone, and a baseline entry that accepted one no longer matches.
+- **New CI job:** "Runner premise: the multi-line form with a delimiter drawn at random", on Linux, macOS and Windows (advisory).
+
 ### A branch's name written to GITHUB_ENV after a literal `NAME=` is no longer a high
 
 Slice 2d.41, #424; decision D-167, proposed. OBAAF-GHA-028 reports an outsider's text that a step writes to GITHUB_ENV, because a line break in it can set any variable for the later steps. It reported every such field, so `env: HEAD_REF: ${{ github.head_ref }}` with `echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"`, the form OBAAF-GHA-010's fix and zizmor's advice lead to, was a high on `pull_request` that could only be accepted.

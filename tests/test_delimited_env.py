@@ -5,9 +5,10 @@ outsider set any variable for the later steps (`BASH_ENV`, `LD_PRELOAD`). The ru
 `NAME<<DELIMITER`, the value's lines, then a line that is the delimiter, is safe for such text when the step draws
 the delimiter at random: the outsider's text was fixed when the event started the run, before the delimiter
 existed, so no line of it can be the delimiter, and every line of it is part of NAME's value. GitHub's page on
-workflow commands gave this form (`EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)`) until 2023, and
-the runner's parser names it. Before this slice it was a high an adopter could only accept. Each test below that
-keeps the finding names the guard that keeps it.
+workflow commands shows the form with a fixed `EOF` and warns that the delimiter must not occur on a line of its own
+within the value; a delimiter drawn at random (`EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)`)
+is the common way to meet that warning for text the step does not control. Before this slice it was a high an
+adopter could only accept. Each test below that keeps the finding names the guard that keeps it.
 """
 
 import unittest

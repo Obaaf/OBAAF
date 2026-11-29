@@ -853,7 +853,8 @@ def _names_runner_files(text: str) -> bool:
 # The commands taken as drawing it: at least 8 bytes from the kernel's random source, printed on one line in an
 # alphabet with no space, quote, backslash or line break (GNU `base64` breaks its lines at 76 characters, so at most
 # 57 bytes; `openssl rand -base64` at 64, so at most 48), and a version 4 UUID. GitHub's page on workflow commands
-# gave the `dd` form until 2023. Any other command (`$RANDOM`, `date +%s`, a digest of the run's number) is not.
+# warns that the delimiter must not occur on a line of its own within the value. Any other command (`$RANDOM`,
+# `date +%s`, a digest of the run's number) is not taken.
 _DD_OPERANDS = ("if=/dev/urandom", "count=1")
 _DD_OPTIONAL = frozenset({"status=none", "2>/dev/null", "iflag=fullblock"})
 # A single `&` (a job sent to the background, whose writes may come between a block's), and a redirection with a
