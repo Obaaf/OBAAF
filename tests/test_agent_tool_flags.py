@@ -463,9 +463,14 @@ class ReviewCasesTest(unittest.TestCase):
 
     def test_a_matrix_command_and_another_shell_are_cannot_tell(self):
         matrix = ("on: push\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
-                  "    strategy:\n      matrix:\n        cmd: ['claude -p x']\n    steps:\n"
+                  "    strategy:\n      matrix:\n        cmd: ['claude -p x', '${{ inputs.c }}']\n    steps:\n"
                   "      - run: ${{ matrix.cmd }}\n")
         self.assertEqual(kinds(check(matrix)), ["command-computed"])
+        # Slice 2d.34 (D-160): where every row's value is a text, the rule reads each row's command, so `claude -p x`
+        # alone is no finding (it was "cannot tell") and a warned option in it is the finding it gets written out.
+        known = matrix.replace(", '${{ inputs.c }}'", "")
+        self.assertEqual(kinds(check(known)), [])
+        self.assertEqual(kinds(check(known.replace("'claude -p x'", f"'claude -p x {self.DSP}'"))), ["command-option"])
         pwsh = ("on: push\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n"
                 "      - run: claude -p x @flags\n")
         self.assertEqual(kinds(check(pwsh)), ["command-computed"])
@@ -664,9 +669,11 @@ class SecondReviewCasesTest(unittest.TestCase):
                  f"      - shell: claude {self.DSP} -p {{0}}\n        run: review\n")
         self.assertEqual(kinds(check(shell)), ["command-option"])
         include = ("on: push\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
-                   "    strategy:\n      matrix:\n        include: [{c: 'claude -p x'}]\n    steps:\n"
-                   "      - run: ${{ matrix.c }}\n")
+                   "    strategy:\n      matrix:\n        include: [{c: 'claude -p x'}, {c: '${{ inputs.c }}'}]\n"
+                   "    steps:\n      - run: ${{ matrix.c }}\n")
         self.assertEqual(kinds(check(include)), ["command-computed"])
+        # Slice 2d.34 (D-160): an `include` whose every value is a text is read row by row.
+        self.assertEqual(kinds(check(include.replace(", {c: '${{ inputs.c }}'}", ""))), [])
         env = ("on: push\npermissions: {contents: read}\nenv: {FLAGS: --model}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
                "    steps:\n      - env: ${{ fromJSON(vars.E) }}\n        run: claude -p x $FLAGS\n")
         self.assertEqual(kinds(check(env)), ["command-computed"])

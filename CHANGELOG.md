@@ -4,6 +4,17 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### OBAAF-GHA-026 reads the `${{ }}` of literals and of the job's matrix that the lanes work out
+
+Slice 2d.34, #441 (its first item); decision D-160, proposed. Slice 2d.32 made the lanes work out each `${{ }}` the checker knows a text for without `env`, but OBAAF-GHA-026 still read a command line as written. So `claude ${{ matrix.flags }} -p x` with `flags: [--dangerously-skip-permissions]` was its medium "cannot tell", and its message called `${{ matrix.flags }}` a word the checker cannot read, where the lanes read the job as an agent job; a harmless value was "cannot tell" too.
+
+- **The rule now reads each reading on its own** where every value of every expression is a text (literals, `fromJSON` of strict JSON, the job's matrix written out in the file, one combination at a time) and at most one line of the script has several readings: a warned option a value gives is the high finding it gets written out, and a harmless value is no finding. That holds in a `run` in any shell, a github-script script, the egress action's command, and the step's other inputs, `env` values and `docker://` arguments.
+- **Where an expression leaves a value unknown** (`${{ inputs.f || '--yolo' }}`, `format('--{0}', inputs.mode)`, a key written as one expression, text strict JSON refuses given to `fromJSON`), the text as written is still read beside the readings: an option a known value gives is found, and the rest stays "cannot tell". As before: a script with several lines of several readings each, an expression that reads `env`, a matrix with `exclude`, and past the bounds (64 readings and 64,000 characters for a text, 1,000,000 for a workflow).
+- **A matrix key or object field written with `ı` or `ſ`**, which .NET's comparison folds onto `I` and `S`, also counts for the ASCII key it folds onto: `${{ matrix.tools }} -p x` with `toolſ: [claude]` is now an agent job, by the lanes too.
+- **A gate can go red**: a `command-computed` medium can become a `command-option` high, and a baseline entry that accepted the medium then no longer matches. It can also go green where a medium is gone.
+
+On this repository and on the first adopter, text, JSON, SARIF, `--summary` and `--lanes` are byte-identical with `flagship` `88d07dc`. **Not changed:** an `env` value put in through `$NAME` (`F: ${{ matrix.f }}` with `claude $F`), an agent action's options input (`claude_args: ${{ matrix.args }}`) and its settings, which are still read as written.
+
 ### A repository script run from another folder no longer hides an agent
 
 Slice 2d.33, #434 (the GitHub part of its third point); decision D-159, proposed. The lanes read a repository script a step runs for an agent, but a relative path only from the repository's root. So `run: ./run.sh` with `working-directory: sub`, or `run: cd sub && ./run.sh`, with `claude -p x` in `sub/run.sh`, left its job, on `pull_request_target` with a model key, `trusted (default)` with no agent rule.
