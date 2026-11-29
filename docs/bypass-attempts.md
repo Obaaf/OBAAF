@@ -3630,6 +3630,7 @@ Slice 2d.41 (#424; D-167). OBAAF-GHA-028 no longer reports a step whose every wr
 | Pass | Head | Blocking | Found |
 | --- | --- | --- | --- |
 | 1 | `6e4aa533` | 6 | See the list below the table. Not blocking: the later steps were read again for each step that asked, so 900 steps took 64 s against the base's 10 s, and 1,800 steps took 123 s against 11 s. The kept-name list lacks names such as `CLASSPATH`, `KUBECONFIG` and `AWS_CONFIG_FILE`, which D-167 states as a limit. The premise job is advisory and shows no lone carriage return. |
+| 2 | `040b843d` | 4 | All six of pass 1 fixed (the PowerShell case is now a medium, as for a Windows job alone); cost back to the base's (900 steps 9.95 s against 10.1 s). Got past: a script that sets the variable where the assignment reader does not look (`printf -vHEAD_REF '%s' "$TITLE"`, `read -r -d '' 'HEAD_REF[0]' <<< "$TITLE"`, a `mapfile -C` callback; verified in bash 5.2); a later step with `env: DEST: ${{ github.path }}` and `run: echo "$BRANCH" >> "$DEST"`, or github-script with `env: K: BRANCH` and `core.addPath(process.env[process.env.K])`; a `shell:` of `bash -i {0}` or `bash -c "shopt -s ext""glob; . {0}"`. D-167's PowerShell sentence claimed every runner, where the code reads the labels (a self-hosted or computed label is read as bash; no exploit, since PowerShell's `$HEAD_REF` reads no variable). Not blocking: past the 20,000-value limit a later step's `${{ env.BRANCH }}` was missed. |
 
 Pass 1's six blocking findings:
 
@@ -3658,3 +3659,11 @@ Pass 1's six blocking findings:
 - a "set" in a step that may run in PowerShell is "cannot tell";
 - the later steps are read once for each job (`_later_index`), and a test holds the work to the number of steps;
 - the reviewer's names were added to the kept list.
+
+**Fixed after pass 2**, each a test in `SecondReviewTest`:
+
+- a name any command but `echo` names as a word other than its expansion, an option's attached value included, is not vouched for, and neither is any name where a `read`, `mapfile`, `readarray`, `getopts` or `wait` is given a word the checker cannot read or a callback;
+- a later step counts every word it holds where any of its texts names a way to write the runner's files;
+- an unquoted expansion counts only under no `shell:` or GitHub's own forms of bash and sh;
+- past the node limit a later step is taken to read `env`;
+- D-167's PowerShell sentence says what the code reads.

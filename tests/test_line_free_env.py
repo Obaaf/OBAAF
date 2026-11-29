@@ -287,6 +287,55 @@ class ReviewTest(unittest.TestCase):
         self.assertLess(large, 6 * small, (small, large))
 
 
+class SecondReviewTest(unittest.TestCase):
+    """The ways past the second head (040b843) that the review's second pass found."""
+
+    def test_a_script_that_sets_the_variable_by_its_name(self):
+        env = f"HEAD_REF: {HEAD_REF}\nTITLE: {TITLE}"
+        for before in ('[ -n "$HEAD_REF" ] || printf -vHEAD_REF \'%s\' "$TITLE"',
+                       "read -r -d '' 'HEAD_REF[0]' <<< \"$TITLE\" || true",
+                       "read -raHEAD_REF <<< \"$TITLE\"",
+                       "mapfile -c 1 -C 'printf -v HEAD_REF \"%s%s%s\" \"$HEAD_REF\"' arr <<< \"$TITLE\"",
+                       'n=HEAD_REF; read -r "$n" <<< "$TITLE"', 'n=x; read -r "$n" <<< "$TITLE"',
+                       "mapfile -C f arr <<< \"$TITLE\"", 'wait -p "$n"'):
+            with self.subTest(before=before):
+                self.assertEqual(severities(workflow(f"{before}\n{SAFE}", env=env)), ["high"])
+        # Reading it, or setting another variable by a name written out, leaves it alone.
+        for before in ('[ -n "$HEAD_REF" ] || exit 1', "read -r line < /dev/null || true", 'echo "x HEAD_REF y"'):
+            with self.subTest(before=before):
+                self.assertEqual(severities(workflow(f"{before}\n{SAFE}", env=env)), [])
+
+    def test_a_later_step_whose_env_names_the_runners_files(self):
+        later = workflow(SAFE).replace("      - name: Use it\n        run: |\n          echo done\n",
+                                       "      - name: Use it\n        env:\n          DEST: ${{ github.path }}\n"
+                                       "        run: echo \"$BRANCH\" >> \"$DEST\"\n")
+        self.assertEqual(severities(later), ["high"])
+        script = workflow(SAFE).replace("      - name: Use it\n        run: |\n          echo done\n",
+                                        "      - uses: actions/github-script@v7\n        env:\n          K: BRANCH\n"
+                                        "        with:\n          script: core.addPath(process.env[process.env.K])\n")
+        self.assertEqual(severities(script), ["high"])
+
+    def test_a_shell_that_is_not_githubs_own_form(self):
+        unquoted = workflow("echo BRANCH=$HEAD_REF >> \"$GITHUB_ENV\"")
+        for shell in ("bash -i {0}", "bash -c \"shopt -s ext\\\"\\\"glob; . {0}\"", "${{ matrix.sh }}", "bash -x {0}"):
+            with self.subTest(shell=shell):
+                text = unquoted.replace("        run: |\n          echo BRANCH",
+                                        f"        shell: '{shell}'\n        run: |\n          echo BRANCH")
+                self.assertTrue(severities(text), shell)
+        for shell in ("bash", "sh", "bash --noprofile --norc -eo pipefail {0}", "bash -e {0}", "sh -e {0}"):
+            with self.subTest(shell=shell):
+                text = unquoted.replace("        run: |\n          echo BRANCH",
+                                        f"        shell: {shell}\n        run: |\n          echo BRANCH")
+                self.assertEqual(severities(text), [], shell)
+
+    def test_a_later_step_past_the_node_limit(self):
+        keys = "".join(f"          k{i}: v\n" for i in range(11_000))
+        later = workflow(SAFE).replace("      - name: Use it\n        run: |\n          echo done\n",
+                                       "      - uses: some/action@v1\n        with:\n          aa: ${{ env.BRANCH }}\n"
+                                       + keys)
+        self.assertEqual(severities(later), ["high"])
+
+
 class GuardsTest(unittest.TestCase):
     """Each guard is needed: turned off one at a time, a case above that it alone keeps loses its finding."""
 

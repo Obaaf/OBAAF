@@ -1234,10 +1234,12 @@ rules:
       `PATH`, `LD_...`, `NODE_...`, `GIT_...`, `INPUT_...`, `GITHUB_...` and the like), where another write to
       GITHUB_ENV in the step is not an `echo` of literal text that prints an empty line or one that begins
       `NAME=` (it may leave its line open, or open the runner's `NAME<<DELIMITER` form), where an `env:`
-      value names the runner's files, where the script sets the variable, where an unquoted expansion meets
-      an extended glob the `shell:` or an earlier step may turn on, where the job may run the step in
-      PowerShell (then "cannot tell"), and where a later step of the job reads `NAME` through a `${{ }}`
-      (not an `if:`), names it beside a way to write the runner's files (`core.addPath` included), uses a
+      value names the runner's files, where the script sets the variable or names it other than as its
+      expansion (`printf -vNAME`, `read 'NAME[0]'`), where a `read`, `mapfile` or the like is given a name it
+      cannot read, where an unquoted expansion meets a `shell:` other than GitHub's own forms of bash and sh
+      or an earlier step that may set variables, where a label of the job names Windows (then "cannot
+      tell"), and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`), names it in
+      a step any of whose texts names a way to write the runner's files (`core.addPath` included), uses a
       local action, or, in a job a privileged event or `workflow_call` starts, names it at all.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same

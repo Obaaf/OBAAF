@@ -1084,16 +1084,39 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
             return None             # a line break, or a backslash a shell's `echo` may read as one
         return pieces
 
+    # Flagship slice 2d.41, from its second review: a name of `single_line`'s is not vouched for where a command
+    # other than `echo` names it as a word other than its expansion (`printf -vNAME`, `read 'NAME[0]'`, a callback
+    # of `mapfile -C`, an assignment), nor anywhere when a builtin that sets the variables it is given by name is
+    # given one the checker cannot read (`read "$n"`, `mapfile -C ...`), which may be any of them.
+    touched: set = set()
+    setter_computed = False
+    if single_line:
+        touch_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + "|".join(
+            sorted(map(re.escape, single_line), key=len, reverse=True)) + r")(?![A-Za-z0-9_])")
+        expansion_re = re.compile(r"\$\{?(?:" + "|".join(sorted(map(re.escape, single_line), key=len, reverse=True))
+                                  + r")(?![A-Za-z0-9_])")
+        for command, name, _p, _s, _o in infos:
+            if name == "echo":
+                continue
+            texts = [w.shown for w in command.words] + [text for _kind, text, _literal in command.stdin]
+            for text in texts:
+                touched.update(touch_re.findall(expansion_re.sub("", text)))
+            if name in ("read", "mapfile", "readarray", "getopts", "wait") and any(
+                    w.computed or w.text.startswith("-") and "C" in w.text and name in ("mapfile", "readarray")
+                    for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect):
+                setter_computed = True
+
     def line_name(k: int) -> str | None:
         """The variable command `k` sets where what it prints (`echo_line`) is one line `NAME=` text whose every
         expansion is a name of `single_line`'s read whole or in part, which the script does not set; else None."""
         pieces = echo_line(k)
-        if pieces is None or every or source or path_in_env or not single_line:
+        if pieces is None or every or source or path_in_env or not single_line or setter_computed:
             return None
         for part in pieces[1::2]:
             match = _LINE_PART_RE.match(part)
             held_name = match and (match.group("plain") or match.group("name"))
-            if not held_name or held_name not in single_line or held_name in assigned or held_name in set_otherwise:
+            if not held_name or held_name not in single_line or held_name in assigned or held_name in set_otherwise \
+                    or held_name in touched:
                 return None
         match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", pieces[0])
         return match.group(1) if match else None
@@ -1220,6 +1243,9 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     return None
 
 
+_MORE_VALUES = "GITHUB_ENV (more values than the checker reads)"
+
+
 def _distinct_texts(value, limit: int = 20_000) -> list:
     """Every distinct text in a YAML value of lists and mappings (keys and scalars), each node and each text once,
     in the order first met: a value YAML aliases many times is read once. Past `limit` nodes the list ends with
@@ -1230,7 +1256,7 @@ def _distinct_texts(value, limit: int = 20_000) -> list:
     while stack:
         count += 1
         if count > limit:
-            out.append("GITHUB_ENV (more values than the checker reads)")
+            out.append(_MORE_VALUES)
             break
         node = stack.pop()
         if isinstance(node, (list, dict)):
@@ -2184,6 +2210,13 @@ class WorkflowRules:
             _line_free_value(value) for scope in scopes for key, value in scope.items()
             if str(key).lower() == name.lower()))
 
+    # A `shell:` (the step's, or `defaults.run.shell`) under which an unquoted expansion is one word of a branch's
+    # name (flagship slice 2d.41): none, `bash` or `sh`, or one of those with the options GitHub's own forms give
+    # (`bash --noprofile --norc -eo pipefail {0}`, `sh -e {0}`). Any other (`bash -O extglob`, `bash -i`, whose rc
+    # files may turn an extended glob on, `bash -c "..."`) may let a name such as `!(z)` match files (the review).
+    _STOCK_SHELL_RE = re.compile(r"\s*(?:(?:bash|sh)(?:\s+(?:--noprofile|--norc|-[eu]*o?\s+pipefail|-[eu]+))*"
+                                 r"(?:\s+\{0\})?)?\s*\Z")
+
     # Events that start a job with the base repository's secrets and a token that can write while an outsider chose
     # the branch (OBAAF-GHA-010's for which a pull request's code fetched by its branch's or its fork's name is
     # OBAAF-GHA-002's), and `workflow_call`, whose caller's events are not known here.
@@ -2221,8 +2254,10 @@ class WorkflowRules:
             return known[1]
         index: dict = {"env": {}, "env_any": -1, "local": -1, "words": {}, "file_words": {}}
 
-        def read(value, at: int) -> None:
+        def read(value, at: int, file_step: bool) -> None:
             for text in _distinct_texts(value):
+                if text == _MORE_VALUES:
+                    index["env_any"] = at       # past the node limit, any of the rest may read `env`
                 try:
                     for body in expressions(text):
                         for path in expr_mod.paths(body):
@@ -2237,18 +2272,23 @@ class WorkflowRules:
                 found = {word.lower() for word in self._WORD_RE.findall(text)}
                 for word in found:
                     index["words"][word] = at
-                if _names_runner_files(text) or self._RUNNER_FILE_TEXT_RE.search(_squeeze(text)):
-                    for word in found:
+                    if file_step:
                         index["file_words"][word] = at
+
+        def writes_files(value) -> bool:
+            return any(_names_runner_files(text) or self._RUNNER_FILE_TEXT_RE.search(_squeeze(text))
+                       for text in _distinct_texts(value))
 
         for at, each in enumerate(job.steps):
             uses = each.raw.get("uses")
             if uses is not None and (not isinstance(uses, str) or is_local_reference(uses.strip())):
                 index["local"] = at
-            for key, value in each.raw.items():
-                if key != "if":
-                    read(value, at)
-        read(job.raw.get("outputs"), len(job.steps))
+            # A step that names a way to write the runner's files in any of its texts (an `env:` value
+            # `DEST: ${{ github.path }}` beside `echo "$BRANCH" >> "$DEST"`) counts every word it holds (the second
+            # review).
+            fields = {key: value for key, value in each.raw.items() if key != "if"}
+            read(fields, at, writes_files(fields))
+        read(job.raw.get("outputs"), len(job.steps), writes_files(job.raw.get("outputs")))
         memo[id(job)] = (job, index)
         return index
 
@@ -2291,8 +2331,7 @@ class WorkflowRules:
                     for scope in scopes for k in scope)
                 # An extended glob turned on outside the script: in its `shell:` (`bash -O extglob`), or by an
                 # earlier step through GITHUB_ENV (`BASHOPTS=extglob`), which the checker does not follow.
-                loose = bool(re.search(r"extglob|(?<!\S)[-+][A-Za-z]*O", given)) or self._earlier_sets_variables(
-                    job, step)
+                loose = not self._STOCK_SHELL_RE.match(given) or self._earlier_sets_variables(job, step)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
                                             self._line_free_names(scopes, held_names), loose)
             if shells - {"bash", "sh"} and (held_names or every or source) and (
