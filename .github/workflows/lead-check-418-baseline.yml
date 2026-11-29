@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1eab535084bbbc02d796b396e8c22db42a50456d
+          ref: 06d30588fdf4f4de9c01bb8efaf353cfe2750031
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -24,7 +24,7 @@ jobs:
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
           git config user.name 'OBAAF integration check'
           git config user.email 'integration@localhost'
-          git merge --no-ff --no-commit 10c7f552bf83c290e9b2472eb2f6c64f38d1acae
+          git merge --no-ff --no-commit eb5415287733175fa102373bc68307e5c65742f0
           git diff --cached --check
           python - <<'PY'
           import difflib
@@ -42,8 +42,8 @@ jobs:
                   entries[path] = (mode, oid)
               return entries
 
-          draft = files("1eab535084bbbc02d796b396e8c22db42a50456d")
-          flagship = files("10c7f552bf83c290e9b2472eb2f6c64f38d1acae")
+          draft = files("06d30588fdf4f4de9c01bb8efaf353cfe2750031")
+          flagship = files("eb5415287733175fa102373bc68307e5c65742f0")
           tree = git("write-tree").decode().strip()
           merged = files(tree)
           print("ACTUAL_TREE", tree)
@@ -72,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1eab535084bbbc02d796b396e8c22db42a50456d
+          ref: 06d30588fdf4f4de9c01bb8efaf353cfe2750031
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -90,10 +90,10 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/earlier" write-tree)" = c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f
           git diff --quiet 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- . ':(exclude)docs/from-report-to-gate.md' ':(exclude)docs/upgrading.md'
           git diff --binary 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- docs/from-report-to-gate.md docs/upgrading.md > "$RUNNER_TEMP/walkthrough.patch"
-          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" 1eab535084bbbc02d796b396e8c22db42a50456d
+          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" 06d30588fdf4f4de9c01bb8efaf353cfe2750031
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
-          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = ecf6c111d4e326948866099085aff4fb5a1c6d0e
-          git merge --no-ff --no-commit 10c7f552bf83c290e9b2472eb2f6c64f38d1acae
+          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 2e5d9281a2887d0f8c62185c0c8b601cfe6ac0e0
+          git merge --no-ff --no-commit eb5415287733175fa102373bc68307e5c65742f0
           git diff --cached --check
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
@@ -104,7 +104,7 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
-          git worktree add -q --detach "$RUNNER_TEMP/flagship" 10c7f552bf83c290e9b2472eb2f6c64f38d1acae
+          git worktree add -q --detach "$RUNNER_TEMP/flagship" eb5415287733175fa102373bc68307e5c65742f0
           git clone --quiet --no-checkout https://github.com/Expectrail/Expectrail.git "$RUNNER_TEMP/expectrail"
           git -C "$RUNNER_TEMP/expectrail" checkout --quiet --detach de1ddd65cbad237d2ca32eed4c62b13ba645a6d3
           python -m pip install --constraint actions/setup-obaaf/constraints.txt -e ".[keys]"
