@@ -354,6 +354,18 @@ class TheFirstReviewTest(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(UNREAD, found[0])
 
+    def test_fourth_review_a_workflow_written_stand_in_is_still_refused(self):
+        # Read on its own with `stand_ins`, this text would be taken for the checker's stand-in; the reading made before
+        # the callers' values are put in refuses it, so the step is an error of its file.
+        big = "fromJSON('[" + ",".join(f'"t{n}"' for n in range(4100)) + ",\"claude\"]')[github.run_attempt]"
+        called = ("on: {workflow_call: {inputs: {unused: {type: string}}}}\njobs:\n  run:\n    runs-on: ubuntu-24.04\n"
+                  f"    env: {{ANTHROPIC_API_KEY: '{KEY}'}}\n    steps:\n"
+                  f"      - run: |\n          ${{{{ format('{{0}}{{1}}', inputs.unused, {big}) }}}} -p x\n")
+        caller = "on: pull_request_target\njobs:\n  a: {uses: ./.github/workflows/called.yml, secrets: inherit}\n"
+        _lanes, errors = self.files({".github/workflows/called.yml": called, ".github/workflows/caller.yml": caller})
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(UNREAD, errors[0])
+
     def test_third_review_a_name_bash_makes_after_the_sixteenth_reading(self):
         values = ", ".join([f"tool{n}" for n in range(17)] + ["claude"])
         run = "out=$(BIN=${{ matrix.bin }}; \"$BIN\" -p \"review\" \\\n  --output-format json\n)"

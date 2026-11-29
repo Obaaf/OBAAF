@@ -3483,3 +3483,25 @@ Slice 2d.27a (split from #420; D-155). Before it, OBAAF-GHA-026 read `claude.exe
 - OBAAF-GHA-026's loose reading, which still reports where nothing runs (`Write-Host claude.exe ...`) and on `rem` lines, with no agent lane.
 
 All of these are in D-155 and #420.
+
+## 2d.32: `${{ }}` of literals and of the job's matrix
+
+Slice 2d.32 (#434, point 2; D-158). Before it, `run: ${{ fromJSON('"claude"') }} -p x` and `run: ${{ matrix.a }} -p x` with `a: [claude]` were `trusted (default)` on `pull_request_target` with a model key. One Opus 5.5 sub-agent that wrote none of it reviewed each head against `flagship` `f769ff5`, with real bash 5.2 for what runs, and compared the base and each head over 1,260 workflow files of 50 public repositories.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `93453e9` | 5 | the checker's own stand-in for 13 callers' values worked out as literals (vercel/next.js, an error of the file; two callers' values read joined); a YAML date in a matrix value ended the check in a traceback; a key written as one expression beside an `include` list read key by key (11 entries, 3 keys on a line, an error; openai/codex's shape); 11 optional flags on one continued command, an error; an action's inputs and a `docker://` step's arguments not read. About 70 forms held |
+| 2 | `6951d81` | 3 | 17 readings of a line that opens a `$(` a later line closes, one under another, more than bash_made reads (pytorch, an error); a caller's value of 12 `x \|\| 'default'` parts, more values than read (pytorch); the one-at-a-time reading of B4 hid a program and its keyword each from such an expression; a matrix value of text and an expression wholly unknown |
+| 3 | `96ee895` | 1 | the relief for a caller's many-valued value also dropped a NUL and a value-count refusal beside any other context (`${{ inputs.x \|\| fromJSON('"cla\u0000ude"') }}`). Not blocking: a name bash makes past the 16th reading; an object of five defaulted fields; three such expressions needed together |
+| 4 | `8318b43` | 0 | all fixed; ten attempts to pass a workflow's own `format()` off as the checker's stand-in were errors. Not blocking: a caller's value of more than 4,096 alternatives is not read; a name bash makes past the 64th reading |
+
+**What changed in response.**
+- Expressions that read the matrix are read one combination at a time, the combinations worked out from `include` as GitHub documents them; the same expression twice in a line takes one value.
+- Only texts are put in; the checker's stand-in for callers' values is read as each caller's value.
+- Past a line's bound, expressions that also read another context are read in pairs, then alone; only the known part is refused.
+- The reading covers every place a command is read.
+- bash_made reads up to 64 readings of a line as scripts of their own where they would nest past its bound.
+
+**Stated, not fixed.** Every item under D-158's stated limits.
+
+All the review's cases are tests in `tests/test_known_expressions.py`.

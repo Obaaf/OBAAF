@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### `${{ }}` of literals and of the job's matrix no longer hides an agent
+
+Slice 2d.32, #434 (its second point); decision D-158, proposed. GitHub works out each `${{ }}` in a step's command lines before the shell starts, and the lanes worked out only those that read `env`. So `run: ${{ fromJSON('"claude"') }} -p x`, `${{ format('{0}{1}', 'cla', 'ude') }} -p x`, `${{ inputs.tool || 'claude' }} -p x` and `run: ${{ matrix.a }} -p x` with `strategy.matrix.a: [claude]` each ran `claude` while its job, on `pull_request_target` with a model key, was `trusted (default)` with no agent rule.
+
+- **The lanes now also read each step with every `${{ }}` the checker knows a text for worked out:** literals alone, a default after another context, and the job's matrix written out in the file, one combination at a time, as GitHub's documentation describes `include`. That holds in a step's command lines, with its `env` put in, and in an action's inputs and a `docker://` step's arguments. Only texts are put in.
+- **A gate can go red**: such a job is now an agent job and gets every agent rule. A step whose reading the checker refuses (a NUL `fromJSON` makes, more values than it reads, more readings of one line than it makes) is an error of its file.
+
+On this repository, on the first adopter and on 1,260 workflow files of 50 public repositories the reports are byte-identical with `flagship` `f769ff5`. **Not changed:** a matrix that is not a mapping, `matrix.*`, OBAAF-GHA-026's reading of options (`claude ${{ matrix.flags }}` is still "cannot tell" there), and the rest of #434 (a script run from another folder, Groovy's computed strings, letter case).
+
 ### A command's name that bash makes no longer hides an agent
 
 Slice 2d.31, #434 (its first point); decision D-157, proposed. The lanes read a script as written, with quotes taken out. Bash makes more of a word than that, so `cla$''ude -p x`, `$'\x63laude' -p x`, `cla${NOPE}ude -p x`, `cla$(:)ude -p x`, a line continued inside a word, `{claude,-p,x}`, `x=claude; $x -p x` and `"$(echo claude)" -p x` each ran `claude` while its job, on `pull_request_target` with a model key, was `trusted (default)` with no agent rule.
