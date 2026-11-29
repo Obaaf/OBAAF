@@ -108,7 +108,14 @@ class StillNamedTest(unittest.TestCase):
                                ('"exec -a x claude"', "claude-code"), ('"docker run img claude"', "claude-code"),
                                ('"if true; then claude -p x; fi"', "claude-code"), ('"!claude -p x"', "claude-code"),
                                ('"pnpm --silent dlx @anthropic-ai/claude-code"', "claude-code"),
-                               ('"Ask claude to review"', "claude-code")):
+                               ('"Ask claude to review"', "claude-code"),
+                               # The second pass: code given to an interpreter, and PowerShell's `-Command`.
+                               ("\"python3 -c 'import os; os.execvp(\\\"claude\\\", [\\\"claude\\\", \\\"-p\\\"])'\"",
+                                "claude-code"),
+                               ("\"node -e 'require(`child_process`).spawnSync(`claude`, [`-p`])'\"", "claude-code"),
+                               ("'pwsh -NoProfile -Command \"claude -p x\"'", "claude-code"),
+                               ("'pwsh -Command \"Start-Process claude -ArgumentList x\"'", "claude-code"),
+                               ('"powershell -Command claude -p x"', "claude-code"), ('"cmd /c claude -p x"', "claude-code")):
             with self.subTest(value=value):
                 text = workflow(job_env={"CMD_OF_TOOL": value}, steps='      - run: bash "$RUNNER_TEMP/x.sh"\n')
                 result = check(text)

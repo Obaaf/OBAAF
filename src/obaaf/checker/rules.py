@@ -3624,6 +3624,8 @@ class WorkflowRules:
                     known = memo[(tool, v)] = agent_flags.runs_program(v, programs, packages)
                 if known:
                     unread_commands.append(v)
+                    if agent_flags.mentions(v, programs, packages):
+                        break           # the step names the tool now; another such value adds nothing
         else:
             unread_commands = []
         if unread_commands:
