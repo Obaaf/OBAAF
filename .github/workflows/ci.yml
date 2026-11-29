@@ -632,7 +632,8 @@ jobs:
     # first step shows git's side, the second writes one such line, and the third asserts what the runner set. The
     # last two show that a step's own `env` is given over a value an earlier step wrote to GITHUB_ENV, which is why
     # only a name the step's own `env` sets is vouched for. It checks nothing out, holds no secret and writes only
-    # to the steps' own GITHUB_ENV. The characters do not include a lone carriage return (git refuses one).
+    # to the steps' own GITHUB_ENV. The characters do not include a lone carriage return (git refuses one). Run
+    # 46284931103 showed every assertion on ubuntu24 20261122.23.1 (runner 2.338.2) and win25-vs2026 20261123.321.1.
     name: "Runner premise: a line of GITHUB_ENV ends only at a line feed (2d.41, ${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
