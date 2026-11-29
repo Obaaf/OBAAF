@@ -804,6 +804,8 @@ class _Context:
     # The command lines the PowerShell and cmd reader names a program in, for the lanes (`agent_code.program_lines`,
     # flagship slice 2d.27a); None where nobody asks.
     runs: list | None = None
+    # Set by `runs_program` (flagship slice 2d.38): each time the reader takes a command for the program.
+    started: list | None = None
 
     def cannot_tell(self, word: str) -> None:
         if self.mentioned:
@@ -817,6 +819,8 @@ def _arguments(words: list) -> list:
 
 def _read_program_args(words: list, ctx: _Context) -> None:
     """The words after the program: known ones are matched; what is not known is "cannot tell"."""
+    if ctx.started is not None:
+        ctx.started.append(True)
     known: list = []
     for n, w in enumerate(words):
         if w.text == "--" and not w.computed and not (n and words[n - 1].text.startswith("-")
@@ -2017,6 +2021,44 @@ def names(text: str, programs: list, packages: list) -> bool:
     command input, `IFS=`. Where the command itself cannot be named, the letters in its own word still decide
     (`"$CLAUDEBIN"`, `& ('xclaude'.Substring(1))`), as before."""
     return _named(text, programs, packages, True)
+
+
+# A flag no tool has, for `runs_program`, which asks only whether the program is run.
+_PROBE_FLAGS = [{"id": "probe", "options": ["--obaaf-runs-program-probe"]}]
+
+
+def runs_program(text: str, programs: list, packages: list) -> bool:
+    """Whether `text`, run as a command line, may run the tool (flagship slice 2d.38): an `env` value no text of a
+    step reads counts as the step naming the tool where this is so. True where the reader OBAAF-GHA-026 reads a
+    bash `run` with takes a command of the text for the tool's program or package (where `read_script` reads its
+    options: `claude`, `uvx openhands`, `node .../@anthropic-ai/claude-code/cli.js`, `xvfb-run claude`, `script -q
+    -c 'claude'`, `if x; then claude; fi`, and a program named as an argument of a command whose arguments are not
+    data, #264), read as written, with each `\\` as `/` (a Windows path, `C:\\npm\\claude.cmd`) and after a
+    leading `!` (a git alias); where `starts_program` holds; and where a package with a scope or a folder is
+    named anywhere in it (`pnpm --silent dlx @anthropic-ai/claude-code`, which the reader does not take)."""
+    if not appears(text, programs, packages):
+        return False
+    if starts_program(text, programs, packages):
+        return True
+    folded = text.casefold()
+    if any(p.casefold() in folded for p in packages if "/" in p or p.startswith("@")):
+        return True
+    texts = [text]
+    if "\\" in text:
+        texts.append(text.replace("\\", "/"))
+    if text.lstrip().startswith("!"):
+        texts.append(text.lstrip()[1:])
+    return any(_runs_program(t, tuple(p.casefold() for p in programs), tuple(p.casefold() for p in packages))
+               for t in texts)
+
+
+@functools.lru_cache(maxsize=16384)
+def _runs_program(text: str, programs: tuple, packages: tuple) -> bool:
+    held_text, held = _hold_expressions(text)
+    ctx = _Context(list(programs), list(packages), _PROBE_FLAGS, {}, False, set(), Reading(), loose=True,
+                   held=held, started=[])
+    _read_text(held_text, ctx)
+    return bool(ctx.started)
 
 
 def starts_program(text: str, programs: list, packages: list) -> bool:

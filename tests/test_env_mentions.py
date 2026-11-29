@@ -51,8 +51,8 @@ class AMentionAloneTest(unittest.TestCase):
     def test_an_attribute_list_in_the_workflow_env(self):
         self.assertEqual(gha026(workflow({"OTEL_RESOURCE_ATTRIBUTES": OTEL}, steps=RUNNER_TEMP_SCRIPT)), [])
 
-    def test_prose_in_the_job_env(self):
-        self.assertEqual(gha026(workflow(job_env={"NOTE": '"Ask claude to review"'},
+    def test_a_model_name_in_the_job_env(self):
+        self.assertEqual(gha026(workflow(job_env={"NOTE": '"Reviewed by: claude-opus-5-5"'},
                                          steps='      - run: bash "$RUNNER_TEMP/x.sh"\n')), [])
 
     def test_a_folder_in_the_step_env(self):
@@ -96,12 +96,50 @@ class StillNamedTest(unittest.TestCase):
                                       '        run: bash "$RUNNER_TEMP/x.sh"\n')
                 self.assertEqual(gha026(text), CANNOT_TELL)
 
+    def test_a_value_the_rule_reads_as_running_the_tool_counts_unread(self):
+        # The review's ways past (B1): what the rule's own reader takes for running the tool in a `run`, it takes for
+        # a command in a value too, wrappers, runners, paths and nested shells included. Prose whose first word is
+        # not a data command is such a value (#264), as it is in a `run`.
+        for value, program in (('"uvx --python 3.12 openhands --headless"', "openhands"),
+                               ('"uv tool run openhands"', "openhands"), ('"pipx run openhands"', "openhands"),
+                               ('"node /opt/cc/node_modules/@anthropic-ai/claude-code/cli.js"', "claude-code"),
+                               ("'C:\\npm\\claude.cmd --print'", "claude-code"),
+                               ('"xvfb-run -a claude"', "claude-code"), ("\"script -q -c 'claude -p x'\"", "claude-code"),
+                               ('"exec -a x claude"', "claude-code"), ('"docker run img claude"', "claude-code"),
+                               ('"if true; then claude -p x; fi"', "claude-code"), ('"!claude -p x"', "claude-code"),
+                               ('"pnpm --silent dlx @anthropic-ai/claude-code"', "claude-code"),
+                               ('"Ask claude to review"', "claude-code")):
+            with self.subTest(value=value):
+                text = workflow(job_env={"CMD_OF_TOOL": value}, steps='      - run: bash "$RUNNER_TEMP/x.sh"\n')
+                result = check(text)
+                self.assertEqual(list(result.errors), [])
+                self.assertIn(("medium", "command-computed", program),
+                              [(f.severity, f.kind, f.facts.get("program")) for f in found(result)])
+
+    def test_the_review_repros_stay_cannot_tell(self):
+        # r2 and r7: a command in the job's `env` handed on through GITHUB_ENV; r4: a reusable workflow that runs
+        # what it is given, beside such a value.
+        for value in ("node /opt/cc/node_modules/@anthropic-ai/claude-code/cli.js --dangerously-skip-permissions",
+                      "xvfb-run -a claude --dangerously-skip-permissions"):
+            with self.subTest(value=value):
+                steps = '      - run: echo "RUN=$CLAUDE_CMD" >> "$GITHUB_ENV"\n      - run: $RUN -p review\n'
+                self.assertEqual(gha026(workflow(job_env={"CLAUDE_CMD": f'"{value}"'}, steps=steps)), CANNOT_TELL)
+        text = ("on: {workflow_call: {inputs: {command: {type: string, required: true}}}}\n"
+                "permissions: {contents: read}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+                "    env: {AGENT_CMD: uvx --python 3.12 openhands --headless}\n"
+                "    steps:\n      - run: ${{ inputs.command }}\n")
+        result = check(text)
+        self.assertEqual(list(result.errors), [])
+        self.assertIn(("medium", "command-computed"), [(f.severity, f.kind) for f in found(result)])
+
     def test_a_name_the_checker_cannot_see_reads_every_variable(self):
         for script in ('n=NO; n+=TE; "${!n}" -p x', 'eval "$(printf %s "$1")" -p x',
-                       "declare -n ref=$1; $ref -p x"):
+                       "declare -n ref=$1; $ref -p x", 'bash -c "\\$$1 -p x"',
+                       'export -p > e; . ./e; ${!1} -p x'):
             with self.subTest(script=script):
-                text = workflow(job_env={"NOTE": '"xvfb-run claude"'}, steps=f"      - run: |\n          {script}\n")
-                self.assertNotEqual(gha026(text), [], script)
+                text = workflow(job_env={"NOTE": '"cla"', "NOTE2": "'gh-aw.engine.id=claude'"},
+                                steps=f"      - run: |\n          {script}\n")
+                self.assertEqual(gha026(text), CANNOT_TELL, script)
 
     def test_an_expression_in_a_value_counts_as_before(self):
         # What GitHub puts in at run time is not known: a secret, a variable or an output named for the tool may be
@@ -120,10 +158,14 @@ class StillNamedTest(unittest.TestCase):
                 self.assertEqual(gha026(text), CANNOT_TELL)
 
     def test_a_name_that_is_not_a_plain_word_is_looked_for_anywhere(self):
+        # A literal `env['...']` is no name the checker cannot see, so only the look-up anywhere finds `my-tool`.
+        value = "'gh-aw.engine.id=claude'"
         steps = UNTRUSTED + "      - run: ${{ env['my-tool'] }} -p x\n"
-        self.assertEqual(gha026(workflow({"my-tool": '"xvfb-run claude"'}, steps=steps)), CANNOT_TELL)
+        self.assertEqual(gha026(workflow({"my-tool": value}, steps=steps)), CANNOT_TELL)
         steps = '      - run: bash "$RUNNER_TEMP/x.sh"\n'
-        self.assertEqual(gha026(workflow({"my-tool": '"xvfb-run claude"'}, steps=steps)), [])
+        self.assertEqual(gha026(workflow({"my-tool": value}, steps=steps)), [])
+        steps = '      - env: {other-name: "--from my-tool"}\n        run: bash "$RUNNER_TEMP/x.sh"\n'
+        self.assertEqual(gha026(workflow({"my-tool": value}, steps=steps)), CANNOT_TELL)
 
     def test_a_value_is_not_read_by_its_own_text_but_by_another_one(self):
         # `SKILLS: .claude/skills` holds the word `skills`; another value of the step that names `SKILLS` reads it.

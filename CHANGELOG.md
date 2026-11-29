@@ -8,9 +8,9 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 Slice 2d.38, #451; decision D-164, proposed. OBAAF-GHA-026 gives a medium "cannot tell" for a command it cannot read, in a step that names the tool, and it took every `env` value of the step, its job and its workflow as the step naming it. GitHub's agentic-workflow lock files set `OTEL_RESOURCE_ATTRIBUTES: '...,gh-aw.engine.id=claude'` in the workflow's `env`, which no step reads, so every step there that runs a script from `RUNNER_TEMP` was "cannot tell".
 
-- **Now** an `env` value counts only where a text of the step reads the variable (or reads variables by a name the checker cannot see, such as `${!n}` or `eval`), where its `${{ }}` names the tool, or where the value is itself a command that starts the tool (`claude`, `npx @anthropic-ai/claude-code`).
+- **Now** an `env` value counts in three cases. A text of the step reads the variable, or reads variables by a name the checker cannot see or prints them all (`${!n}`, `eval`, `export -p`). Or the value's `${{ }}` names the tool. Or the value, read as a `run` is read, runs the tool (`claude`, `uvx openhands`, `node .../cli.js`, `xvfb-run claude`).
 - **A gate can go green, or red.** A baseline entry that accepted such a finding no longer matches one, and at or above `--fail-on` such entries fail the check until they are removed.
-- **On 40 public repositories' workflows** (about 1,250 files), 317 of these findings are gone (elastic/kibana 214, home-assistant/core 71, microsoft/vscode 32) and none is new. This repository and the first adopter are byte-identical with `flagship` `eb54152` in text, JSON, SARIF, `--summary` and `--lanes`.
+- **On the workflows of 40 public repositories** (1,144 files in the 38 that have any), 320 of these findings are gone (elastic/kibana 214, home-assistant/core 73, microsoft/vscode 33) and none is new. This repository and the first adopter are byte-identical with `flagship` `eb54152` in text, JSON, SARIF, `--summary`, `--lanes` and their CI commands.
 
 ### A field read only to compare or test is no longer reported as expanded
 

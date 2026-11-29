@@ -429,9 +429,11 @@ _ENV_LINE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # another language (`os.environ[...]`, `getenv(...)`, `process.env[...]`, `ENV[...]`, `$ENV{...}`, `%ENV`,
 # `GetEnvironmentVariable`, PowerShell's `env:` drive). A literal lookup there counts too, which only reads more.
 _ENV_NAME_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_ENV_ANY_NAME_RE = re.compile(r"\$\{\s*!|\beval\b|\b(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*n|\bprintenv\b"
-                              r"|\bcompgen\b|environ|getenv|process\s*\.\s*env\s*\[|\bENV\s*[\[{]|%ENV\b"
-                              r"|GetEnvironmentVariable|\benv:", re.I)
+_ENV_ANY_NAME_RE = re.compile(
+    r"\$\{\s*!|\beval\b|\b(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*[np]|\bexport\s+-\w*p|\bprintenv\b"
+    r"|\bcompgen\b|\benvsubst\b|(?:^|[;&|(]\s*)(?:env|set)\s*(?:$|[|>;&)])|\\\$\$|\bsource\s+<\("
+    r"|(?i:\benviron\b|\bgetenv\b|process\s*\.\s*env\s*\[|GetEnvironmentVariable|(?<![\w$.-])env:(?![A-Za-z_]))"
+    r"|\bENV\s*[\[{]|%ENV\b|\$ENV\b|\benv\s*\[\s*(?!'[^']*'\s*\])|toJSON\s*\(\s*env\s*\)", re.M)
 _ENV_VALUE_EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
 
 
@@ -3540,24 +3542,34 @@ class WorkflowRules:
             _ENV_ANY_NAME_RE.search(text) for texts in own_texts for text in texts)
         base_words = {w.casefold() for text in base_texts for w in _ENV_NAME_WORD_RE.findall(text)}
         own_words = [{w.casefold() for text in texts for w in _ENV_NAME_WORD_RE.findall(text)} for texts in own_texts]
+        # How many of the step's own values hold each word, so that "another value holds it" is one look-up.
+        own_counts = collections.Counter(w for words in own_words for w in words)
         folded: dict = {}
 
-        def reads(key: str, own: int | None) -> bool:
+        def reads(key, own: int | None) -> bool:
             """Whether a text of the step other than the value at `own` reads the variable `key`."""
+            if not isinstance(key, str):
+                return True             # a key YAML gives as a number or null: what GitHub names it is not read
             name = key.casefold()
             if _ENV_LINE_NAME_RE.match(key):
-                return name in base_words or any(name in ws for n, ws in enumerate(own_words) if n != own)
+                mine = 1 if own is not None and name in own_words[own] else 0
+                return name in base_words or own_counts[name] > mine
             # A name that is not a plain word (`my-tool`, read as `${{ env['my-tool'] }}` or by a program): anywhere.
             if not folded:
                 folded["base"] = "\n".join(base_texts).casefold()
                 folded["own"] = ["\n".join(texts).casefold() for texts in own_texts]
-            return name in folded["base"] or any(name in t for n, t in enumerate(folded["own"]) if n != own)
+                folded["all"] = "\n".join(folded["own"])
+            if name in folded["base"]:
+                return True
+            if own is None:
+                return name in folded["all"]
+            return any(name in t for n, t in enumerate(folded["own"]) if n != own)
         env_unread: list = []
         scoped_values = [(key, texts, n) for n, (key, texts) in enumerate(step_env)] + [
             (key, [value], None) for scope in (job.env, self.wf.env) if isinstance(scope, dict)
             for key, value in scope.items() if isinstance(value, str)]
         for key, texts, own in scoped_values:
-            if any_name or reads(str(key), own):
+            if any_name or reads(key, own):
                 named += texts
             else:
                 # What GitHub puts in at run time (a secret, a variable, an output) is not known: a value's `${{ }}`
@@ -3600,9 +3612,20 @@ class WorkflowRules:
         if command is None:
             command = self._command_parts(job, step)
         parts, languages, shell_sources, others, named, scopes, scoped, put_ins, cheap, env_unread = command
-        # An `env` value no text of the step reads counts only where it is a command that starts the tool
-        # (flagship slice 2d.38, `_command_parts`).
-        unread_commands = [v for v in env_unread if agent_flags.starts_program(v, programs, packages)]
+        # An `env` value no text of the step reads counts only where, run as a command line, it may run the tool
+        # (flagship slice 2d.38, `_command_parts`, `agent_flags.runs_program`).
+        if env_unread:
+            # Kept by tool and text: the job's and the workflow's values are asked about again in every step.
+            memo = self.__dict__.setdefault("_env_runs_program", {})
+            unread_commands = []
+            for v in env_unread:
+                known = memo.get((tool, v))
+                if known is None:
+                    known = memo[(tool, v)] = agent_flags.runs_program(v, programs, packages)
+                if known:
+                    unread_commands.append(v)
+        else:
+            unread_commands = []
         if unread_commands:
             named = named + unread_commands
         named_unread = any(put is None and agent_flags.names_when_put_in(text, scopes, programs, packages)
