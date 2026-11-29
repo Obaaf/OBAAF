@@ -3546,3 +3546,14 @@ Slice 2d.35 (#444, item 1; D-161), found by 2d.34's first review. Before it, `ru
 **What changed in response.** The reader's value is put in place of null; a lone surrogate it makes is an error of the file, as strict JSON's is; names are `\w` and `$`; Newtonsoft's other numbers are read; the documents say where the rule gives the high and what is wider than GitHub may be.
 
 **Stated, not fixed.** D-161's stated limits. The cases are tests in `tests/test_lenient_fromjson.py`.
+
+## 2d.36: a key written as a number too long to print
+
+Slice 2d.36 (#425, the keys 2d.29 left; D-162). Before it, `? 0xFF...: v` (thousands of hexadecimal digits) as a job id or an `env`, `with:` or `outputs` key ended `obaaf check` in a traceback. The Opus 5.5 sub-agent that reviewed 2d.34 and 2d.35, which wrote none of this slice, reviewed it against `flagship` `5423833`, through `python3 -m obaaf` with each worktree's own code.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `f33149a` | 0 | no traceback left in `check`, `--lanes`, JSON, SARIF, `--summary`, `fix`, `fix --tighten` or `init`, for flow mappings, `0b`, `07`, base-60, anchors, merge keys, a local action through another and a called workflow's inputs. Not blocking: an aliased key was printed again for each use (30,000 steps: 57.3 s against 50.7 s); the documents said only a traceback changes, where a key no reader made text of let a check pass before; outside the walk, the configuration, `assess score`, a baseline, `baseline migrate`, `--settings` and `audit --from-snapshot` give Python's raw message and exit 2, the same on both heads (#447) |
+| 2 | `8f62127` | 0 | both fixed (30,000 steps: 49.5 s against 50.3 s); the `seen` change skips no key it should report (a small key then a huge one, a huge value aliased as a key, a printable 4,299-digit key aliased) |
+
+**Stated, not fixed.** #447. The cases are tests in `tests/test_number_keys.py`.

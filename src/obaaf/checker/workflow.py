@@ -12,6 +12,7 @@ import itertools
 import json
 import re
 import shlex
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -4465,6 +4466,21 @@ def unreadable_text(raw: Any) -> str | None:
             return (f"holds a surrogate (U+{ord(found.group()):04X}) in {where}, written with an escape such as "
                     "\\ud800, which UTF-8 cannot hold and YAML readers do not read alike (two such escapes are one "
                     "character to some and are refused by others); the checker does not read text that holds one")
+        if isinstance(value, int) and not isinstance(value, bool) and what == "a key":
+            # Looked at once, as a text is (the review: a key aliased into 30,000 steps was printed 30,000 times).
+            seen.add(id(value))
+            # Flagship slice 2d.35's sibling, 2d.36 (#425): a key YAML reads as a number with more digits than Python
+            # prints (`? 0xFF...: v`) ended the check in a traceback wherever a reader made text of it (a job id, an
+            # `env`, `with:` or `outputs` key). GitHub's YAML 1.2 reads `0x_FF...` as text, so what it names is not
+            # established either: an error of the file, as a NUL is. A value is read as not known (slice 2d.29).
+            try:
+                str(value)
+            except ValueError:
+                where = f"{what} on line {line}" if line else what
+                return (f"holds {where} that YAML reads as a number with more digits than the checker prints (Python's "
+                        f"limit, {sys.get_int_max_str_digits():,}); the checker does not read a file that names "
+                        "something so")
+            continue
         if isinstance(value, dict):
             seen.add(id(value))
             lines = getattr(value, "key_lines", {})

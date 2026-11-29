@@ -161,6 +161,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-159 | A repository script a step runs is read for an agent from the root and from the folder the step runs in (its `working-directory`, or its job's or workflow's `defaults.run.working-directory`) and from each folder a literal `cd` or `pushd` in its `run` names; a folder that begins with the workspace is taken from the root | Proposed |
 | D-160 | OBAAF-GHA-026 reads the texts D-158 works out: in a step's command lines and the other places a command is read, each `${{ }}` of literals or of the job's matrix written out in the file is worked out, and each reading is read on its own in place of the text where every value of every expression is a text and at most one line varies (at most 64 readings and 64,000 characters), or beside the text as written where one line varies otherwise; a key written with `ı` or `ſ` also counts for the ASCII key .NET folds it onto | Proposed |
 | D-161 | Where strict JSON refuses a text given to `fromJSON`, what the runner's reader (Newtonsoft's `JToken.ReadFrom`) may make of it is read in place of null: the first value, in single or double quotes, with property names without quotes, comments, a comma before `]` or `}`, `NaN`, `Infinity`, `undefined` and Newtonsoft's numbers, the text after it unread; a lone surrogate it makes is an error of the file; not checked on GitHub | Proposed |
+| D-162 | A key of a workflow, a local action file or the egress firewall policy that YAML reads as a number with more digits than Python prints (`? 0xFF...: v`) makes the file an error, as a NUL does (D-156) | Proposed |
 
 ---
 
@@ -1701,6 +1702,22 @@ The line is drawn where an agent's name written out would be seen. A value at an
 Proposed by scheduled run `dickcissel`.
 
 **Status.** Proposed 2026-11-28 (slice 2d.27a).
+
+### D-162 A key YAML reads as a number too long to print is an error of the file
+
+**Decision.** From slice 2d.36 (#425, the keys slice 2d.29 left open), run `treepie`.
+
+- **The problem.** YAML reads `0x` and thousands of hexadecimal digits as one integer, which Python prints only up to its limit of digits (4,300 by default). Slice 2d.29 (F-495) made such a value "not known"; written as a key, `? 0xFF...: v` (the only form in which YAML reads one that long), it still ended `obaaf check` in a traceback wherever a reader made text of it: a job id, an `env`, `with:` or `outputs` key, and 1,057 of 3,152 key places in 2d.29's review.
+- **What the checker does now.** `workflow.unreadable_text`, which finds a NUL or a surrogate in any key or value (D-156), also finds a key that is such a number (Python's `str()` refuses it) and names its line. A workflow with one is an error of the file, which fails the check, and none of its jobs is checked or listed; a local composite action file with one is an error of the job that uses it; the egress firewall policy is `unreadable`, so OBAAF-GHA-020 is "cannot tell" under it.
+- **Why an error.** What GitHub's YAML reader makes of such a key is not established: YAML 1.2 reads the YAML 1.1 forms the checker's reader takes as numbers (`0b...`, `07...`, `1:59:...`) as text, and `0xFF...` as a number it may not print either. No workflow needs one. A key the checker can print (`? 0xFF: v`) is read as before.
+
+**Reason.** #425's keys are a recorded fault (a traceback) in the GitHub checker's queue, under the precedents F-385 and F-372 (F-533). The class is fixed where the file is read, not in each of the readers, as D-156 fixed the NUL. Two review passes by an Opus 5.5 sub-agent that wrote none of it found nothing blocking (`docs/bypass-attempts.md`, "2d.36"): every probe (flow mappings, `0b`, `07`, base-60, anchors, merge keys, a local action through another, a called workflow's inputs; `check`, `--lanes`, JSON, SARIF, `--summary`, `fix`, `init`) ends in the error of the file, where the base ended in a traceback or Python's raw message; the first found the cost of an aliased key printed again for each use (fixed; 30,000 aliased keys took 49.5 s against 50.3 s on the base after) and the consequence below, and the second confirmed both.
+
+**Consequences.**
+- **Can fail a check that ended in a traceback, or that passed:** it now ends with an error of the file. Where no reader made text of the key, the check read the file before and could pass (the review: a job `env` key `? 0b` and 20,000 ones gave OBAAF-GHA-009 and exit 0 under `--fail-on never`; a local action's input key reached through another local action, and a called workflow's input key, were read). GitHub would run such files, since YAML 1.2 reads those forms as text.
+- **Stated limits.** The checker's own configuration (`.github/obaaf.yml`: a top-level key, under `protected_secrets`, an `ignore` entry's `until`), `assess score`'s answers, a baseline, `baseline migrate`, `--settings` and `audit --from-snapshot` with such a number are read as before: no traceback, but Python's own message (`Exceeds the limit (4300 digits)...`) and exit status 2 (#447). A Jenkinsfile is not YAML and reads such a number fine. A value that is such a number is read as slice 2d.29 reads it.
+
+**Status.** Proposed 2026-11-29 (slice 2d.36).
 
 ### D-161 `fromJSON` of text strict JSON refuses: what the runner's reader takes
 
