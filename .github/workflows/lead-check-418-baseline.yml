@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9647569b04dcf9c7ba681b9e0d3a670d712d802f
+          ref: 65655611af46311391a1f114859e2a63e8de1585
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -24,10 +24,10 @@ jobs:
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
           git config user.name 'OBAAF integration check'
           git config user.email 'integration@localhost'
-          git merge --no-ff --no-commit 310f2a65dbba608a4fc401ceb688d2e74b2dd9c7
+          git merge --no-ff --no-commit c16a964343011e1676945789db297d01269012df
           # This reviewed document carries a trailing blank line from flagship.
           # Keep its bytes and check whitespace in every other staged path.
-          git diff --cached --exit-code 310f2a65dbba608a4fc401ceb688d2e74b2dd9c7 -- docs/bypass-attempts.md
+          git diff --cached --exit-code c16a964343011e1676945789db297d01269012df -- docs/bypass-attempts.md
           git diff --cached --check -- . ':(exclude)docs/bypass-attempts.md'
           python - <<'PY'
           import difflib
@@ -45,8 +45,8 @@ jobs:
                   entries[path] = (mode, oid)
               return entries
 
-          draft = files("9647569b04dcf9c7ba681b9e0d3a670d712d802f")
-          flagship = files("310f2a65dbba608a4fc401ceb688d2e74b2dd9c7")
+          draft = files("65655611af46311391a1f114859e2a63e8de1585")
+          flagship = files("c16a964343011e1676945789db297d01269012df")
           tree = git("write-tree").decode().strip()
           merged = files(tree)
           print("ACTUAL_TREE", tree)
@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9647569b04dcf9c7ba681b9e0d3a670d712d802f
+          ref: 65655611af46311391a1f114859e2a63e8de1585
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -93,13 +93,13 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/earlier" write-tree)" = c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f
           git diff --quiet 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- . ':(exclude)docs/from-report-to-gate.md' ':(exclude)docs/upgrading.md'
           git diff --binary 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- docs/from-report-to-gate.md docs/upgrading.md > "$RUNNER_TEMP/walkthrough.patch"
-          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" 9647569b04dcf9c7ba681b9e0d3a670d712d802f
+          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" 65655611af46311391a1f114859e2a63e8de1585
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
-          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 8e164f0faaea9ded21ed3c2d53cb57bf7d78159e
-          git merge --no-ff --no-commit 310f2a65dbba608a4fc401ceb688d2e74b2dd9c7
+          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = 5d38617d16f60d5a3a630cb16169d83a1c526a96
+          git merge --no-ff --no-commit c16a964343011e1676945789db297d01269012df
           # This reviewed document carries a trailing blank line from flagship.
           # Keep its bytes and check whitespace in every other staged path.
-          git diff --cached --exit-code 310f2a65dbba608a4fc401ceb688d2e74b2dd9c7 -- docs/bypass-attempts.md
+          git diff --cached --exit-code c16a964343011e1676945789db297d01269012df -- docs/bypass-attempts.md
           git diff --cached --check -- . ':(exclude)docs/bypass-attempts.md'
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
@@ -110,7 +110,7 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
-          git worktree add -q --detach "$RUNNER_TEMP/flagship" 310f2a65dbba608a4fc401ceb688d2e74b2dd9c7
+          git worktree add -q --detach "$RUNNER_TEMP/flagship" c16a964343011e1676945789db297d01269012df
           git clone --quiet --no-checkout https://github.com/Expectrail/Expectrail.git "$RUNNER_TEMP/expectrail"
           git -C "$RUNNER_TEMP/expectrail" checkout --quiet --detach de1ddd65cbad237d2ca32eed4c62b13ba645a6d3
           python -m pip install --constraint actions/setup-obaaf/constraints.txt -e ".[keys]"
