@@ -198,6 +198,95 @@ class KeptTest(unittest.TestCase):
         self.assertEqual(severities(workflow(SAFE, later='git fetch origin "$BRANCH"')), [])
 
 
+class ReviewTest(unittest.TestCase):
+    """The ways past the first head (6e4aa53) that its review found, each now reported as the base reported it."""
+
+    def test_a_literal_line_that_opens_the_runners_multi_line_form(self):
+        # `NOTES<<EOF` makes the next line NOTES's value, so `BRANCH=<branch>` is not what is set.
+        for opener in ('echo "NOTES<<EOF" >> "$GITHUB_ENV"', 'echo "BASH_ENV<<X" >> "$GITHUB_ENV"',
+                       'echo "NOTES" >> "$GITHUB_ENV"', 'echo "<<EOF" >> "$GITHUB_ENV"'):
+            with self.subTest(opener=opener):
+                self.assertEqual(severities(workflow(f"{opener}\n{SAFE}\necho EOF >> \"$GITHUB_ENV\"")), ["high"])
+        # A literal `NAME=` line and an empty line leave the next line alone.
+        self.assertEqual(severities(workflow(f'echo "A=1<<X" >> "$GITHUB_ENV"\necho >> "$GITHUB_ENV"\n{SAFE}')), [])
+
+    def test_an_env_value_that_names_the_runners_files(self):
+        # As the base: the line is not vouched for where an `env:` value names the file (the opener may be written
+        # through it), and a write only through `$F` is "cannot tell", since the checker does not read it as the file.
+        env = f"HEAD_REF: {HEAD_REF}\nF: ${{{{ github.env }}}}"
+        self.assertEqual(severities(workflow('echo "NOTES<<EOF" | tee -a "$F"\n' + SAFE, env=env)), ["high"])
+        self.assertEqual(severities(workflow(SAFE, env=env)), ["high"])
+        self.assertEqual(severities(workflow('echo "BRANCH=$HEAD_REF" | tee -a "$F"', env=env)), ["medium"])
+
+    def test_a_later_actions_script_that_writes_the_runners_files(self):
+        for script in ("core.addPath(process.env.BRANCH)", "core.exportVariable('BASH_ENV', process.env.BRANCH)"):
+            with self.subTest(script=script):
+                text = workflow(SAFE).replace("        run: |\n          echo done\n",
+                                              "        uses: actions/github-script@v7\n        with:\n"
+                                              f"          script: {script}\n")
+                self.assertEqual(severities(text), ["high"])
+
+    def test_an_extended_glob_turned_on_outside_the_script(self):
+        unquoted = "echo BRANCH=$HEAD_REF >> \"$GITHUB_ENV\""
+        shell = workflow(unquoted).replace("        run: |\n          echo BRANCH",
+                                           "        shell: bash -O extglob -e {0}\n        run: |\n          echo BRANCH")
+        self.assertEqual(severities(shell), ["high"])
+        defaults = workflow(unquoted).replace("    steps:\n", "    defaults:\n      run:\n"
+                                              "        shell: bash -O extglob -e {0}\n    steps:\n", 1)
+        self.assertEqual(severities(defaults), ["high"])
+        earlier = workflow(unquoted).replace("    steps:\n", "    steps:\n      - run: echo BASHOPTS=extglob >> "
+                                             "\"$GITHUB_ENV\"\n", 1)
+        self.assertEqual(severities(earlier), ["high"])
+        # Quoted, the text is one word whatever the glob options.
+        quoted = workflow(SAFE).replace("        run: |\n          echo \"BRANCH",
+                                        "        shell: bash -O extglob -e {0}\n        run: |\n          echo \"BRANCH")
+        self.assertEqual(severities(quoted), [])
+
+    def test_a_tilde_or_an_ampersand_in_a_replacement(self):
+        for part in ("${HEAD_REF/-/~-}", "${HEAD_REF/-/~}", "${HEAD_REF/-/~+}", "${HEAD_REF#~}", "${HEAD_REF/a/&}"):
+            with self.subTest(part=part):
+                self.assertEqual(severities(workflow(f'echo "BRANCH={part}" >> "$GITHUB_ENV"')), ["high"])
+                self.assertFalse(rules._LINE_PART_RE.match(part.replace("HEAD_REF", "A")))
+
+    def test_a_variable_bash_sets_itself(self):
+        script = 'read -r -d \'\' <<< "$TITLE" || true\necho "BRANCH=$REPLY" >> "$GITHUB_ENV"'
+        self.assertEqual(severities(workflow(script, env=f"REPLY: {HEAD_REF}\nTITLE: {TITLE}")), ["high"])
+        for name in ("_", "REPLY", "OPTARG", "MAPFILE", "BASH_REMATCH", "PWD", "OLDPWD", "reply"):
+            with self.subTest(name=name):
+                self.assertEqual(severities(workflow(f'echo "BRANCH=${{{name}}}" >> "$GITHUB_ENV"',
+                                                     env=f"{name}: {HEAD_REF}")), ["high"])
+
+    def test_a_job_that_may_run_the_step_in_powershell(self):
+        text = workflow(SAFE).replace("    runs-on: ubuntu-latest\n",
+                                      "    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n"
+                                      "    runs-on: ${{ matrix.os }}\n")
+        windows = workflow(SAFE).replace("runs-on: ubuntu-latest", "runs-on: windows-latest")
+        self.assertEqual(severities(windows), ["medium"])
+        self.assertEqual(severities(text), ["medium"])
+
+    def test_the_cost_is_linear_in_the_steps(self):
+        # The first head read every later step again for each step that asked: 900 steps took 64 s, not 10.
+        calls = []
+        saved = rules.expressions
+
+        def counting(value, *args):
+            calls.append(1)
+            return saved(value, *args)
+
+        rules.expressions = counting
+        self.addCleanup(setattr, rules, "expressions", saved)
+
+        def count(n):
+            calls.clear()
+            steps = "".join(f"      - env:\n          HEAD_REF: {HEAD_REF}\n        run: echo \"B{i}=$HEAD_REF\" >> "
+                            f"\"$GITHUB_ENV\"\n" for i in range(n))
+            check("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n" + steps)
+            return len(calls)
+
+        small, large = count(40), count(160)
+        self.assertLess(large, 6 * small, (small, large))
+
+
 class GuardsTest(unittest.TestCase):
     """Each guard is needed: turned off one at a time, a case above that it alone keeps loses its finding."""
 

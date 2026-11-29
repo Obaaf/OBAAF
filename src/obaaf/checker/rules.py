@@ -650,12 +650,13 @@ _LINE_FREE_EXPR_RE = re.compile(r"\$\{\{\s*(github(?:\.[A-Za-z_][A-Za-z0-9_-]*)+
 # An expansion of a variable whose result is the variable's text, a part of it, the same with its letters' case
 # changed, or the same with matches of a pattern replaced by literal text with no line break: `$NAME`, `${NAME}`,
 # `${NAME#pattern}` (and `##`, `%`, `%%`), `${NAME/pattern/text}` (and `//`), `${NAME,,}` (and `,`, `^`, `^^`) and
-# `${NAME:offset}` or `${NAME:offset:length}`. A pattern or a text holds no expansion, quote or space.
-_PATTERN = r"(?:[A-Za-z0-9_.@+=,~*?/:-]|\\/)*"
-_PATTERN_NO_SLASH = r"(?:[A-Za-z0-9_.@+=,~*?:-]|\\/)*"
+# `${NAME:offset}` or `${NAME:offset:length}`. A pattern or a text holds no expansion, quote, space, `~` (bash
+# puts a home folder, `PWD` or `OLDPWD` in its place; the review of 2d.41) or `&` (the matched text in bash 5.2).
+_PATTERN = r"(?:[A-Za-z0-9_.@+=,*?/:-]|\\/)*"
+_PATTERN_NO_SLASH = r"(?:[A-Za-z0-9_.@+=,*?:-]|\\/)*"
 _LINE_PART_RE = re.compile(
     r"\$(?:(?P<plain>[A-Za-z_][A-Za-z0-9_]*)|\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:"
-    r"|(?:##?|%%?)" + _PATTERN + r"|//?" + _PATTERN_NO_SLASH + r"(?:/[A-Za-z0-9_.@+=,~/:-]*)?"
+    r"|(?:##?|%%?)" + _PATTERN + r"|//?" + _PATTERN_NO_SLASH + r"(?:/[A-Za-z0-9_.@+=,/:-]*)?"
     r"|,,?|\^\^?|:[0-9]+(?::[0-9]+)?)\})\Z")
 # Names a line written to GITHUB_ENV keeps OBAAF-GHA-028 for, whatever text it holds: the names that `steers`, those
 # OBAAF's egress action refuses under its `env`, and the families a runner, an action or a common tool reads for its
@@ -665,7 +666,18 @@ _LINE_KEPT_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "STATE_", "NO
                        "PIP_", "UV_", "POETRY_", "CONDA", "CARGO_", "RUST", "GO", "DOTNET_", "DOCKER_", "XDG_",
                        "SSL_", "SSH_", "GPG", "GNUPG", "TAR_", "LC_", "LANG", "LESS", "CURL_", "WGET")
 _LINE_KEPT_NAMES = frozenset({"SHELL", "TMPDIR", "CDPATH", "IFS", "EDITOR", "VISUAL", "PAGER", "TZ", "TERM",
-                              "PROMPT_COMMAND"})
+                              "PROMPT_COMMAND", "CLASSPATH", "KUBECONFIG", "MAKEFLAGS", "CC", "CXX", "CPP", "PHPRC",
+                              "SBT_OPTS", "COMSPEC", "PSMODULEPATH", "TEMP", "TMP"})
+_LINE_KEPT_PREFIXES += ("AWS_", "TF_", "CMAKE_", "ERL_", "GH_", "KUBE", "CFLAGS", "CXXFLAGS", "LDFLAGS")
+# Variables bash or sh sets itself, which a script can change without an assignment the checker reads (bare `read`
+# and `select` set `REPLY`, `[[ =~ ]]` `BASH_REMATCH`, `getopts` `OPTARG`, bare `mapfile` `MAPFILE`, any command
+# `$_`, `cd` `PWD` and `OLDPWD`; the review of 2d.41): such a name is never read as an `env` value.
+_SHELL_SET_NAMES = frozenset({"_", "REPLY", "OPTARG", "OPTIND", "OPTERR", "MAPFILE", "COPROC", "PWD", "OLDPWD",
+                              "RANDOM", "SRANDOM", "LINENO", "SECONDS", "HISTCMD", "EPOCHREALTIME", "EPOCHSECONDS",
+                              "PPID", "UID", "EUID", "GROUPS", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "SHLVL",
+                              "COLUMNS", "LINES", "FUNCNAME", "PIPESTATUS", "DIRSTACK", "PS1", "PS2", "PS3", "PS4",
+                              "HISTFILE", "HISTSIZE", "MAIL", "MAILCHECK", "POSIXLY_CORRECT"})
+_SHELL_SET_PREFIXES = ("BASH", "COMP_", "READLINE_", "HIST")
 
 
 def _line_kept_name(name: str) -> bool:
@@ -836,7 +848,8 @@ def _names_runner_files(text: str) -> bool:
 
 def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean: frozenset = frozenset(),
                         source: bool = False, path_in_env: bool = False,
-                        opaque: bool = False, single_line: frozenset = frozenset()) -> RunnerFileWrite | None:
+                        opaque: bool = False, single_line: frozenset = frozenset(),
+                        loose: bool = True) -> RunnerFileWrite | None:
     """What a bash or sh script writes to GITHUB_ENV or GITHUB_PATH of text an outsider can write. `held`: the
     step's environment variables that hold such text, as `env:` spells them; `every`: an `env:` written as one
     expression, so any variable may; `clean`: the step's other `env:` names, which the checker can vouch for;
@@ -865,8 +878,11 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     a name read whole or in part (`_LINE_PART_RE`), the script not setting it, that write goes to GITHUB_ENV and
     not GITHUB_PATH, the name is not one `_line_kept_name` keeps, every other write to GITHUB_ENV is an `echo` of
     literal text (which ends its line, so no write leaves a line open for the next to finish), and nothing is left
-    unread, the result is "set": the line sets that one variable to that text, as an `env:` entry would. An
-    unquoted expansion counts only in a script that names none of `IFS`, `shopt`, `extglob` and `GLOBIGNORE`."""
+    unread, the result is "set": the line sets that one variable to that text, as an `env:` entry would. Every other
+    such `echo` must print an empty line or one that begins `NAME=` (not the runner's `NAME<<DELIMITER`), and no
+    `env:` value may name the runner's files. An unquoted expansion counts only where `loose` is false (the rule
+    has found no extended glob turned on outside the script) and the script names none of `IFS`, `shopt`,
+    `extglob` and `GLOBIGNORE`."""
     if not (held or every or source):
         return None
     if not (path_in_env or _names_runner_files(script)):
@@ -1043,7 +1059,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     index_of = {id(info[0]): k for k, info in enumerate(infos)}
     # Flagship slice 2d.41: an unquoted expansion is one word of the variable's text only while bash splits on its
     # own `IFS` and no extended glob (`!(x)`, which a branch's name can write) is turned on.
-    loose_words = bool(re.search(r"IFS|shopt|extglob|GLOBIGNORE", script))
+    loose_words = loose or bool(re.search(r"IFS|shopt|extglob|GLOBIGNORE", script))
 
     def echo_line(k: int, depth: int = 0) -> list | None:
         """The text command `k` prints, split at its expansions (`_MARKED_RE`), where it is the builtin `echo` with
@@ -1072,7 +1088,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         """The variable command `k` sets where what it prints (`echo_line`) is one line `NAME=` text whose every
         expansion is a name of `single_line`'s read whole or in part, which the script does not set; else None."""
         pieces = echo_line(k)
-        if pieces is None or every or source or not single_line:
+        if pieces is None or every or source or path_in_env or not single_line:
             return None
         for part in pieces[1::2]:
             match = _LINE_PART_RE.match(part)
@@ -1177,9 +1193,12 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
                 lines.add(line)
         elif "GITHUB_ENV" in sinks:
             # Anything but a literal `echo` (a group, another program, an expansion) may leave its line open, and
-            # the next write then ends a name it began (`printf BASH_` before `echo "ENV=$REF"`).
+            # the next write then ends a name it began (`printf BASH_` before `echo "ENV=$REF"`); a literal line that
+            # is not `NAME=` may open the runner's multi-line form (`echo "NOTES<<EOF"`), whose value the next line
+            # then is (the review of 2d.41).
             pieces = echo_line(k) if first not in _OPENERS else None
-            if pieces is None or len(pieces) > 1:
+            if pieces is None or len(pieces) > 1 or not (
+                    pieces[0] == "" or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", pieces[0])):
                 other_written = True
         if found == "unresolved":
             unread.append(f"what `{one_line(name.lstrip(chr(1)) or first, 40)}` writes there" if name or first
@@ -2156,11 +2175,12 @@ class WorkflowRules:
     @staticmethod
     def _line_free_names(scopes: list, held_names: frozenset) -> frozenset:
         """The names of `held_names` whose every value, in the workflow's, the job's and the step's `env` under any
-        letter case, is text that cannot hold a line break (`_line_free_value`; flagship slice 2d.41). None where an
-        `env` names `IFS`."""
+        letter case, is text that cannot hold a line break (`_line_free_value`; flagship slice 2d.41), and that bash
+        does not set itself (`_SHELL_SET_NAMES`). None where an `env` names `IFS`."""
         if any(str(key).strip().upper() == "IFS" for scope in scopes for key in scope):
             return frozenset()
-        return frozenset(name for name in held_names if all(
+        return frozenset(name for name in held_names if str(name).upper() not in _SHELL_SET_NAMES
+                         and not str(name).upper().startswith(_SHELL_SET_PREFIXES) and all(
             _line_free_value(value) for scope in scopes for key, value in scope.items()
             if str(key).lower() == name.lower()))
 
@@ -2174,39 +2194,63 @@ class WorkflowRules:
         """Whether a step after `step` in `job` may read one of `names` (variables a line of GITHUB_ENV sets) where
         the checker follows an `env:` entry and would not follow this one (flagship slice 2d.41): a `${{ }}` that
         reads it or the whole `env` context (a later step's `if:` gives only true or false), a text that names it
-        and the runner's files, or a local action, whose files may do either. The job's `outputs` are read too.
-        In a job `_LINE_STRICT_TRIGGERS` can start, any text of a later step that names it counts: there a
-        script that fetches a pull request's code by its branch's or its fork's name is OBAAF-GHA-002's, which
-        does not follow a variable set through GITHUB_ENV."""
+        and a way to write the runner's files (the files' variables or folder, `core.exportVariable`,
+        `core.addPath`), or a local action, whose files may do either. The job's `outputs` are read too. In a job
+        `_LINE_STRICT_TRIGGERS` can start, any text of a later step that names it counts: there a script that
+        fetches a pull request's code by its branch's or its fork's name is OBAAF-GHA-002's, which does not follow
+        a variable set through GITHUB_ENV. What each step reads is worked out once for each job (`_later_index`)."""
+        index = self._later_index(job)
+        at = next((n for n, each in enumerate(job.steps) if each is step), len(job.steps))
         lowered = {str(name).lower() for name in names}
-        strict = bool(job.triggers() & self._LINE_STRICT_TRIGGERS)
-        word = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(sorted(map(re.escape, lowered), key=len, reverse=True))
-                          + r")(?![A-Za-z0-9_])", re.I) if lowered else None
+        if max(index["env_any"], index["local"]) > at:
+            return True
+        words = index["words"] if job.triggers() & self._LINE_STRICT_TRIGGERS else index["file_words"]
+        return any(index["env"].get(name, -1) > at or words.get(name, -1) > at for name in lowered)
 
-        def reads(value) -> bool:
+    _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+
+    def _later_index(self, job: Job) -> dict:
+        """For `_later_steps_read`, the last step (its place among `job.steps`) that reads each `env` name through
+        a `${{ }}` (`env`), that reads the whole `env` context or one by a computed index (`env_any`), that uses a
+        local action (`local`), whose texts hold each word (`words`, lower case), and whose texts that name a way
+        to write the runner's files hold each word (`file_words`); the job's `outputs` count as after every step.
+        Worked out once for each job, so the cost is the job's text, not its text for each step that asks."""
+        memo = self.__dict__.setdefault("_later_indexes", {})
+        known = memo.get(id(job))
+        if known is not None and known[0] is job:
+            return known[1]
+        index: dict = {"env": {}, "env_any": -1, "local": -1, "words": {}, "file_words": {}}
+
+        def read(value, at: int) -> None:
             for text in _distinct_texts(value):
                 try:
                     for body in expressions(text):
                         for path in expr_mod.paths(body):
-                            if path and path[0].kind == expr_mod.NAME and path[0].value.lower() == "env" and (
-                                    len(path) < 2 or path[1].kind != expr_mod.NAME
-                                    or path[1].value.lower() in lowered):
-                                return True
+                            if not (path and path[0].kind == expr_mod.NAME and path[0].value.lower() == "env"):
+                                continue
+                            if len(path) < 2 or path[1].kind != expr_mod.NAME:
+                                index["env_any"] = at
+                            else:
+                                index["env"][path[1].value.lower()] = at
                 except expr_mod.TooComplex:
-                    return True
-                if word is not None and word.search(text) and (strict or _names_runner_files(text)):
-                    return True
-            return False
+                    index["env_any"] = at
+                found = {word.lower() for word in self._WORD_RE.findall(text)}
+                for word in found:
+                    index["words"][word] = at
+                if _names_runner_files(text) or self._RUNNER_FILE_TEXT_RE.search(_squeeze(text)):
+                    for word in found:
+                        index["file_words"][word] = at
 
-        for later in job.steps:
-            if later.index <= step.index:
-                continue
-            uses = later.raw.get("uses")
+        for at, each in enumerate(job.steps):
+            uses = each.raw.get("uses")
             if uses is not None and (not isinstance(uses, str) or is_local_reference(uses.strip())):
-                return True
-            if any(reads(value) for key, value in later.raw.items() if key != "if"):
-                return True
-        return reads(job.raw.get("outputs"))
+                index["local"] = at
+            for key, value in each.raw.items():
+                if key != "if":
+                    read(value, at)
+        read(job.raw.get("outputs"), len(job.steps))
+        memo[id(job)] = (job, index)
+        return index
 
     def _runner_file_injection(self, job: Job, step: Step, untrusted: bool, commits_pushed: bool) -> None:
         """OBAAF-GHA-028 for one step. A bash or sh `run` is read with `_runner_file_writes`; a `run` in another
@@ -2245,13 +2289,19 @@ class WorkflowRules:
                 outside = bool(re.search(r"\s-[a-zA-Z]*x|xtrace", given)) or any(
                     re.match(r"\s*(SHELLOPTS|BASHOPTS|BASH_ENV|BASH_FUNC_|ENV\s*$)", str(k))
                     for scope in scopes for k in scope)
+                # An extended glob turned on outside the script: in its `shell:` (`bash -O extglob`), or by an
+                # earlier step through GITHUB_ENV (`BASHOPTS=extglob`), which the checker does not follow.
+                loose = bool(re.search(r"extglob|(?<!\S)[-+][A-Za-z]*O", given)) or self._earlier_sets_variables(
+                    job, step)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
-                                            self._line_free_names(scopes, held_names))
+                                            self._line_free_names(scopes, held_names), loose)
             if shells - {"bash", "sh"} and (held_names or every or source) and (
                     self._RUNNER_FILE_TEXT_RE.search(_squeeze(script)) or path_in_env) \
                     and (found is None or found.state != "written"):
-                found = found or RunnerFileWrite("unresolved", held_names or frozenset({"*"}), _SINK_FILES,
-                                                 "the checker does not read this shell's writes to those files")
+                # A "set" holds only for bash and sh (the review of 2d.41): in PowerShell `echo` is not that builtin.
+                found = found if found is not None and found.state != "set" else RunnerFileWrite(
+                    "unresolved", held_names or frozenset({"*"}), _SINK_FILES,
+                    "the checker does not read this shell's writes to those files")
         payload = False
         if found is None or found.state != "written":
             for text in others:

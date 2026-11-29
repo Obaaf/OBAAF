@@ -9,7 +9,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 Slice 2d.41, #424; decision D-167, proposed. OBAAF-GHA-028 reports an outsider's text that a step writes to GITHUB_ENV, because a line break in it can set any variable for the later steps. It reported every such field, so `env: HEAD_REF: ${{ github.head_ref }}` with `echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"`, the form OBAAF-GHA-010's fix and zizmor's advice lead to, was a high on `pull_request` that could only be accepted.
 
 - **Now** a step whose every write of the text is the builtin `echo`, with no option, of one line that begins with a literal `NAME=` and whose expansions are only of a branch's, a tag's or a repository's name (`github.head_ref`, the head's `ref` and `label`, the head repository's names, `workflow_run.head_branch` and the like), read whole, trimmed, cut, case-changed or with matches replaced by plain text, gets no finding: such text cannot hold a line break (git refuses one in a ref name), so the line sets that one variable, as an `env:` entry would.
-- **It is still reported** where the write goes to GITHUB_PATH, where `NAME` is one a runner or a tool reads (`BASH_ENV`, `PATH`, `NODE_...`, `GIT_...`, `INPUT_...` and the like), where another write to GITHUB_ENV in the step may leave its line open, and where a later step reads `NAME` through `${{ }}`, writes it to the runner's files, uses a local action, or, in a job `pull_request_target`, `workflow_run`, a comment event or `workflow_call` starts, names it at all.
+- **It is still reported** in these cases:
+  - the write goes to GITHUB_PATH;
+  - `NAME` is one a runner or a tool reads (`BASH_ENV`, `PATH`, `NODE_...`, `GIT_...`, `INPUT_...` and the like);
+  - another write to GITHUB_ENV in the step may leave its line open or opens the runner's multi-line form (`echo "NOTES<<EOF"`);
+  - the variable is one bash sets itself (`REPLY`, `_`);
+  - an unquoted expansion where an extended glob may be on;
+  - a later step reads `NAME` through `${{ }}`, writes it to the runner's files (`core.addPath(process.env.BRANCH)` included) or uses a local action;
+  - in a job that `pull_request_target`, `workflow_run`, a comment event or `workflow_call` starts, a later step names `NAME` at all.
+- **A high can become a medium.** Where a job's matrix also runs the step on Windows, it is "cannot tell", as a Windows job alone was.
 - **A gate can go green.** Such a finding is gone, and a baseline entry that accepted one no longer matches.
 - **New CI job:** "Runner premise: a line of GITHUB_ENV ends only at a line feed", on Linux, macOS and Windows (advisory).
 - This repository and the first adopter are byte-identical with `flagship` `e6df109`.
