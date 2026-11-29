@@ -93,6 +93,10 @@ class ValueBodyTest(unittest.TestCase):
             "(github.event.issue.body && github.event.issue).title": ["github.event.issue.title"],
             "(github.head_ref == 'x' && github.event.issue || github.event.comment).body":
                 ["github.event.comment.body", "github.event.issue.body"],
+            # A group of `||` is true or false only when every operand is, and one of `&&` when its last is.
+            "(github.head_ref == 'x' || github.event.issue).title": ["github.event.issue.title"],
+            "(github.head_ref == 'x' && github.event.issue).title": ["github.event.issue.title"],
+            "(github.event.issue && github.head_ref == 'x').title": [],
             "case(github.event.issue.title == 'x', github.event.issue.body, 'd')": ["github.event.issue.body"],
             "case(github.head_ref, 'a', github.event.issue.title)": ["github.event.issue.title"],
             "success(github.event.issue.title)": ["github.event.issue.title"],

@@ -411,7 +411,8 @@ rules:
       written as one expression, and the `env` of a `parallel` group. Since slice 2d.37 a field an
       expression reads only to compare or test is not expanded: a comparison (`==`, `!=`, `<`, `<=`, `>`,
       `>=`), `!`, `contains`, `startsWith`, `endsWith`, the status functions, every operand of `&&` but its
-      last (it gives text only when it is empty) and `case`'s predicates give no text, read with GitHub's
+      last (it is the value only when it is falsy: null, false, 0, NaN or '') and `case`'s predicates give
+      no text, read with GitHub's
       own precedence, so `startsWith(github.head_ref, 'x') && 'a' || 'b'` is not reported, in a script or in
       an `env`, matrix, input or output value it reaches; an expression that reader does not take whole is
       read as written. The finding's expressions are as written, so an acceptance names the expression. A

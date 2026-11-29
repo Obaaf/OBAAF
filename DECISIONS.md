@@ -1723,7 +1723,7 @@ Proposed by scheduled run `dickcissel`.
     - `case`'s predicates, which GitHub requires to be true or false and never gives;
     - a field of a part that is true or false.
   - The rest is read as before, by `refs` and the field patterns.
-  - These read the result: `Rules._untrusted_fields` (with its pattern fallback), `_untrusted_indirectly`, `_held`'s job outputs, and `_env_taint`'s and `_whole_env`'s matrix and `env` references.
+  - These read the result: `WorkflowRules._untrusted_fields` (with its pattern fallback), `_untrusted_indirectly`, `_held`'s job outputs, and `_env_taint`'s and `_whole_env`'s matrix and `env` references.
   - So it applies to OBAAF-GHA-010 and to OBAAF-GHA-028, in a script and through an `env`, a matrix, a job's output or a called workflow's input. A caller's value is read in the `format()` the input put-in writes.
   - An index is read as written (`github.event[github.head_ref == 'x']` keeps `head_ref`).
 - **What it does not take is read as written.** That includes:
@@ -1732,10 +1732,9 @@ Proposed by scheduled run `dickcissel`.
   - a word that runs into a character GitHub's lexer refuses;
   - a number or a keyword in a place the lexer reads otherwise;
   - text after the expression;
-  - an unknown function or a `case` of the wrong arity, whose arguments all count;
   - nesting past 64.
 
-  Each of these is the wider reading.
+  Each of these is the wider reading. An unknown function, `success` and the others given an argument, and a `case` of the wrong arity are read as calls whose every argument may give text: a comparison inside such an argument is still put out (`unknownfn(github.event.comment.body == 'x')` is no finding, where the base gave a high), and GitHub refuses each of these expressions.
 - **The finding's facts are unchanged in kind.** The fields are those the rest reaches, and the expressions are written as they are, so an acceptance names the expression as before.
 
 **Reason.** A finding that is always accepted is noise (the brief's first point on the flagship adopter). These are false findings on common shapes, the precedent F-117 names, in the GitHub checker's queue (F-271, F-372).
@@ -1743,14 +1742,15 @@ Proposed by scheduled run `dickcissel`.
 GitHub's own reader answers what an expression's value is made of, so the class can be fixed rather than accepted. The tests check it against GitHub's semantics:
 - a table;
 - GitHub's own precedence cases;
-- a property test whose evaluator follows `evaluator.ts`, whose text has only the parentheses the precedence needs, and which fails a reader with `&&` and `||` swapped.
+- a property test whose evaluator follows `evaluator.ts` for what a value is made of (its comparisons are not GitHub's, which only changes the branch taken). Its text has the parentheses the precedence needs and about one in ten more, and it fails a reader with `&&` and `||` swapped.
 
-The review's differential fuzz of about 1.46 million expressions against the compiled reference found no case where GitHub's value held a context's text that the rewrite had put out.
+The review's differential fuzz found no case where GitHub's value held a context's text that the rewrite had put out. It ran about 365,000 expressions against the compiled reference, each with four sets of context values: about 1.46 million cases, of which about 1.0 million evaluated without error.
 
 **Consequences.**
-- **A gate can go green, and a finding can change.**
-  - On the base, a step expanding only such parts had OBAAF-GHA-010 at the job's severity, and a write of an `env` value holding only such parts had OBAAF-GHA-028. Neither is a finding now.
-  - A step whose other expressions still reach a field keeps its finding with fewer `fields` and `expressions`, so a baseline entry that accepted it no longer matches.
+- **A gate can go green, or red.**
+  - On the base, a step expanding only such parts had OBAAF-GHA-010 at the job's severity, and a write of an `env` value holding only such parts had OBAAF-GHA-028. Neither is a finding now, so a gate that failed on one can pass.
+  - A step whose other expressions still reach a field keeps its finding with fewer `fields` and `expressions`. A baseline entry that accepted it no longer matches, so the finding counts as new.
+  - A baseline entry that accepted a finding now gone, or one now narrowed, no longer matches a finding. Such entries fail the check at or above `--fail-on`. The review showed it: a v0.2 baseline accepting both base findings passed with `--fail-on medium` on the base, and failed on the head with two entries that no longer match. Remove them.
   - On the corpus: 5,831 findings became 5,825, the six above. This repository, the first adopter (Expectrail `dfe80e5`) and zizmor's test workflows at v1.32.0 are otherwise byte-identical with `10c7f55` (zizmor's `dataflow.yml` loses its false high).
 - **Stated limits.**
   - The pattern fallback still reads a field's name inside a string literal as that field: `github.head_ref == 'x' && 'github.event.issue.title'` names the title, where the base named `head_ref`. Both are false, and so is `${{ 'github.event.issue.title' }}` on the base.
