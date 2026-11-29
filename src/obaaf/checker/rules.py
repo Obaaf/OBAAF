@@ -864,6 +864,24 @@ _BACKGROUND_RE = re.compile(r"(?<![&>|<])&(?![&>])")
 _FD_REDIRECT_RE = re.compile(r"(?<![\w$}])(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\s*>(?:>|\|)?(?!\s*&)(?!\s*/dev/null\b)")
 _DELIMITER_REF_RE = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})\Z")
 _WORD_IN_TEXT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The first review of 2d.42: what reaches the delimiter, or runs the drawing command in another shell, without
+# naming either. Bash evaluates as arithmetic `((...))`, `$((...))`, `$[...]`, `[[ ... -eq ... ]]` (and `-ne`,
+# `-lt`, `-le`, `-gt`, `-ge`), an array's subscript, a substring's offset and a value given to a variable declared
+# `-i`, and arithmetic assigns (`x=EOF=7; : $((x))`, or an outsider's `EOF=7` read by `[[ $BODY -gt 0 ]]`). The
+# lexer loses a `(` that opens a subshell or an array on lines of their own, so an assignment inside one looks like
+# a command at the top of the script: any `(` that does not begin a command substitution is refused (a function,
+# `case`'s `(pattern)`, a process substitution and parentheses in quoted text too). A `${{ }}` pastes text into the
+# script before bash reads it. `BASH_CMDS`, like `hash` and `PATH`, decides which program a command's name runs.
+_ARITHMETIC_RE = re.compile(
+    r"\$\[|-(?:eq|ne|lt|le|gt|ge)\b|\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\["
+    r"|\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*:(?![-=+?])(?!\s*-?[0-9]+\s*(?::\s*-?[0-9]+\s*)?\})"
+    r"|[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]*\]\+?="
+    r"|(?<![\w.-])(?:declare|typeset|local|readonly|export)\b[^\n;|&]*\s-[A-Za-z]*i")
+_STEERING_NAMES = frozenset({"PATH", "ENV", "SHELLOPTS", "CDPATH", "EXECIGNORE", "GLOBIGNORE", "IFS",
+                             "POSIXLY_CORRECT", "PS4", "HOME"})
+# A plain expansion, `$NAME` or `${NAME}`: the only kind a line of a block's value may hold (not `${NAME@P}`,
+# whose prompt expansion expands what the outsider wrote, `$EOF` included).
+_PLAIN_REF_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
 # More delimiters than any script needs is read as none (each costs a pass over the script's commands).
 _MAX_DELIMITERS = 16
 
@@ -902,7 +920,8 @@ def _random_delimiter_source(inner: str) -> bool:
 
 
 def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanced: bool, echo_line, content,
-                      assigned: dict, holding: set, set_otherwise: set) -> dict:
+                      assigned: dict, holding: set, set_otherwise: set, vouched: set = frozenset(),
+                      known: frozenset = frozenset()) -> dict:
     """The commands of a bash or sh script (`_runner_file_writes`'s `infos`) that write the runner's multi-line form
     to GITHUB_ENV with a delimiter drawn at random (flagship slice 2d.42, D-168): {index: role}, where the role is
     ("open", NAME), ("content",) or ("close", NAME) for a block written by one command for each line, and
@@ -914,15 +933,22 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
     its last `echo "$DELIMITER"`, both the builtin `echo` with no option (`echo_line`), and every command between
     them writes a value's lines: `echo`, `printf` or `cat` of a here-document whose text is the outsider's
     (`content` "written") or is vouched for ("clean"), with no command substitution, positional parameter or
-    indirect name. Each command of a block is at the top of the script (or directly inside its one group) and runs
-    after the one before it whatever their status (no `&&`, `||`, pipe or `&`), and, outside a group, appends to
-    GITHUB_ENV with `>>` and has no other redirection. Nothing is vouched for in a script that sends a job to the
-    background, redirects a numbered descriptor other than to a descriptor or `/dev/null`, sets `PATH`, runs `hash`,
-    or whose compound commands the lexer could not pair. Whether an earlier line written elsewhere leaves a line
-    open is the caller's (`other_written`)."""
+    indirect name, whose every expansion is a plain `$NAME` or `${NAME}` of text fixed before the step began (one of
+    `holding`) or text the checker vouches for (`vouched`), with no `${{ }}`. Each command of a block is at the top
+    of the script (or directly inside its one group) and runs after the one before it whatever their status (no
+    `&&`, `||`, pipe or `&`), and, outside a group, appends to GITHUB_ENV with `>>` and has no other redirection.
+    Nothing is vouched for in a script that sends a job to the background, redirects a numbered descriptor other
+    than to a descriptor or `/dev/null`, holds a `(` that does not begin a command substitution, an arithmetic
+    context (`_ARITHMETIC_RE`) or a `${{ }}`, sets `PATH`, `BASH_CMDS` or another name bash steers by
+    (`_STEERING_NAMES`, `BASH...`), runs `hash`, or whose compound commands the lexer could not pair. A delimiter
+    may not be one of `known` (the step's `env` names) or a runner's value (`HOME`, `CI`, `GITHUB_...`). Whether an
+    earlier line written elsewhere leaves a line open is the caller's (`other_written`)."""
     if not balanced or _BACKGROUND_RE.search(script) or _FD_REDIRECT_RE.search(script):
         return {}
-    if "PATH" in assigned or "PATH" in set_otherwise or any(info[1] == "hash" for info in infos):
+    if "(" in script.replace("$(", "") or "${{" in script or _ARITHMETIC_RE.search(script):
+        return {}
+    if any(name.upper() in _STEERING_NAMES or name.upper().startswith("BASH")
+           for name in (*assigned, *set_otherwise)) or any(info[1] == "hash" for info in infos):
         return {}
 
     def sequential(k: int) -> bool:
@@ -948,6 +974,7 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
             candidates.setdefault(match.group(1), k)
     candidates = {name: k for name, k in candidates.items() if name not in refused
                   and len(assigned.get(name, ())) == 1 and name not in set_otherwise and name not in holding
+                  and name not in known and not _RUNNER_VALUES_RE.match(name) and name.upper() not in _STEERING_NAMES
                   and name.upper() not in _SHELL_SET_NAMES and not name.upper().startswith(_SHELL_SET_PREFIXES)}
     if not candidates or len(candidates) > _MAX_DELIMITERS:
         return {}
@@ -977,9 +1004,20 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
         args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
         if not (name in ("echo", "printf") and not command.stdin or name == "cat" and command.stdin and not args):
             return False
-        if parts.substitution or parts.indirect or parts.positional or any(w.inner for w in command.words):
+        if parts.substitution or parts.indirect or parts.positional or any(w.inner or w.expr for w in command.words):
             return False
         if any(_names_runner_files(text) for _kind, text, _l in command.stdin):
+            return False
+        # The first review: a value's every expansion plain and of text fixed before the step began or vouched for
+        # (`${BODY@P}` expands `$EOF` written in the text; a value fetched during the step may be written after the
+        # delimiter reached the log).
+        expansions = [part for w in command.words if not w.redirect for part in _MARKED_RE.findall(w.text)]
+        if any(not _PLAIN_REF_RE.fullmatch(part) for part in expansions):
+            return False
+        if any("`" in _PLAIN_REF_RE.sub("", text) or "$" in _PLAIN_REF_RE.sub("", text)
+               for _kind, text, literal in command.stdin if not literal):
+            return False
+        if not parts.names <= set(holding) | set(vouched):
             return False
         return content(k) in ("written", "clean")
 
@@ -1105,7 +1143,9 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     if problem:
         return RunnerFileWrite("unresolved", frozenset(held) or frozenset({"*"}), _SINK_FILES,
                                "the checker cannot read the script as bash")
-    opaque = opaque or bool(_OPAQUE_RE.search(script))
+    # Tracing turned on in a quoted form (`set -"x"`, `set "-x"`) is tracing too (the first review of 2d.42; D-154
+    # says "in any of its forms"): the script is read again with its quotes taken out (`_squeeze`).
+    opaque = opaque or bool(_OPAQUE_RE.search(script)) or bool(_OPAQUE_RE.search(_squeeze(script)))
     infos = []                  # (command, name, parts, plain sets {name: parts}, other names set)
     skip = set()
     array_words: set = set()
@@ -1410,7 +1450,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     balanced = balanced and not stack
 
     blocks = _delimited_blocks(script, infos, ctx, members, balanced, echo_line, content, assigned, holding,
-                               set_otherwise) \
+                               set_otherwise, vouched, frozenset(held) | frozenset(clean)) \
         if delimit and not (opaque or every or source or path_in_env or setter_computed) else {}
 
     unread: list = []
@@ -2621,8 +2661,11 @@ class WorkflowRules:
                          and not self._earlier_names_runner_files(job, step) and job.raw.get("container") is None)
                 single_line = self._line_free_names(scopes, held_names, step) if vouch else frozenset()
                 # Flagship slice 2d.42: the runner's multi-line form with a delimiter drawn at random is read on the
-                # same terms, and not where an `env` sets `PATH`, which decides what the drawing command runs.
-                delimit = bool(vouch) and not any(str(k).strip().upper() == "PATH" for scope in scopes for k in scope)
+                # same terms, and not where an `env` sets `PATH` or another name bash steers by, which may decide
+                # what the drawing command runs.
+                delimit = bool(vouch) and not any(
+                    str(k).strip().upper() in _STEERING_NAMES or str(k).strip().upper().startswith("BASH")
+                    for scope in scopes for k in scope)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
                                             single_line, False, delimit)
             if shells - {"bash", "sh"} and (held_names or every or source) and (

@@ -168,6 +168,9 @@ class TheDelimiterTest(unittest.TestCase):
     def test_path_in_an_env_keeps_the_finding(self):
         self.assertEqual(severities(workflow(DOCS, env=f"BODY: {BODY}\nPATH: ./bin:/usr/bin")), ["high"])
         self.assertEqual(severities(workflow(DOCS, job_env="PATH: ./bin:/usr/bin")), ["high"])
+        for name in ("EXECIGNORE", "CDPATH", "BASH_COMPAT", "Path"):
+            with self.subTest(name=name):
+                self.assertEqual(severities(workflow(DOCS, env=f"BODY: {BODY}\n{name}: x")), ["high"])
 
 
 class TheBlockTest(unittest.TestCase):
@@ -267,3 +270,68 @@ class TheStepTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirstReviewTest(unittest.TestCase):
+    """The first review's ways past `92b5b2b`, each run in bash 5.2 and a copy of the runner's parser: an outsider who
+    writes BODY set `BASH_ENV` for the later steps. Each is fixed by class."""
+
+    BLOCK = 'echo "PR_TEXT<<$EOF" >> "$GITHUB_ENV"\necho "$BODY" >> "$GITHUB_ENV"\necho "$EOF" >> "$GITHUB_ENV"'
+
+    def assert_kept(self, before, block=None, **kw):
+        script = before + "\n" + (block or self.BLOCK)
+        self.assertNotEqual(severities(workflow(script, on="pull_request_target", **kw)), [], script)
+
+    def test_an_assignment_the_lexer_takes_for_the_top_of_the_script(self):
+        # A `(` alone on its line is lost by the lexer, so the draw runs in a subshell and the block reads what the
+        # variable held before; the lines of a multi-line array are read as commands of their own.
+        for name in ("HOME", "CI", "EOF"):
+            block = self.BLOCK.replace("$EOF", "$" + name)
+            with self.subTest(name=name):
+                self.assert_kept(f"(\n  {name}=$(openssl rand -hex 16)\n)", block)
+        self.assert_kept("(\n  EOF=$(openssl rand -hex 16)\n)", env=f"BODY: {BODY}\nEOF: END")
+        self.assert_kept("OPTS=(\n  --quiet\n  EOF=$(openssl rand -hex 16)\n)")
+        self.assert_kept("case x in\n  (x) EOF=$(openssl rand -hex 16) ;;\nesac")
+
+    def test_arithmetic_that_assigns_the_delimiter(self):
+        draw = "EOF=$(openssl rand -hex 16)\n"
+        for line in ("x=E\nx+=OF=7\n: $(( x ))", "x=E\nx+=OF=7\n[[ $x -eq 7 ]] || true",
+                     'if [[ "$BODY" -gt 0 ]]; then :; fi', "if (( BODY > 0 )); then :; fi",
+                     'declare -i n\nn="$BODY"', 'y=abc\necho "${y:$BODY}"', 'echo "${a[$BODY]}"', 'b[$BODY]=1',
+                     "echo $[BODY]", "for ((i=BODY; 0; )); do :; done"):
+            with self.subTest(line=line):
+                self.assert_kept(draw + line)
+
+    def test_prompt_expansion_of_the_text(self):
+        self.assert_kept(DD, self.BLOCK.replace('echo "$BODY"', 'echo "${BODY@P}"'))
+        self.assert_kept(DD, self.BLOCK.replace('echo "$BODY"', 'echo "${BODY@E}"'))
+
+    def test_the_drawing_command_replaced_through_bash_cmds(self):
+        self.assert_kept("BASH_CMDS[openssl]=/bin/echo\nEOF=$(openssl rand -hex 16)")
+        self.assert_kept("BASH_CMDS=([openssl]=/bin/echo)\nEOF=$(openssl rand -hex 16)")
+
+    def test_text_fetched_after_the_draw(self):
+        self.assert_kept(DD + '\nLATER=$(gh api repos/o/r/issues/comments/1 --jq .body)',
+                         self.BLOCK.replace('echo "$BODY"', "printf '%s\\n%s\\n' \"$BODY\" \"$LATER\""))
+
+    def test_a_value_line_github_pastes(self):
+        line = 'echo "${{ github.event.pull_request.body }}" >> "$GITHUB_ENV"'
+        found = check(workflow(DD + "\n" + self.BLOCK.replace('echo "$BODY" >> "$GITHUB_ENV"', line),
+                               on="pull_request_target"))
+        self.assertIn("OBAAF-GHA-028", {f.rule for f in found.findings})
+        self.assertIn("OBAAF-GHA-010", {f.rule for f in found.findings})
+
+    def test_tracing_turned_on_in_a_quoted_form(self):
+        for line in ('set -"x"', 'set "-x"', "set -'x'"):
+            with self.subTest(line=line):
+                self.assert_kept(DD + "\n" + line)
+        # And for the rest of OBAAF-GHA-028: a clean write is no longer vouched for (D-154).
+        for line in ('set -"x"', 'set "-x"'):
+            found = rules._runner_file_writes(f'{line}\necho "A=$OTHER" >> "$GITHUB_ENV"', frozenset({"BODY"}),
+                                              clean=frozenset({"OTHER"}))
+            self.assertEqual(found.state, "unresolved", line)
+
+    def test_what_still_holds(self):
+        # Parentheses only in command substitutions, a default, a literal offset: still no finding.
+        script = (DD + '\nTITLE="${BODY:0:80}"\nX="${UNSET:-none}"\n' + self.BLOCK)
+        self.assertEqual(severities(workflow(script, on="pull_request_target")), [])
