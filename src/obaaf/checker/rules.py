@@ -726,8 +726,13 @@ def _opaque_command(words: list, at: int) -> bool:
                 return False            # the name is a path: a program
         if head.glob:
             # A glob that matches nothing leaves no word under `nullglob` (`./no[n]e set -x`), whatever its `/`s: the
-            # next word may be the name. One that matches is a file's path, a program.
-            if _set_traces([w for w in rest[i + 1:] if not w.computed]):
+            # next word may be the name. One that matches is a file's path, a program, or a file the script made that
+            # is named like a builtin (`: > tr''ap` then `tra[p] ...`), so a pattern that matches such a name counts.
+            # (A pattern with no two letters in a row outside its brackets, `*` or `?????`, which the lexer also makes of
+            # `case` patterns, is not matched: a stated limit, D-169.)
+            if _set_traces([w for w in rest[i + 1:] if not w.computed]) or re.search(
+                    r"[A-Za-z]{2}", re.sub(r"\[[^\]]*\]", "", known)) and any(
+                    fnmatch.fnmatchcase(opaque_name, known) for opaque_name in _OPAQUE_NAMES):
                 return True
             i, wrapped = i + 1, True
             continue
