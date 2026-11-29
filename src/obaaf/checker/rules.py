@@ -423,6 +423,23 @@ def _names_file_var(text: str) -> bool:
 # `${NAME:-/dev/stdout}` (or stderr, or null), which keeps a script runnable outside Actions.
 _FILE_TARGET_RE = re.compile(r"\x03\$(?:(GITHUB_[A-Z_]+)|\{(GITHUB_[A-Z_]+)(?::-/dev/(?:stdout|stderr|null))?\})\x03\Z")
 _ENV_LINE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# Flagship slice 2d.38: the words of a step's texts, among which OBAAF-GHA-026 looks for an `env` variable's name,
+# and the forms that read a variable by a name the checker cannot see, after which every `env` value counts: bash's
+# `${!name}` and `eval`, a name reference (`declare -n`), `printenv`, `compgen`, and a lookup of the environment in
+# another language (`os.environ[...]`, `getenv(...)`, `process.env[...]`, `ENV[...]`, `$ENV{...}`, `%ENV`,
+# `GetEnvironmentVariable`, PowerShell's `env:` drive). A literal lookup there counts too, which only reads more.
+_ENV_NAME_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_ANY_NAME_RE = re.compile(r"\$\{\s*!|\beval\b|\b(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*n|\bprintenv\b"
+                              r"|\bcompgen\b|environ|getenv|process\s*\.\s*env\s*\[|\bENV\s*[\[{]|%ENV\b"
+                              r"|GetEnvironmentVariable|\benv:", re.I)
+_ENV_VALUE_EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
+
+
+def _env_value_expressions(value: str) -> list:
+    """The `${{ }}` expressions of an `env` value (flagship slice 2d.38), or the whole value where what is left
+    holds `${{` or `}}`: an expression not closed, or one with `}}` in a string, which the plain match cuts short."""
+    rest = _ENV_VALUE_EXPRESSION_RE.sub("", value)
+    return [value] if "${{" in rest or "}}" in rest else _ENV_VALUE_EXPRESSION_RE.findall(value)
 # Words that may begin a command before its name; the lexer gives `then echo ...` as one command.
 _LEADING_WORDS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "!", "{"})
 # The redirections that write to GITHUB_ENV from its end, or from its start after emptying it.
@@ -3496,16 +3513,58 @@ class WorkflowRules:
         if step.uses and step.uses.strip().lower().startswith("docker://"):
             entry, args = given.get("entrypoint"), given.get("args")
             others.append((" ".join(v for v in (entry, args) if isinstance(v, str)), True))
-        others += [(v, False) for v in step.env.values() if isinstance(v, str)]
         # Their known readings too (flagship slice 2d.34), as the lanes read them (D-158): `command: claude ${{
         # matrix.flags }}` given to a retry action.
         others = [(text, command_like) for value, command_like in others
                   for text in self._known_options_texts(job, step, value)]
-        named = [text for text, _bash in parts] + [v for v, _c in others] + [
-            v for scope in (job.env, self.wf.env) if isinstance(scope, dict) for v in scope.values() if isinstance(v, str)]
+        input_texts = [v for v, _c in others]
+        named = [text for text, _bash in parts] + input_texts
+        # The step's `env` values, each with its name and its readings, read as the step's inputs are.
+        step_env = [(key, self._known_options_texts(job, step, value))
+                    for key, value in (step.env.items() if isinstance(step.env, dict) else ()) if isinstance(value, str)]
+        others += [(text, False) for _key, texts in step_env for text in texts]
         matrix = job.raw.get("strategy")
         if isinstance(matrix, dict):
             named += _strings_in(matrix.get("matrix"), 2000)
+        # An `env` value of the step, its job or its workflow is the step naming the tool where a text of the step
+        # reads its variable (its name as a word, in any letter case), or reads variables by a name the checker
+        # cannot see; otherwise only where the value is itself a command that starts the tool, which code the
+        # checker cannot read may run from the variable (flagship slice 2d.38: an attribute list, prose or a folder
+        # that only mentions the name made every step of a workflow that runs a script from `RUNNER_TEMP` "cannot
+        # tell"). `_agent_command` reads the values left in `env_unread` with `agent_flags.starts_program`. The
+        # step's own `env` values are texts of the step too, each apart: a value is not read by its own text
+        # (`SKILLS: .claude/skills` holds the word `skills`).
+        base_texts = [text for text, _bash in parts] + input_texts
+        own_texts = [texts for _key, texts in step_env]
+        any_name = any(_ENV_ANY_NAME_RE.search(text) for text in base_texts) or any(
+            _ENV_ANY_NAME_RE.search(text) for texts in own_texts for text in texts)
+        base_words = {w.casefold() for text in base_texts for w in _ENV_NAME_WORD_RE.findall(text)}
+        own_words = [{w.casefold() for text in texts for w in _ENV_NAME_WORD_RE.findall(text)} for texts in own_texts]
+        folded: dict = {}
+
+        def reads(key: str, own: int | None) -> bool:
+            """Whether a text of the step other than the value at `own` reads the variable `key`."""
+            name = key.casefold()
+            if _ENV_LINE_NAME_RE.match(key):
+                return name in base_words or any(name in ws for n, ws in enumerate(own_words) if n != own)
+            # A name that is not a plain word (`my-tool`, read as `${{ env['my-tool'] }}` or by a program): anywhere.
+            if not folded:
+                folded["base"] = "\n".join(base_texts).casefold()
+                folded["own"] = ["\n".join(texts).casefold() for texts in own_texts]
+            return name in folded["base"] or any(name in t for n, t in enumerate(folded["own"]) if n != own)
+        env_unread: list = []
+        scoped_values = [(key, texts, n) for n, (key, texts) in enumerate(step_env)] + [
+            (key, [value], None) for scope in (job.env, self.wf.env) if isinstance(scope, dict)
+            for key, value in scope.items() if isinstance(value, str)]
+        for key, texts, own in scoped_values:
+            if any_name or reads(str(key), own):
+                named += texts
+            else:
+                # What GitHub puts in at run time (a secret, a variable, an output) is not known: a value's `${{ }}`
+                # expressions count as before (`${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`), its literal text only as
+                # a command that starts the tool.
+                named += [part for text in texts for part in _env_value_expressions(text)]
+                env_unread += texts
         scopes = [step.raw.get("env"), job.raw.get("env"), self.wf.raw.get("env")]
         # An `env` written as one expression (`env: ${{ fromJSON(...) }}`) can set any name: none is known.
         scoped = not any(scope is not None and not isinstance(scope, dict) for scope in scopes)
@@ -3532,7 +3591,7 @@ class WorkflowRules:
                 cheap_cache[key] = agent_flags.put_in_cheaply(
                     text, scopes, put_ins.names if put_ins is not None else None, (step.seq, n))
             cheap.append((text, cheap_cache[key]))
-        return parts, languages, shell_sources, others, named, scopes, scoped, put_ins, cheap
+        return parts, languages, shell_sources, others, named, scopes, scoped, put_ins, cheap, env_unread
 
     def _agent_command(self, job: Job, step: Step, tool: str, name: str, flags: list, programs: list,
                        packages: list, command: tuple | None = None) -> None:
@@ -3540,7 +3599,12 @@ class WorkflowRules:
         # (`_command_parts`, flagship slice 2d.28, #227), and only what names this tool is read for each.
         if command is None:
             command = self._command_parts(job, step)
-        parts, languages, shell_sources, others, named, scopes, scoped, put_ins, cheap = command
+        parts, languages, shell_sources, others, named, scopes, scoped, put_ins, cheap, env_unread = command
+        # An `env` value no text of the step reads counts only where it is a command that starts the tool
+        # (flagship slice 2d.38, `_command_parts`).
+        unread_commands = [v for v in env_unread if agent_flags.starts_program(v, programs, packages)]
+        if unread_commands:
+            named = named + unread_commands
         named_unread = any(put is None and agent_flags.names_when_put_in(text, scopes, programs, packages)
                            for text, put in cheap)
         if not named_unread and not any(agent_flags.appears(t, programs, packages) for t in named) and not any(

@@ -4,6 +4,14 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### An `env` value that only mentions an agent's name no longer makes a step "cannot tell"
+
+Slice 2d.38, #451; decision D-164, proposed. OBAAF-GHA-026 gives a medium "cannot tell" for a command it cannot read, in a step that names the tool, and it took every `env` value of the step, its job and its workflow as the step naming it. GitHub's agentic-workflow lock files set `OTEL_RESOURCE_ATTRIBUTES: '...,gh-aw.engine.id=claude'` in the workflow's `env`, which no step reads, so every step there that runs a script from `RUNNER_TEMP` was "cannot tell".
+
+- **Now** an `env` value counts only where a text of the step reads the variable (or reads variables by a name the checker cannot see, such as `${!n}` or `eval`), where its `${{ }}` names the tool, or where the value is itself a command that starts the tool (`claude`, `npx @anthropic-ai/claude-code`).
+- **A gate can go green, or red.** A baseline entry that accepted such a finding no longer matches one, and at or above `--fail-on` such entries fail the check until they are removed.
+- **On 40 public repositories' workflows** (about 1,250 files), 317 of these findings are gone (elastic/kibana 214, home-assistant/core 71, microsoft/vscode 32) and none is new. This repository and the first adopter are byte-identical with `flagship` `eb54152` in text, JSON, SARIF, `--summary` and `--lanes`.
+
 ### A field read only to compare or test is no longer reported as expanded
 
 Slice 2d.37, #448; decision D-163, proposed. OBAAF-GHA-010 took every context an expression reads as text it may expand. So did the readers of what an `env`, matrix, input or output value holds, which OBAAF-GHA-028 uses. A comparison, `!`, `contains`, `startsWith`, `endsWith` and the status functions give only true or false. `a && b` gives `a` only when `a` is falsy (null, false, 0, NaN or ''), which holds no outsider text.
