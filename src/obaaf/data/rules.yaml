@@ -1235,8 +1235,9 @@ rules:
       GITHUB_ENV in the step is not an `echo` of literal text that prints an empty line or one that begins
       `NAME=` (it may leave its line open, or open the runner's `NAME<<DELIMITER` form), where an `env:`
       value names the runner's files, where the script sets the variable or names it other than as its
-      expansion (`printf -vNAME`, `read 'NAME[0]'`), where a `read`, `mapfile` or the like is given a name it
-      cannot read, where an unquoted expansion meets a `shell:` other than GitHub's own forms of bash and sh
+      expansion (`printf -vNAME`, `read 'NAME[0]'`), where a `read`, `mapfile`, `printf -v` or the like is
+      given a name it cannot read or the script runs a computed command, `builtin`, `command`, `eval`,
+      `source` or an indirect expansion, where the job runs in a `container:`, where an unquoted expansion meets a `shell:` other than GitHub's own forms of bash and sh
       or an earlier step that may set variables, where a label of the job names Windows (then "cannot
       tell"), and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`), names it in
       a step any of whose texts names a way to write the runner's files (`core.addPath` included), uses a

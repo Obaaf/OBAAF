@@ -336,6 +336,35 @@ class SecondReviewTest(unittest.TestCase):
         self.assertEqual(severities(later), ["high"])
 
 
+class ThirdReviewTest(unittest.TestCase):
+    """The ways past the third head (4e37a4a) that the review's third pass found."""
+
+    def test_a_wrapper_or_a_computed_command_before_a_setter(self):
+        env = f"HEAD_REF: {HEAD_REF}\nTITLE: {TITLE}"
+        for before in ("p=HEAD; builtin read -r -d '' \"${p}_REF\" <<< \"$TITLE\" || true",
+                       'p=HEAD; command eval "${p}_REF=\\$TITLE"', "p=HEAD; printf -v\"${p}_REF\" '%s' \"$TITLE\"",
+                       'n=x; builtin printf -v "$n" x', 'n=x; time read "$n" < /dev/null',
+                       'c=printf; $c -v "$n" x', 'P=HEAD; command declare "${P}_REF=$TITLE"',
+                       'n=x; builtin mapfile -u 3 "$n"', 'n=x; : "${!n:=$TITLE}"', 'exec "$c"'):
+            with self.subTest(before=before):
+                self.assertEqual(severities(workflow(f"{before}\n{SAFE}", env=env)), ["high"])
+        # Ordinary commands, and builtins given names written out, leave the line alone.
+        for before in ('set -e\ngit --version\nexport FOO="$TITLE"\nprintf -v OUT "%s" x\nread -r X < /dev/null || :',):
+            with self.subTest(before=before):
+                self.assertEqual(severities(workflow(f"{before}\n{SAFE}", env=env)), [])
+
+    def test_a_job_in_a_container(self):
+        for container in ("ubuntu:24.04", "{image: 'ubuntu:24.04', env: {BASHOPTS: extglob}}"):
+            with self.subTest(container=container):
+                text = workflow(SAFE).replace("    steps:\n", f"    container: {container}\n    steps:\n", 1)
+                self.assertEqual(severities(text), ["high"])
+
+    def test_a_shell_whose_options_run_another_file(self):
+        text = workflow("echo BRANCH=$HEAD_REF >> \"$GITHUB_ENV\"").replace(
+            "        run: |\n          echo BRANCH", "        shell: bash - pipefail {0}\n        run: |\n          echo BRANCH")
+        self.assertEqual(severities(text), ["high"])
+
+
 class GuardsTest(unittest.TestCase):
     """Each guard is needed: turned off one at a time, a case above that it alone keeps loses its finding."""
 

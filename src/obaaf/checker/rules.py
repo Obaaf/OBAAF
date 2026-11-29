@@ -1101,10 +1101,21 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
             texts = [w.shown for w in command.words] + [text for _kind, text, _literal in command.stdin]
             for text in texts:
                 touched.update(touch_re.findall(expansion_re.sub("", text)))
+            args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
             if name in ("read", "mapfile", "readarray", "getopts", "wait") and any(
                     w.computed or w.text.startswith("-") and "C" in w.text and name in ("mapfile", "readarray")
-                    for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect):
+                    for w in args):
                 setter_computed = True
+            # The third review: a command whose name the checker cannot read, or a word that runs the next as a
+            # builtin or a command, may set any variable; so may `printf -v` given a name it cannot read.
+            if name in ("\x03", "builtin", "command", "time", "coproc", "eval", "source", ".", "let", "unset",
+                        "enable", "trap") or name == "exec" and any(w.computed for w in args):
+                setter_computed = True
+            if name == "printf" and any(w.text.startswith("-v") and (w.computed or w.text == "-v" and (
+                    n + 1 >= len(args) or args[n + 1].computed)) for n, w in enumerate(args)):
+                setter_computed = True
+        if re.search(r"\$\{\s*!", script):
+            setter_computed = True      # `${!n:=...}` sets the variable `n` names
 
     def line_name(k: int) -> str | None:
         """The variable command `k` sets where what it prints (`echo_line`) is one line `NAME=` text whose every
@@ -2214,7 +2225,7 @@ class WorkflowRules:
     # name (flagship slice 2d.41): none, `bash` or `sh`, or one of those with the options GitHub's own forms give
     # (`bash --noprofile --norc -eo pipefail {0}`, `sh -e {0}`). Any other (`bash -O extglob`, `bash -i`, whose rc
     # files may turn an extended glob on, `bash -c "..."`) may let a name such as `!(z)` match files (the review).
-    _STOCK_SHELL_RE = re.compile(r"\s*(?:(?:bash|sh)(?:\s+(?:--noprofile|--norc|-[eu]*o?\s+pipefail|-[eu]+))*"
+    _STOCK_SHELL_RE = re.compile(r"\s*(?:(?:bash|sh)(?:\s+(?:--noprofile|--norc|-[eu]*o\s+pipefail|-[eu]+))*"
                                  r"(?:\s+\{0\})?)?\s*\Z")
 
     # Events that start a job with the base repository's secrets and a token that can write while an outsider chose
@@ -2332,8 +2343,12 @@ class WorkflowRules:
                 # An extended glob turned on outside the script: in its `shell:` (`bash -O extglob`), or by an
                 # earlier step through GITHUB_ENV (`BASHOPTS=extglob`), which the checker does not follow.
                 loose = not self._STOCK_SHELL_RE.match(given) or self._earlier_sets_variables(job, step)
+                # A job in a container runs its steps with the image's and `container.env`'s variables, which
+                # the checker does not read (`BASHOPTS`, `BASH_ENV`; the third review): no line is vouched for.
+                single_line = frozenset() if job.raw.get("container") is not None else self._line_free_names(
+                    scopes, held_names)
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
-                                            self._line_free_names(scopes, held_names), loose)
+                                            single_line, loose)
             if shells - {"bash", "sh"} and (held_names or every or source) and (
                     self._RUNNER_FILE_TEXT_RE.search(_squeeze(script)) or path_in_env) \
                     and (found is None or found.state != "written"):
