@@ -690,3 +690,99 @@ jobs:
           import os
           print("PREMISE_OWN:", os.environ.get("PREMISE_OWN"))
           assert os.environ.get("PREMISE_OWN") == "from-step-env"
+
+  github-env-delimiter-premise:
+    # What slice 2d.42 (#424) assumes before OBAAF-GHA-028 lets an outsider's text written in the runner's
+    # multi-line form of GITHUB_ENV stand, where the step draws the delimiter at random: that each command the
+    # checker takes as drawing one prints one line with no space, and a new value each time; that the runner ends
+    # the value only at a line that is the delimiter, so lines that look like `NAME=value` or `NAME<<EOF` inside it
+    # set nothing; and that the runner refuses an empty delimiter, so a draw that printed nothing (a missing
+    # command) cannot leave a block that the value's first empty line ends. It checks nothing out, holds no secret
+    # and writes only to the steps' own GITHUB_ENV.
+    name: "Runner premise: the multi-line form with a delimiter drawn at random (2d.42, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Each drawing command prints one line, and two draws differ
+        shell: bash
+        run: |
+          draw() {
+            local name="$1" first second
+            first="$(eval "$2")" || first=""
+            second="$(eval "$2")" || second=""
+            if [ -z "$first" ]; then
+              echo "$name: printed nothing here (absent: $3)"
+              [ "$3" = optional ] || exit 1
+              return 0
+            fi
+            case "$first" in *[!A-Za-z0-9+/=-]*) echo "$name: unexpected character in '$first'"; exit 1;; esac
+            [ "$first" != "$second" ] || { echo "$name: the same value twice"; exit 1; }
+            echo "$name: one line of ${#first} characters, two values differ"
+          }
+          draw dd "dd if=/dev/urandom bs=15 count=1 status=none | base64" required
+          draw dd-57 "dd if=/dev/urandom bs=57 count=1 2>/dev/null | base64" required
+          draw head "head -c 32 /dev/urandom | base64" required
+          draw openssl-hex "openssl rand -hex 16" required
+          draw openssl-hex-4096 "openssl rand -hex 4096" required
+          draw openssl-base64 "openssl rand -base64 48" required
+          draw uuidgen "uuidgen" optional
+          draw uuidgen-r "uuidgen -r" optional
+          draw proc-uuid "cat /proc/sys/kernel/random/uuid" optional
+          for each in "$(uuidgen 2>/dev/null)" "$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"; do
+            [ -z "$each" ] || case "$each" in ????????-????-4???-[89abAB]???-????????????) ;; *) echo "not v4: $each"; exit 1;; esac
+          done
+
+      - name: Write an outsider's text in the multi-line form with a delimiter drawn at random
+        shell: bash
+        run: |
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          TEXT=$'first line\nPREMISE_DLM_INJ=1\nPREMISE_DLM_B<<EOF\nEOF\n\nBASH_ENV=/tmp/premise\nlast line'
+          # One redirection for each line, as the checker's first form reads it (shellcheck's SC2129 suggests a group).
+          # shellcheck disable=SC2129
+          echo "PREMISE_DLM<<$EOF" >> "$GITHUB_ENV"
+          echo "$TEXT" >> "$GITHUB_ENV"
+          echo "$EOF" >> "$GITHUB_ENV"
+
+      - name: The runner set that one variable to the whole text
+        shell: python
+        run: |
+          import os
+          want = "first line\nPREMISE_DLM_INJ=1\nPREMISE_DLM_B<<EOF\nEOF\n\nBASH_ENV=/tmp/premise\nlast line"
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = os.environ.get("PREMISE_DLM")
+          print("PREMISE_DLM:", ascii(got))
+          others = sorted(name for name in os.environ if name.upper().startswith(("PREMISE_DLM_", "PREMISE_DLM_B")))
+          print("other PREMISE_DLM variables:", others, "BASH_ENV:", ascii(os.environ.get("BASH_ENV")))
+          assert got == want, ascii(got)
+          assert not others, others
+          assert os.environ.get("BASH_ENV") != "/tmp/premise"
+
+      - name: Write the multi-line form with an empty delimiter
+        id: empty
+        continue-on-error: true
+        shell: bash
+        run: |
+          D=""
+          echo "PREMISE_EMPTY<<$D" >> "$GITHUB_ENV"
+          printf 'x\n\nPREMISE_EMPTY_INJ=1\n\n' >> "$GITHUB_ENV"
+
+      - name: The runner refused the empty delimiter and set nothing from it
+        if: always()
+        shell: python
+        env:
+          OUTCOME: ${{ steps.empty.outcome }}
+        run: |
+          import os
+          print("outcome:", os.environ["OUTCOME"])
+          print("PREMISE_EMPTY:", ascii(os.environ.get("PREMISE_EMPTY")),
+                "PREMISE_EMPTY_INJ:", ascii(os.environ.get("PREMISE_EMPTY_INJ")))
+          assert "PREMISE_EMPTY_INJ" not in os.environ
+          assert os.environ["OUTCOME"] == "failure", os.environ["OUTCOME"]
