@@ -1242,15 +1242,39 @@ rules:
       where an unquoted expansion meets a script that names `IFS` or `shopt`, where a label of the job names Windows (then "cannot
       tell"), and where a later step of the job reads `NAME` through a `${{ }}` (not an `if:`), names it in
       a step any of whose texts names a way to write the runner's files (`core.addPath` included), uses a
-      local action, or, in a job a privileged event or `workflow_call` starts, names it at all.
+      local action, or, in a job a privileged event or `workflow_call` starts, names it at all. Not a finding
+      either (slice 2d.42): the runner's multi-line form with a delimiter the step draws at random, in a
+      script the checker reads whole, on the same terms for the step, its shell, the earlier and the later
+      steps and `NAME`. The delimiter is a variable set once, by an assignment on a line of its own at the
+      top of the script before the block, to a command that prints at least 8 random bytes on one line
+      (`$(dd if=/dev/urandom bs=N count=1 status=none | base64)` or `head -c N /dev/urandom | base64` with N
+      from 8 to 57, `openssl rand -hex N` with N from 8 to 4096, `openssl rand -base64 N` with N from 8 to
+      48, `uuidgen`, `cat /proc/sys/kernel/random/uuid`), and read nowhere but in its blocks' first line,
+      `echo "NAME<<$DELIMITER"`, and last, `echo "$DELIMITER"`; every command between them is `echo` or
+      `printf` (with a literal format that is not an option) whose every expansion is a plain `$X` or `${X}` of the text (an `env` value, worked out
+      before the step began) or of text the checker vouches for. Each line of the block appends to GITHUB_ENV
+      with `>>` and nothing else, or the block is one `{ ...; }` group so redirected, and each runs after
+      the one before whatever its status. Read whole means every other command of the script is an
+      assignment, `echo` or `printf` (with a literal format) of literal text or plain expansions, `set` with `-e`, `-u` or
+      `-o pipefail`, `:`, `true` or `exit`, at the top of the script, with no command substitution, `${{ }}`,
+      here-document, here-string, output to a file named by an expansion, continued line, `(` outside the
+      delimiter's command substitution,
+      background job, redirection of a numbered descriptor (the checker reads `2>>` as `>>`) or arithmetic
+      context, and that no assignment and no `env` sets `PATH`, `BASH_CMDS` or another name bash or a program
+      steers by. The text was fixed when the event started the run, before the delimiter was drawn, so no
+      line of it ends the value. A fixed delimiter (`EOF`), or one drawn otherwise (`$RANDOM`, `date +%s`),
+      is reported as before.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same
       expression in its own `env:` (`env: TITLE: ${{ github.event.pull_request.title }}`) and read it there
       quoted (`"$TITLE"`). Never put a folder whose name such text gives on PATH. A branch's or a
       repository's name may be written as one line, `echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"`, with
       `HEAD_REF: ${{ github.head_ref }}` in the step's `env` and nothing else written there; a later step then
-      reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. If what is written is not that text (the checker
-      said it cannot tell), accept the finding and say why.
+      reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. Other text may be written in the runner's
+      multi-line form with a delimiter drawn in the same step, `EOF=$(dd if=/dev/urandom bs=15 count=1
+      status=none | base64)`, then `echo "NOTES<<$EOF"`, `echo "$TEXT"` and `echo "$EOF"`, each appended to
+      GITHUB_ENV with `>>`. If what is written is not that text (the checker said it cannot tell), accept the
+      finding and say why.
 
   # The checker's own configuration. A declaration that tells the checker which rules a job gets
   # is a control like any other: one that does nothing is reported, never dropped without a word.
