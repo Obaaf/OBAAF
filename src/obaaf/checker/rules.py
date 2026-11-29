@@ -2211,6 +2211,25 @@ class WorkflowRules:
         flags = known[1]
         return flags[step.index] if step.index < len(flags) else True
 
+    def _earlier_names_runner_files(self, job: Job, step: Step) -> bool:
+        """Whether a step of `job` before `step` names a way to write the runner's files in any of its texts, its
+        `env` values and `shell:` included (`env: OUT: ${{ github.env }}` beside `>> "$OUT"`), or uses a local
+        action, whose steps may (flagship slice 2d.41, from its fifth review; `_earlier_sets_variables` reads
+        only `run` and `with`). Worked out once for each job."""
+        memo = self.__dict__.setdefault("_earlier_file_writers", {})
+        known = memo.get(id(job))
+        if known is None or known[0] is not job:
+            flags, seen = {}, False
+            for each in job.steps:
+                flags[id(each)] = seen
+                uses = each.raw.get("uses")
+                seen = seen or (uses is not None and (not isinstance(uses, str) or is_local_reference(uses.strip()))) \
+                    or any(_names_runner_files(text) or self._RUNNER_FILE_TEXT_RE.search(_squeeze(text))
+                           or self._ENV_CONTEXT_WRITERS_RE.search(_squeeze(text))
+                           for text in _distinct_texts({k: v for k, v in each.raw.items() if k != "if"}))
+            known = memo[id(job)] = (job, flags)
+        return known[1].get(id(step), True)
+
     @staticmethod
     def _line_free_names(scopes: list, held_names: frozenset, step: Step | None = None) -> frozenset:
         """The names of `held_names` whose every value, in the workflow's, the job's and the step's `env` under any
@@ -2353,7 +2372,7 @@ class WorkflowRules:
                 # new value for a job's `env` name, which only a step's own `env` overrides), or a `container:`,
                 # whose image and `container.env` set variables for every step.
                 vouch = (self._STOCK_SHELL_RE.match(given) and not self._earlier_sets_variables(job, step)
-                         and job.raw.get("container") is None)
+                         and not self._earlier_names_runner_files(job, step) and job.raw.get("container") is None)
                 single_line = self._line_free_names(scopes, held_names, step) if vouch else frozenset()
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
                                             single_line, False)

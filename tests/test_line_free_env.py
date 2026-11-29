@@ -393,6 +393,24 @@ class FourthReviewTest(unittest.TestCase):
         self.assertEqual(severities(workflow('echo $"BRANCH=$HEAD_REF" >> "$GITHUB_ENV"')), ["high"])
 
 
+class FifthReviewTest(unittest.TestCase):
+    """The way past the fifth head (b5b6bd5) that the review's fifth pass found."""
+
+    def test_an_earlier_step_that_writes_through_an_env_value(self):
+        for earlier in ("        env:\n          OUT: ${{ github.env }}\n        run: echo 'BASH_FUNC_echo%%=() { :; }' "
+                        ">> \"$OUT\"\n",
+                        "        uses: ./.github/actions/setup\n",
+                        "        uses: actions/github-script@v7\n        with:\n          script: core.exportVariable("
+                        "'BASH_ENV', 'x')\n"):
+            with self.subTest(earlier=earlier):
+                text = workflow(SAFE).replace("    steps:\n", "    steps:\n      - name: Earlier\n" + earlier, 1)
+                self.assertEqual(severities(text), ["high"])
+        # An earlier step that writes nothing for later steps leaves the line alone.
+        text = workflow(SAFE).replace("    steps:\n", "    steps:\n      - uses: actions/checkout@v4\n"
+                                      "      - run: make test\n", 1)
+        self.assertEqual(severities(text), [])
+
+
 class GuardsTest(unittest.TestCase):
     """Each guard is needed: turned off one at a time, a case above that it alone keeps loses its finding."""
 
