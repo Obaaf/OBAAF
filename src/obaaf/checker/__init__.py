@@ -238,23 +238,121 @@ def _agent_via_script(job, root: Path, commands: list) -> str | None:
         run = step.run
         if step.confines and isinstance(step.with_.get("run"), str):
             run = step.with_["run"]     # the command OBAAF's egress action runs
-        tok = _script_with_agent(root, run, commands, env=step.run_env)
+        tok = _script_with_agent(root, run, commands, env=step.run_env, folders=_script_folders(step, run))
         if tok:
             job.agent_script_steps.add(step.index)
             found = found or f"runs an agent in the script {tok}"
     return found
 
 
+# The most folders a step's relative script paths are read from (flagship slice 2d.33): the root, its working
+# directory and the folders a literal `cd` or `pushd` names.
+SCRIPT_FOLDERS = 16
+_CD_COMMANDS = frozenset({"cd", "pushd"})
+
+
+def _script_folders(step, run: str | None) -> tuple:
+    """The folders, relative to the repository's root, from which a step's relative script paths are read (flagship
+    slice 2d.33, #434 point 3): the root, as before; the folder the step runs in, its `working-directory` or else its
+    job's or its workflow's `defaults.run.working-directory`, where written as text or worked out by the lanes' known
+    reading (`${{ matrix.dir }}`); and, from each of those, each folder a literal `cd` or `pushd` in its `run` names
+    (`cd sub && ./run.sh`), each taken from every folder before it. Before, `./run.sh` was read from the root only, so
+    `working-directory: sub` with an agent in `sub/run.sh` was in no agent lane. A folder named with a variable, an
+    absolute path or `-` is not followed; at most `SCRIPT_FOLDERS`."""
+    written = step.raw.get("working-directory")
+    for holder in (step.job.raw if step.job is not None else None,
+                   step.job.workflow.raw if step.job is not None else None):
+        if written is not None or not isinstance(holder, dict):
+            continue
+        defaults = holder.get("defaults")
+        run_defaults = defaults.get("run") if isinstance(defaults, dict) else None
+        if isinstance(run_defaults, dict):
+            written = run_defaults.get("working-directory")
+    starts = [""]
+    if isinstance(written, str) and written.strip():
+        texts = [written]
+        if wf_mod.expr_mod.OPEN in written:
+            table = step.job.matrix_table() if step.job is not None else None
+            made, _why = step._known_text(written, table)
+            texts = [line for line in (made or "").split("\n") if wf_mod.expr_mod.OPEN not in line]
+        for text in texts:
+            folder = _relative_folder("", text)
+            if folder is not None and folder not in starts:
+                starts.append(folder)
+    # Each `cd` is taken from every folder found before it, so `pushd deep` then `cd er` reaches `deep/er`.
+    out = list(starts)
+    for target in _cd_folders(run or ""):
+        for start in list(out):
+            folder = _relative_folder(start, target)
+            if folder is not None and folder not in out:
+                out.append(folder)
+    return tuple(out[:SCRIPT_FOLDERS])
+
+
+def _relative_folder(start: str, target: str) -> str | None:
+    """`target` taken from the folder `start` (both relative to the root), as a relative path that stays inside the
+    repository, or None (absolute, `-`, a variable, `~`, or out of the repository)."""
+    target = target.strip()
+    if not target or target.startswith(("/", "~", "-")) or "$" in target or "\0" in target:
+        return None
+    parts: list = [p for p in start.split("/") if p]
+    for part in target.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts)
+
+
+def _cd_folders(run_text: str) -> list:
+    """The folders a literal `cd` or `pushd` in `run_text` names, in order, read word by word as `_lexed_script_targets`
+    reads a line; a word with a variable or a quote the lexer cannot close is not followed."""
+    if "cd" not in run_text and "pushd" not in run_text:
+        return []
+    out: list = []
+    for line in run_text.splitlines():
+        if "cd" not in line and "pushd" not in line:
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        command: list = []
+        for token in tokens + [";"]:
+            if token in (";", "&&", "||", "&", "|", ";;"):
+                if len(command) >= 2 and command[0] in _CD_COMMANDS:
+                    args = [a for a in command[1:] if not a.startswith("-")]
+                    if args and args[0] not in out:
+                        out.append(args[0])
+                command = []
+            else:
+                command.append(token)
+        if len(out) >= SCRIPT_FOLDERS:
+            break
+    return out
+
+
 def _script_with_agent(root: Path, run: str, commands: list, memo: dict | None = None,
-                       env: dict | None = None) -> str | None:
+                       env: dict | None = None, folders: tuple = ("",)) -> str | None:
     """The first repository script a `run` text calls in which an agent CLI is found, by its path
     relative to `root`, or None. Only scripts readable under `root` are read; with `memo`, each script
     is searched once for each `env` (local actions read many times call the same scripts). `env`: the
-    step's environment, whose text values the script's names may hold (flagship slice 2d.31)."""
+    step's environment, whose text values the script's names may hold (flagship slice 2d.31). `folders`: the
+    folders, relative to `root`, from which a relative path is read (`_script_folders`, flagship slice 2d.33);
+    the root alone by default."""
     root_r = root.resolve()
     env = {k: v for k, v in (env or {}).items() if isinstance(k, str) and isinstance(v, str)}
     env_key = tuple(sorted(env.items()))
-    for tok in _script_targets(run) + _copied_script_targets(run, root_r):
+    targets = [(folder, tok) for tok in _script_targets(run) for folder in folders]
+    targets += [("", tok) for tok in _copied_script_targets(run, root_r)]
+    for folder, written_tok in targets:
+        tok = f"{folder}/{written_tok}" if folder else written_tok
         try:
             path = (root / tok).resolve()
             if path != root_r and root_r not in path.parents:
@@ -2202,7 +2300,8 @@ def _agent_in_local_action(root: Path, uses: str, actions: "wf_mod.AgentActions"
                 expand_problems: list = []
                 run = _ACTION_PATH_VAR_RE.sub(f"./{folder}", _expand_variables(step.run, step.env, expand_problems))
                 out.unread.extend((shown, f"step {number}: {problem}") for problem in expand_problems)
-                tok = _script_with_agent(root, run, commands, cache, step.run_env) or _action_folder_script(
+                tok = _script_with_agent(root, run, commands, cache, step.run_env,
+                                         folders=_script_folders(step, run)) or _action_folder_script(
                     root, folder, run, step.raw.get("working-directory"), commands, cache, step.run_env)
                 if tok:
                     out.agent = f"runs an agent in the script {tok}, from {where}"
