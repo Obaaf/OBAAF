@@ -210,11 +210,24 @@ class SelectorTest(unittest.TestCase):
         self.assertEqual(len(expr_mod._value_tokens(long)), 1)
         self.assertIsNone(values(long))
         self.assertEqual(values("'ubuntu-latest'" + " " * 1000), ("ubuntu-latest",))
+        # More than RUNNER_VALUES values, every one a hosted label (letter-case variants), inside the other bounds
+        # (the fourth review of 2d.39: the 70-term case in NOT_HOSTED is refused without this bound too):
+        letters = [i for i, c in enumerate("ubuntu-latest") if c.isalpha()]
+        variants = ["".join(c.upper() if i in letters and n >> letters.index(i) & 1 else c
+                            for i, c in enumerate("ubuntu-latest")) for n in range(70)]
+        self.assertEqual(len(set(variants)), 70)
+        self.assertTrue(all(workflow_mod.is_hosted_label(v) for v in variants))
+        wide = " || ".join(f"contains(github.ref, 'x') && '{v}'" for v in variants) + " || 'ubuntu-latest'"
+        self.assertLess(len(wide), expr_mod.RUNNER_TEXT)
+        self.assertLess(len(expr_mod._value_tokens(wide)), expr_mod.RUNNER_TOKENS)
+        self.assertIsNone(values(wide))
+        narrow = " || ".join(f"contains(github.ref, 'x') && '{v}'" for v in variants[:60]) + " || 'ubuntu-latest'"
+        self.assertEqual(len(values(narrow)), 60)     # variants[0] is the final label itself
 
     def test_cost_is_bounded(self):
         """The review of 2d.39: 4,000 distinct terms then 12,000 repeated ones took 23 s through the lanes' reader;
-        the length bound (`RUNNER_TEXT`) refuses such a `runs-on` before it is tokenized. The token and value bounds
-        have cases of their own (`test_runner_values`, and the 70-term case in NOT_HOSTED)."""
+        the length bound (`RUNNER_TEXT`) refuses such a `runs-on` before it is tokenized. Each bound has a case only it
+        refuses in `test_runner_values`."""
         import time
         big = "${{ " + " || ".join(f"contains(github.ref, 'x{i % 4000}') && 'l{i % 4000}'" for i in range(16000)) \
             + " || 'ubuntu-latest' }}"
