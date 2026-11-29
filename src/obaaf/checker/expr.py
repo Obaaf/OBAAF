@@ -227,6 +227,261 @@ def paths(expr: str) -> list[tuple]:
     return [ref.path for ref in refs(expr)]
 
 
+# ------------------------------------------------------------------ the parts a value can hold
+# Flagship slice 2d.37. `refs` gives every context an expression reads. Whether the expression's
+# value can hold a context's text is a narrower question, and the rules that ask what text an
+# expression expands (OBAAF-GHA-010, and what an `env`, matrix, input or output value holds for it
+# and OBAAF-GHA-028) ask that one. GitHub's own expression implementation (actions/languageservices,
+# `expressions/src/parser.ts` and `evaluator.ts`, read at 8e5973b on 2026-11-29) parses with this
+# precedence, lowest first: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`, `!`, then index, `.`, call and
+# primary. A comparison and `!` give true or false; `contains`, `startsWith` and `endsWith` give true
+# or false; `a && b && c` gives the first operand that is falsy (null, false, 0, NaN or '') or else
+# the last, so no operand but the last gives text; `case(p1, v1, ..., default)` gives one of its
+# values, never a predicate. Each such part is put out of the text as `''`, and the rest is read as
+# before. Anything this reader does not take (a token GitHub's lexer would refuse or read otherwise,
+# a lone `=`, `&` or `|`, whitespace other than space, tab, CR and LF, text left after the
+# expression, nesting past MAX_DEPTH) leaves the body as written, which is the wider reading.
+
+_BOOLEAN_FUNCTIONS = frozenset({"contains", "startswith", "endswith"})
+_STATUS_FUNCTIONS = frozenset({"success", "always", "failure", "cancelled"})
+_VALUE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_VALUE_NUMBER = re.compile(r"[+-]?(?:0x[0-9A-Fa-f]+|0o[0-7]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+# What ends an identifier or a number in GitHub's lexer (`isBoundary`), whitespace aside.
+_VALUE_BOUNDARY = frozenset("([)],.!><=&|")
+_VALUE_SPACE = frozenset(" \t\r\n")
+_KEYWORDS = frozenset({"true", "false", "null", "NaN", "Infinity"})
+_TWO = {"!=": "!=", "==": "==", "<=": "<=", ">=": ">=", "&&": "&&", "||": "||"}
+
+
+class _Refused(Exception):
+    """The value reader does not take this expression; it is read as written."""
+
+
+def _value_tokens(body: str) -> list:
+    """(kind, text, start, end) for each token: 'str', 'num', 'id', 'kw' or 'op'. Raises _Refused for
+    anything GitHub's lexer would refuse or that this reader does not read the same way."""
+    out: list = []
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch in _VALUE_SPACE:
+            i += 1
+            continue
+        start = i
+        if ch == "'":
+            j = i + 1
+            while True:
+                if j >= n:
+                    raise _Refused("a string with no end")
+                if body[j] == "'":
+                    if j + 1 < n and body[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(("str", body[i + 1:j], start, j + 1))
+            i = j + 1
+            continue
+        pair = body[i:i + 2]
+        if pair in _TWO:
+            out.append(("op", pair, start, i + 2))
+            i += 2
+            continue
+        if ch in "()[],*!<>":
+            out.append(("op", ch, start, i + 1))
+            i += 1
+            continue
+        if ch == "." and out and (out[-1][0] == "id" or out[-1][0] == "op" and out[-1][1] in ("]", ")", "*")):
+            out.append(("op", ".", start, i + 1))
+            i += 1
+            continue
+        if ch in "=&|":
+            raise _Refused("a lone " + ch)
+        match = _VALUE_NUMBER.match(body, i) if (ch.isdigit() and ch.isascii()) or ch in "+-." else None
+        if match:
+            kind = "num"
+        else:
+            match = _VALUE_ID.match(body, i)
+            kind = "id"
+            if match is None:
+                raise _Refused("a character the reader does not take")
+        end = match.end()
+        if end < n and body[end] not in _VALUE_BOUNDARY and body[end] not in _VALUE_SPACE:
+            raise _Refused("a word that runs on")
+        text = body[i:end]
+        if kind == "id" and text in _KEYWORDS and not (out and out[-1][:2] == ("op", ".")):
+            kind = "kw"
+        out.append((kind, text, start, end))
+        i = end
+    return out
+
+
+class _ValueParser:
+    """GitHub's grammar over `_value_tokens`. Each method returns a node, (start, end, parts, boolean):
+    its span, the spans inside it that are put out when its value is what is read, and whether its
+    value is true or false."""
+
+    def __init__(self, toks: list):
+        self.toks = toks
+        self.i = 0
+        self.depth = 0
+
+    def peek(self, *texts) -> bool:
+        return self.i < len(self.toks) and self.toks[self.i][0] == "op" and self.toks[self.i][1] in texts
+
+    def take(self, text: str) -> int:
+        """The end of the token `text`, which must come next."""
+        if not self.peek(text):
+            raise _Refused("an unexpected token")
+        self.i += 1
+        return self.toks[self.i - 1][3]
+
+    def expression(self):
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise _Refused("nested too deeply")
+        try:
+            return self.logical("||", lambda: self.logical("&&", self.equality))
+        finally:
+            self.depth -= 1
+
+    def logical(self, op: str, operand):
+        items = [operand()]
+        while self.peek(op):
+            self.i += 1
+            items.append(operand())
+        if len(items) == 1:
+            return items[0]
+        if op == "&&":
+            # Every operand but the last gives text only when it is falsy, which holds none.
+            parts = [(s, e) for s, e, _p, _b in items[:-1]] + items[-1][2]
+            return items[0][0], items[-1][1], parts, items[-1][3]
+        return items[0][0], items[-1][1], [part for item in items for part in item[2]], all(i[3] for i in items)
+
+    def binary(self, ops: tuple, operand):
+        node = operand()
+        while self.peek(*ops):
+            self.i += 1
+            right = operand()
+            node = (node[0], right[1], [(node[0], right[1])], True)     # true or false
+        return node
+
+    def equality(self):
+        return self.binary(("==", "!="), self.comparison)
+
+    def comparison(self):
+        return self.binary(("<", "<=", ">", ">="), self.unary)
+
+    def unary(self):
+        if not self.peek("!"):
+            return self.index()
+        start = self.toks[self.i][2]
+        self.i += 1
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise _Refused("nested too deeply")
+        try:
+            inner = self.unary()
+        finally:
+            self.depth -= 1
+        return start, inner[1], [(start, inner[1])], True
+
+    def index(self):
+        node, accessible = self.call()
+        if not accessible:
+            return node
+        start, end, parts, boolean = node
+        accessed = False
+        while self.peek("[", "."):
+            if self.peek("["):
+                self.i += 1
+                if self.peek("*"):
+                    self.i += 1
+                else:
+                    self.expression()       # an index is read as written: `refs` reads what it reads
+                end = self.take("]")
+            else:
+                self.i += 1
+                if self.i < len(self.toks) and (self.toks[self.i][0] in ("id", "kw") or self.peek("*")):
+                    end = self.toks[self.i][3]
+                    self.i += 1
+                else:
+                    raise _Refused("a dot with no name after it")
+            accessed = True
+        if not accessed:
+            return node
+        # A field of true or false is null; a field of anything else is read as before.
+        return (start, end, [(start, end)], True) if boolean else (start, end, parts, False)
+
+    def call(self):
+        """(node, whether an index or a `.` may follow it): a group, a call or a context may be indexed,
+        a literal may not."""
+        if self.i >= len(self.toks):
+            raise _Refused("an expression that ends early")
+        kind, text, start, end = self.toks[self.i]
+        if kind in ("str", "num", "kw"):
+            self.i += 1
+            return (start, end, [], kind == "kw" and text in ("true", "false")), False
+        if (kind, text) == ("op", "("):
+            self.i += 1
+            inner = self.expression()
+            return (start, self.take(")"), inner[2], inner[3]), True
+        if kind != "id":
+            raise _Refused("an unexpected token")
+        self.i += 1
+        if not self.peek("("):
+            return (start, end, [], False), True        # a context
+        self.i += 1
+        args = []
+        while not self.peek(")"):
+            args.append(self.expression())
+            if not self.peek(")"):
+                self.take(",")
+        close = self.take(")")
+        name = text.lower()
+        if name in _BOOLEAN_FUNCTIONS or (name in _STATUS_FUNCTIONS and not args):
+            return (start, close, [(start, close)], True), True
+        if name == "case" and len(args) >= 3 and len(args) % 2 == 1:
+            parts = []
+            for k, arg in enumerate(args):
+                if k % 2 == 0 and k < len(args) - 1:
+                    parts.append((arg[0], arg[1]))      # a predicate: GitHub requires true or false
+                else:
+                    parts += arg[2]
+            return (start, close, parts, False), True
+        return (start, close, [part for arg in args for part in arg[2]], False), True
+
+
+@lru_cache(maxsize=4096)
+def value_body(body: str) -> str:
+    """The expression with every part whose value can hold no context's text put out as `''` (see
+    the comment above), for the rules that ask what text an expression expands; the body as written
+    where the reader does not take it. `github.head_ref == 'x'`, `startsWith(github.head_ref, 'x')`,
+    `!github.event.issue.title` and the first operand of `github.event.issue.title && 'yes'` give
+    no text; `github.event.issue.title || 'none'` gives the title."""
+    try:
+        toks = _value_tokens(body)
+        if not toks:
+            return body
+        parser = _ValueParser(toks)
+        _start, _end, parts, _boolean = parser.expression()
+        if parser.i != len(toks):
+            raise _Refused("text after the expression")
+    except (_Refused, IndexError, RecursionError):
+        return body
+    if not parts:
+        return body
+    out, last = [], 0
+    for start, end in sorted(parts):
+        if start < last:
+            continue                    # inside a part already put out
+        out.append(body[last:start])
+        out.append(" '' ")
+        last = end
+    out.append(body[last:])
+    return "".join(out)
+
+
 def dotted(path: tuple) -> str:
     return ".".join(s.shown() for s in path)
 
