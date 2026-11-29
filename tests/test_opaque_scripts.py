@@ -243,6 +243,48 @@ class ReviewTest(unittest.TestCase):
                 self.assertEqual(outcome(script), [])
 
 
+class SecondReviewTest(unittest.TestCase):
+    """The second review (`b5963db`), each case run in bash 5.2.21 first: bash wrote the text's second line into the
+    file, and the checker gave no finding, on `b5963db` and on `523a635` alike."""
+
+    E = ' 2>> "$GITHUB_ENV"'
+
+    def test_braces_and_names_the_lexer_does_not_mark(self):
+        for script in ("t{r..r}ap 'printenv BODY >&2' DEBUG\n" + GROUP, "e{v..v}al 'set -\"x\"'\n" + GROUP,
+                       "h{a..a}sh -p /usr/bin/printenv cat\ncat >> \"$GITHUB_ENV\" <<'EOT'\nA=1\nEOT",
+                       "de{c..c}lare -i T\n{ T=$BODY; }" + self.E, "{tr''ap,'printenv BODY >&2'} DEBUG\n" + GROUP,
+                       "{set,-x,' '}\n" + GROUP, "$NOPE eval 'set -\"x\"'\n" + GROUP, "\"$NOPE\"eval 'set -\"x\"'\n" + GROUP,
+                       "$NOPE declare -i T\n{ T=$BODY; }" + self.E, "\"$NOPE\"declare -i T\n{ T=$BODY; }" + self.E,
+                       "shopt -s nullglob\nno[n]e set -\"x\"\n" + GROUP,
+                       'set -o posix\nN=BASH_; N+=ALIASES\nread -r "$N[echo]" <<< "printenv BODY >&2; echo"\n'
+                       '{ echo A=1; } >> "$GITHUB_ENV" 2>&1',
+                       'command -p -p -p -p -p -p -p -p -p -p set -"x"\n' + GROUP,
+                       'time ! ! ! ! ! ! ! ! ! ! set -"x"\n' + GROUP):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+
+    def test_parts_that_are_not_quiet_text(self):
+        for script in ('{ : "${!BODY}"; }', 'T=1; { : "${T:BODY}"; }', 'T=1; { [ -n "${T:BODY}" ]; }',
+                       'T=1; { [[ -n ${T:BODY} ]]; }', 'T=1; { read -r v <<< "${T:BODY}"; }', '{ true "${A[BODY]}"; }',
+                       'A=(1 2); { echo "${A[@]:BODY}"; }', 'A=(1 2); { echo "${A[0]:BODY}"; }',
+                       '{ T=${A[0]?$BODY}; }', '{ T=${X:-${Y?$BODY}}; }', 'T=1; { echo "A=${X:-${T:BODY}}"; }',
+                       '{ T=$(( (1)+BODY )); }', '{ echo $(( (1)+BODY )); }', '{ ((T=BODY)); }',
+                       '{ for ((i=BODY;;)); do break; done; }', '{ [[ -v A[BODY] ]]; }', "{ [ -v 'A[BODY]' ]; }",
+                       'T=1\n{ cat <<EOT\n${T:BODY}\nEOT\n}', '{ : <<EOT\n${!BODY}\nEOT\n}',
+                       '{ cat <<EOT\n$[BODY]\nEOT\n}'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script + self.E), UNREAD)
+
+    def test_the_runners_numbers(self):
+        """Arithmetic may name the runner's own numbers, where nothing in the step sets them."""
+        for script in ('echo "BUILD=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"',
+                       '{ N=$((GITHUB_RUN_NUMBER % 2)); echo "N=$N"; } >> "$GITHUB_ENV"',
+                       '{ [[ 2 -gt 1 ]] && echo A=1; } >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), [])
+        self.assertEqual(outcome('GITHUB_RUN_NUMBER=BODY\n{ N=$((GITHUB_RUN_NUMBER)); }' + self.E), UNREAD)
+
+
 class LooseWordsTest(unittest.TestCase):
     def test_a_quoted_shopt_or_ifs_keeps_the_line_unvouched(self):
         """2d.41's line is vouched for only where the script names none of `IFS`, `shopt`, `extglob` and `GLOBIGNORE`;
