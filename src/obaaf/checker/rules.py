@@ -709,10 +709,16 @@ def _opaque_command(words: list, at: int) -> bool:
         known = _MARKED_RE.sub("", text) if head.computed else text
         if "/" in known:
             return False                # a path, whatever the expansions in it give: a program, never a builtin
-        if "{" in known and _OPAQUE_NAMES & set(_brace_words(known)):
-            # A brace is several words, the first the name (`{set,-x}`, `t{r..r}ap`, and `{tr''ap,'x y'}`, which the
-            # lexer does not mark as a brace); `x{0,3}` (the lexer's words inside `[[ =~ ]]`) names no builtin.
-            return True
+        if "{" in known:
+            # A brace is several words, the first the name (`{set,-x}`, `t{r..r}ap`, `{t..t}{r..r}ap`, and
+            # `{tr''ap,'x y'}`, which the lexer does not mark as a brace); `x{0,3}` (the lexer's words inside
+            # `[[ =~ ]]`) names no builtin; one that gives no word (`{,} set -x`) leaves the next word the name.
+            braced = _brace_words(known)
+            if braced is None or _OPAQUE_NAMES & set(braced):
+                return True
+            if not braced:
+                i, wrapped = i + 1, True
+                continue
         if head.computed:
             # A name the checker cannot read may be `set` (`S=set; $S -x`): its literal words are read as `set` reads
             # them. Read as any builtin, such a name made 61 of 1,045 scripts of a local corpus opaque (`$AWK`, and the
@@ -743,23 +749,70 @@ def _opaque_command(words: list, at: int) -> bool:
     return False
 
 
-_BRACE_RE = re.compile(r"\{([^{}]*(?:,|\.\.)[^{}]*)\}")
+_BRACE_RE = re.compile(r"\{([^{}]*)\}")
+_BRACE_WORDS = 256
 
 
-def _brace_words(text: str) -> list:
-    """The words bash makes of the first brace in `text` that it expands (`{a,b}`, `{a..c}`), each with the text
-    before and after it; nothing where there is none. A sequence of single characters is spelt out, at most 256."""
-    match = _BRACE_RE.search(text)
-    if not match:
-        return []
-    inner, head, tail = match.group(1), text[:match.start()], text[match.end():]
-    sequence = re.fullmatch(r"(.)\.\.(.)(?:\.\.-?[0-9]+)?", inner)
-    if sequence:
-        low, high = sorted((ord(sequence.group(1)), ord(sequence.group(2))))
-        items = [chr(c) for c in range(low, min(high, low + 255) + 1)]
-    else:
-        items = inner.split(",")
-    return [head + item + tail for item in items]
+def _brace_words(text: str) -> list | None:
+    """The words bash makes of `text` by brace expansion (`{a,b}`, `{a..c}`, several and nested, innermost first), with
+    the empty ones it drops left out; `[text]` where there is none; None past `_BRACE_WORDS` words, which the caller
+    reads as opaque. A sequence of single characters is spelt out."""
+    words, done = [text], []
+    while words:
+        word = words.pop()
+        match = next((m for m in _BRACE_RE.finditer(word) if "," in m.group(1) or ".." in m.group(1)), None)
+        if match is None:
+            if word:
+                done.append(word)
+            continue
+        inner, head, tail = match.group(1), word[:match.start()], word[match.end():]
+        sequence = re.fullmatch(r"(.)\.\.(.)(?:\.\.-?[0-9]+)?", inner)
+        if sequence:
+            low, high = sorted((ord(sequence.group(1)), ord(sequence.group(2))))
+            items = [chr(c) for c in range(low, min(high, low + _BRACE_WORDS) + 1)]
+        else:
+            items = inner.split(",")
+        words.extend(head + item + tail for item in items)
+        if len(words) + len(done) > _BRACE_WORDS:
+            return None
+    return done
+
+
+# The options of `read`, `mapfile` (`readarray`) that take the next word (`-a` and `-u`'s are a name and a number).
+_SETTER_OPTIONS = {"read": "adinNptu", "mapfile": "dnOsuCc", "readarray": "dnOsuCc"}
+
+
+def _setter_opaque(name: str, args: list) -> bool:
+    """Whether `read`, `mapfile`, `readarray` or `getopts`, given `args`, may set a name the checker cannot see (one
+    it cannot read, or an array's element whose index is arithmetic: `read -r 'A[BODY]'`), or runs code
+    (`mapfile -C`), as bash reads their options (flagship slice 2d.43). An option's own value (`-p "$PROMPT"`) is not
+    a name."""
+    takes = _SETTER_OPTIONS.get(name, "")
+    names: list = []
+    i = 1 if name == "getopts" else 0     # getopts' first word is its option string
+    while i < len(args):
+        word = args[i]
+        if not names and not word.computed and word.text.startswith("-") and len(word.text) > 1 and name != "getopts":
+            if word.text == "--":
+                names = args[i + 1:]
+                break
+            letters = word.text[1:]
+            for n, letter in enumerate(letters):
+                if letter == "C":
+                    return True
+                if letter in takes:
+                    value = letters[n + 1:] or (args[i + 1].text if i + 1 < len(args) else "")
+                    if letter == "a" and (not letters[n + 1:] and i + 1 < len(args) and args[i + 1].computed
+                                          or not _PLAIN_NAME_RE.match(value)):
+                        return True
+                    if not letters[n + 1:]:
+                        i += 1
+                    break
+            i += 1
+            continue
+        names = args[i:]
+        break
+    return any(w.computed or not _PLAIN_NAME_RE.match(w.text) for w in names)
 
 
 def _names_opaque(name: str, args: list, wrapped: bool) -> bool:
@@ -948,31 +1001,32 @@ def _loud_braces(text: str) -> bool:
         if rest.startswith(":") and rest[1:2] not in ("-", "=", "+", "?") and not _QUIET_OFFSET_RE.match(text, j):
             return True
         if rest.startswith(("?", ":?")):
-            close = text.find("}", j)
-            if close < 0 or "$" in text[j:close] or "`" in text[j:close]:
+            # The word may hold a quoted `}` (`${X?"}$BODY"}`): any expansion after it, to the end of the line, counts.
+            line_end = text.find("\n", j)
+            word = text[j:] if line_end < 0 else text[j:line_end]
+            if "$" in word or "`" in word:
                 return True
         if rest.startswith("@P"):
             return True
     return False
 
 
+_ARITHMETIC_OPEN_RE = re.compile(r"\(\(|\$\[")
+
+
 def _loud_arithmetic(text: str, numbers: frozenset = frozenset()) -> bool:
     """Whether `text` holds arithmetic (`$((...))`, `((...))`, `$[...]`) that names anything but numbers and the names in
     `numbers`: bash evaluates a variable's value as arithmetic in turn (a value that names another variable is that
-    variable's), and its error prints it; an index or a substitution inside runs code (flagship slice 2d.43). The
-    lexer reads `$((...))` as `0`. Linear: each body is read once, and the search goes on after it."""
+    variable's), and its error prints it; a positional parameter, an index or a substitution inside is the same or
+    runs code (flagship slice 2d.43). The lexer reads `$((...))` as `0`. Linear: each body is read once, and the
+    search goes on after it."""
     i = 0
     while True:
-        starts = [k for k in (text.find("((", i), text.find("$[", i)) if k >= 0]
-        if not starts:
+        found = _ARITHMETIC_OPEN_RE.search(text, i)
+        if not found:
             return False
-        k = min(starts)
-        if text.startswith("$[", k):
-            depth, j = 1, k + 2
-            opener, closer = "[", "]"
-        else:
-            depth, j = 2, k + 2
-            opener, closer = "(", ")"
+        opener, closer = ("[", "]") if found.group(0) == "$[" else ("(", ")")
+        depth, j = (1 if opener == "[" else 2), found.end()
         begin = j
         while j < len(text) and depth:
             if text[j] == opener:
@@ -981,7 +1035,7 @@ def _loud_arithmetic(text: str, numbers: frozenset = frozenset()) -> bool:
                 depth -= 1
             j += 1
         body = text[begin:j]
-        if "`" in body or "$(" in body or "[" in body:
+        if "`" in body or "$(" in body or "[" in body or re.search(r"\$(?![A-Za-z_{])", body):
             return True
         if any(name not in numbers for name in _IDENTIFIER_RE.findall(body)):
             return True
@@ -1478,10 +1532,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
                                "the checker cannot read the script as bash")
     # The words as bash makes them (flagship slice 2d.43): `declare BASH_A''LIASES[echo]=...`, `sh''opt -s ext''glob`.
     words_text = "\n".join(w.text for command in commands for w in command.words)
-    opaque = opaque or bool(_OPAQUE_RE.search(script)) or bool(_OPAQUE_NAMES_RE.search(words_text)) or bool(
-        # An arithmetic command (`((T=BODY))`, `for ((i=BODY;;))`), which the lexer reads as two subshells, whose
-        # error prints a variable's value: no command of the script is vouched for (flagship slice 2d.43).
-        "((" in script and _loud_arithmetic(re.sub(r"\$\(\(", "$( (", script)))
+    opaque = opaque or bool(_OPAQUE_RE.search(script)) or bool(_OPAQUE_NAMES_RE.search(words_text))
     infos = []                  # (command, name, parts, plain sets {name: parts}, other names set)
     skip = set()
     array_words: set = set()
@@ -1526,8 +1577,8 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
                 opaque = True           # `declare "$n=..."`: a name the checker cannot read
         if name in _SETTERS and name not in ("for", "select"):
             others |= {w.text for w in args if _PLAIN_NAME_RE.match(w.text)}
-            if any(w.computed for w in args):
-                opaque = True           # `read -r "$N[echo]"` may set any name, `BASH_ALIASES` too (2d.43)
+            if _setter_opaque(name, args):
+                opaque = True           # `read -r "$N[echo]"`, `read 'A[BODY]'`, `mapfile -C code` (2d.43)
         if name in ("for", "select") and args:
             if args[0].text:
                 value = _Parts()
@@ -1595,6 +1646,16 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     vouched = set() if opaque else (base | set(assigned)) - unclean
     # The runner's numbers that arithmetic may name, where nothing in the step gives them another value (2d.43).
     numbers = _NUMBER_NAMES - set(assigned) - set_otherwise - set(held) - set(clean)
+    # Arithmetic the lexer does not keep (2d.43): an arithmetic command (`((T=BODY))`, `for ((i=BODY;;))`), which it
+    # reads as two subshells, makes no command of a redirected group clean; arithmetic in a here-string, which it reads
+    # as `0`, makes a command with one not clean. Lines bash joins are joined first (`(\<line break>(`).
+    joined = script.replace("\\\n", "")
+    arithmetic_commands = "((" in joined and _loud_arithmetic(re.sub(r"\$\(\(", "$( (", joined), numbers)
+    herestring_arithmetic = "<<<" in script and _loud_arithmetic(joined, numbers)
+
+    def runs(command, parts) -> bool:
+        return _runs_code(command, parts, numbers) or herestring_arithmetic and any(
+            kind == "herestring" for kind, _text, _literal in command.stdin)
     # A program's code that reads a variable of the step's by name: `os.environ["BODY"]`, `getenv("BODY")`,
     # `process.env.BODY`, awk's `ENVIRON["BODY"]`, jq's `env.BODY` and `$ENV.BODY`.
     env_word = re.compile(r"(?:environ(?:\.get)?|ENVIRON|getenv|Getenv|GetEnvironmentVariable|process\.env|\benv"
@@ -1633,7 +1694,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
                 written_names.update(reads)
                 result = "written"
             elif not opaque and not (parts.substitution or parts.indirect or parts.positional) \
-                    and parts.names <= vouched and not _runs_code(command, parts, numbers):
+                    and parts.names <= vouched and not runs(command, parts):
                 result = "clean"        # `_runs_code` (slice 2d.43): `echo A=1 2>> f < <(...)`, `$((a[$(...)]))`
         elif name == "tee" and command.stdin:
             if reads:
@@ -1761,7 +1822,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         # Flagship slice 2d.43: nothing in a group is clean in an opaque script (tracing prints every command it
         # runs, a DEBUG trap what it likes), nor where the command runs code whose output goes where the group's
         # does (`{ X=$(printenv BODY >&2); } 2>> "$GITHUB_ENV"`, a loop's list, a `case` word, `read < <(...)`).
-        if result == "clean" and (opaque or _runs_code(command, parts, numbers)):
+        if result == "clean" and (opaque or arithmetic_commands or runs(command, parts)):
             return "unresolved"
         return result
 
@@ -1867,7 +1928,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         first = command.words[0].text if command.words and plain(command.words[0]) else ""
         if first in _OPENERS:
             found = group_result.get(k, "unresolved")
-            if found == "clean" and _runs_code(command, parts, numbers):
+            if found == "clean" and runs(command, parts):
                 found = "unresolved"    # the closer's own redirection runs code (`} 2>> f < <(...)`; 2d.43)
         elif name in ("exec", "\x03", "") or name.startswith("\x01"):
             found = "unresolved"

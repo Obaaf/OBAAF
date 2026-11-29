@@ -285,6 +285,42 @@ class SecondReviewTest(unittest.TestCase):
         self.assertEqual(outcome('GITHUB_RUN_NUMBER=BODY\n{ N=$((GITHUB_RUN_NUMBER)); }' + self.E), UNREAD)
 
 
+class ThirdReviewTest(unittest.TestCase):
+    """The third review (`bde0237`), each case run in bash 5.2.21 first: bash wrote the text's second line into the
+    file, and the checker gave no finding, on `bde0237` and on `523a635` alike."""
+
+    E = ' 2>> "$GITHUB_ENV"'
+
+    def test_not_silent(self):
+        for script in ("{t..t}{r..r}ap 'printenv BODY >&2' DEBUG\n" + GROUP, "t{r..r}{a..a}p 'printenv BODY >&2' DEBUG\n" + GROUP,
+                       "{{t..t}rap,} 'printenv BODY >&2' DEBUG\n" + GROUP, '{,} set -"x"\n' + GROUP,
+                       "{,,} s''et -x\n" + GROUP, 'cat >> "$GITHUB_ENV" 2>&1 <<< "$((BODY))"',
+                       'cat >> "$GITHUB_ENV" 2>&1 <<< "$[BODY]"', '{ read -r v <<< "$((BODY))"; }' + self.E,
+                       '{ :; } 2>> "$GITHUB_ENV" <<< "$((BODY))"', 'set -- "$BODY"\n{ T=$(( $1 )); }' + self.E,
+                       'set -- "$BODY"\n{ T=$(( $@ )); }' + self.E, '{ (\\\n(T=BODY)); }' + self.E,
+                       '{ for (\\\n(i=BODY;;)); do break; done; }' + self.E, "{ read -r 'A[BODY]' <<< x; }" + self.E,
+                       "{ mapfile -t -C 'printenv BODY >&2 #' -c 1 L <<< x; }" + self.E,
+                       '{ T=${X?"}$BODY"}; }' + self.E, '{ T=${X:?"}$BODY"}; }' + self.E,
+                       '{ for i in ${X?"}$BODY"}; do :; done; }' + self.E):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+
+    def test_ordinary_scripts_stay_clean(self):
+        for script in ('i=0; ((i++))', 'i=0; while (( i < 2 )); do i=$((i+1)); done', 'for ((i=0; i<2; i++)); do :; done',
+                       '# retry ((up to 3 times))', 'read -r -p "$PROMPT" ans < /dev/null || true',
+                       'while getopts "$OPTS" o; do :; done', 'mapfile -t -d "$D" L < /dev/null',
+                       'if (( GITHUB_RUN_ATTEMPT > 1 )); then :; fi'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script + '\necho "A=1" >> "$GITHUB_ENV"'), [])
+
+    def test_linear(self):
+        started = time.monotonic()
+        rules._runner_file_writes('echo "' + "((1))" * 50000 + '"\n' + GROUP, frozenset({"BODY"}))
+        rules._runner_file_writes("cat <<EOT\n" + "((1))\n" * 50000 + "EOT\n" + GROUP, frozenset({"BODY"}))
+        self.assertEqual(rules._brace_words("{" + "a," * 20000), ["{" + "a," * 20000])   # unclosed: no brace
+        self.assertLess(time.monotonic() - started, 10)
+
+
 class LooseWordsTest(unittest.TestCase):
     def test_a_quoted_shopt_or_ifs_keeps_the_line_unvouched(self):
         """2d.41's line is vouched for only where the script names none of `IFS`, `shopt`, `extglob` and `GLOBIGNORE`;
