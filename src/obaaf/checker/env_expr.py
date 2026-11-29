@@ -97,6 +97,11 @@ def _holds_unreadable(value) -> bool:
     return False
 
 
+class TooMany(Unread):
+    """An expression that can give more values than the checker reads (flagship slice 2d.32 tells it apart from the
+    other refusals, for a called workflow's callers' values)."""
+
+
 class NoRoom(Exception):
     """The readings of a step would make more text than the workflow's ledger has room for (`plan`'s `room`)."""
 
@@ -418,7 +423,7 @@ def _unique(values: list) -> list:
         seen.setdefault(_key(value), value)
     out = list(seen.values())
     if len(out) > EXPRESSION_VALUES:
-        raise Unread(f"can give more than {EXPRESSION_VALUES:,} values")
+        raise TooMany(f"can give more than {EXPRESSION_VALUES:,} values")
     return out
 
 
@@ -615,7 +620,7 @@ class _Reader:
         if value is UNKNOWN or value is FROM_SCOPE:
             return [value]
         if len(keys) > EXPRESSION_VALUES:
-            raise Unread(f"has an index that can give more than {EXPRESSION_VALUES:,} values")
+            raise TooMany(f"has an index that can give more than {EXPRESSION_VALUES:,} values")
         if value is ENV_OBJECT:
             out: list = []
             every = False
@@ -713,10 +718,24 @@ class _Reader:
                 start = self.pos
                 args: list = []
                 first_arg = None
+                # The checker's own reading of a called workflow's input (`_is_caller_stand_in`): a caller's value
+                # that can give more values than the checker reads (many `x || 'default'` parts, found by the second
+                # review of flagship slice 2d.32 on pytorch's workflows) is a value it does not know, not a refusal.
+                stand_in = (low == "format" and self.env.stand_ins and self.peek(0) is not None
+                            and self.peek(0)[0] == "str" and _STAND_IN_TEMPLATE.fullmatch(self.peek(0)[1]) is not None
+                            and self.peek(1) == ("op", ",") and self.peek(2) is not None
+                            and self.peek(2)[0] == "id" and self.peek(2)[1].lower() == "inputs")
                 if not self.op(")"):
                     while True:
                         at = self.pos
-                        args.append(self.or_(depth + 1))
+                        if stand_in and len(args) >= 2:
+                            try:
+                                args.append(self.or_(depth + 1))
+                            except TooMany:
+                                self.pos = _arg_end(self.toks, at)
+                                args.append([UNKNOWN])
+                        else:
+                            args.append(self.or_(depth + 1))
                         if len(args) == 2:
                             first_arg = self.toks[at:self.pos]
                         if self.op(")"):
@@ -862,7 +881,7 @@ class _Reader:
             for p in pieces:
                 count *= len(p)
                 if count > EXPRESSION_VALUES:
-                    raise Unread(f"can give more than {EXPRESSION_VALUES:,} values")
+                    raise TooMany(f"can give more than {EXPRESSION_VALUES:,} values")
             out = []
             if UNKNOWN in pieces[0]:
                 # A template the checker does not know may give any argument, or all of them together.
@@ -882,6 +901,24 @@ class _Reader:
 
 
 _STAND_IN_TEMPLATE = re.compile(r"(?:\{[0-9]+\})+")
+
+
+def _arg_end(toks: list, at: int) -> int:
+    """The position of the `,` or `)` that ends the function's argument starting at `at`."""
+    depth = 0
+    pos = at
+    while pos < len(toks):
+        tok = toks[pos]
+        if tok in (("op", "("), ("op", "[")):
+            depth += 1
+        elif tok in (("op", ")"), ("op", "]")):
+            if depth == 0:
+                return pos
+            depth -= 1
+        elif tok == ("op", ",") and depth == 0:
+            return pos
+        pos += 1
+    return pos
 
 
 def _is_caller_stand_in(args: list, first_arg) -> bool:
@@ -1437,11 +1474,8 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
                 else:
                     memo[key] = (None, tuple(_known_texts(_Reader(toks, env).read(), env)))
             except (Unread, RecursionError) as error:
-                if not added or partly:
-                    # `plan`'s to refuse, where it reads `env`; where it also reads a context the checker does not
-                    # know (a caller's value of many `x || 'default'` parts, found by the second review), read as
-                    # written, as such a value is.
-                    memo[key] = (None, ())
+                if not added:
+                    memo[key] = (None, ())  # `plan`'s to refuse, where it reads `env`; another context's otherwise
                 else:
                     why = error if isinstance(error, Unread) else "is nested too deeply to read"
                     raise Unread(f"one ('{_short(written)}') {why}") from None

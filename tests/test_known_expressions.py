@@ -345,6 +345,25 @@ class TheFirstReviewTest(unittest.TestCase):
                "${{ fromJSON('{\"a  b\":\"echo\",\"a b\":\"claude\"}')['a b'] }} -p x")
         self.assertEqual(lane(target(run)), "agent")
 
+    def test_third_review_refusals_stay_errors_beside_another_context(self):
+        # The relief for a caller's many-valued value is for the checker's own stand-in only (the third review).
+        for run in ("${{ inputs.x || fromJSON('\"cla\\u0000ude\"') }} -p x",
+                    "${{ fromJSON('[" + ",".join(f'\"t{n}\"' for n in range(4100)) + ",\"claude\"]')[inputs.i] }} -p x"):
+            with self.subTest(run=run[:40]):
+                found = problems(target(run))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(UNREAD, found[0])
+
+    def test_third_review_a_name_bash_makes_after_the_sixteenth_reading(self):
+        values = ", ".join([f"tool{n}" for n in range(17)] + ["claude"])
+        run = "out=$(BIN=${{ matrix.bin }}; \"$BIN\" -p \"review\" \\\n  --output-format json\n)"
+        self.assertEqual(lane(target(run, extra=matrix(f"bin: [{values}]"))), "agent")
+
+    def test_third_review_an_object_of_many_defaulted_fields(self):
+        fields = ", ".join(f"{k}: \"${{{{ inputs.{k} || 'x' }}}}\"" for k in "abcde")
+        self.assertEqual(lane(target("${{ matrix.cfg.tool }} -p x", extra=matrix(f"cfg: [{{tool: claude, {fields}}}]"))),
+                         "agent")
+
     def test_a_matrix_value_that_is_one_expression(self):
         for value in ("${{ 'claude' }}", "${{ inputs.t || 'claude' }}"):
             with self.subTest(value=value):

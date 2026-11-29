@@ -2941,8 +2941,9 @@ class Step:
         # `put` is `own` with the step's `env` put in, which `_bash_made` gives the reading as its names' values.
         # `known` are the known reading's texts (flagship slice 2d.32), read as `worked` is; where one, with each line's
         # readings one under another, is more than bash_made reads (each reading of a line opens a `$(` a later line
-        # closes: found by the second review on pytorch's workflows), each of its first 16 readings is read as a
-        # script of its own instead, every line at that reading.
+        # closes: found by the second review on pytorch's workflows), each of its first `_BASH_VARIANTS` readings is
+        # read as a script of its own instead, every line at that reading. A name only bash makes from a later reading
+        # is not seen there (D-158); one written out in it still is, in the readings one under another.
         texts = [t for t in (own, worked) if t]
         plans = self.__dict__.get("_known_plans", {})
         for text in known:
@@ -2953,7 +2954,7 @@ class Step:
                 texts.append(text)
                 continue
             written, plan = source
-            texts.extend(env_expr.build_variant(written, plan, j) for j in range(min(16, plan.readings)))
+            texts.extend(env_expr.build_variant(written, plan, j) for j in range(min(plan.readings, _BASH_VARIANTS)))
         return list(dict.fromkeys(texts))
 
     def _bash_made(self, text: str) -> tuple:
@@ -3978,6 +3979,8 @@ def _first_word_forms(segment: str) -> list[str]:
     return [segment]
 
 
+# The most readings of one line for which bash_made reads each reading as a script of its own (`Step._bash_texts`).
+_BASH_VARIANTS = 64
 # The most text the known reading of one matrix value may make (flagship slice 2d.32).
 _MATRIX_VALUE_TEXT = 100_000
 # The most combinations of a matrix the lanes' known reading works out one by one (flagship slice 2d.32). GitHub runs
@@ -4086,11 +4089,12 @@ def matrix_value(value, depth: int = 0) -> list:
         choices = []
         count = 1
         for _k, v in pairs:
-            got = matrix_value(v, depth + 1)
-            count *= len(got)
-            if count > 16:
-                return [env_expr.UNKNOWN]
-            choices.append(got)
+            choices.append(matrix_value(v, depth + 1))
+            count *= len(choices[-1])
+        if count > 16:
+            # Past 16, each field as written (its last value) or as its one value (found by the third review: five
+            # defaulted fields beside `tool: claude` made the whole object one the checker does not know).
+            choices = [[got[-1]] for got in choices]
         out = []
         for picked in itertools.product(*choices):
             out.append({k: c for (k, _v), c in zip(pairs, picked)} if isinstance(value, dict) else list(picked))
