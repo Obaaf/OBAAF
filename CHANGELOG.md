@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### OBAAF-GHA-028 reads tracing, traps and aliases as bash runs them, and a redirected group's commands that run code
+
+Slice 2d.43, #461; decision D-169, proposed. OBAAF-GHA-028 vouches for nothing in a script that turns tracing on, sets a trap or defines an alias (D-154), because tracing prints every command's expanded words to stderr. It read those in the raw text only, so a quote inside the name or the option got past it, and a group redirected to GITHUB_ENV that sent stderr there could carry an outsider's text, line break and all.
+
+- **Now reported** (medium "cannot tell"), where each gave no finding before and bash 5.2 wrote the text's second line into the file: `set -"x"`, `set "-x"`, `"s"et -x`, `set -{x,e}`, `time set -"x"`, `$NOPE set -"x"`, `S=set; $S -x`, `shopt -os xtrace`, `shell: bash -"x" {0}`; `tr''ap`, `t{r..r}ap`, `en''able -f`, `hash -p`, `BASH_ALIASES` or `BASH_CMDS`, `builtin printf -v`; and in a redirected group, a command that runs code or prints an error with the text: `X=$(...)`, `${HOME:+$(...)}` (also in a plain `echo` write), `read < <(...)`, `$((BODY))`, `((T=BODY))`, `${T:BODY}`, `${A[BODY]}`, `[[ BODY -eq 1 ]]`, `${X?"$BODY"}`, `mapfile -C`, and any group's command after `set -x`.
+- **How:** each command is read by the name bash runs (the lexer's words, through `builtin`, `command`, `time`, braces, globs and empty expansions), and `set`'s and `shopt`'s options as bash 5.2 reads them (`set -o -x` traces); the raw-text reading stays.
+- **A gate can go red.** Some harmless scripts are now "cannot tell" too, only in a step whose `env` holds an outsider's text and that writes the runner's files: D-169 lists them (`$TAR -xzf`, `${A[$i]}` or `$((N + 1))` in a redirected group, `declare -i`). Move the outsider's text out of that step's `env`.
+- **New CI job:** "Runner premise: tracing turned on in quoted forms", on Linux, macOS and Windows (advisory).
+
 ### The runner's multi-line form with a delimiter drawn at random is no longer a high
 
 Slice 2d.42, #424; decision D-168, proposed. OBAAF-GHA-028 reports an outsider's text that a step writes to GITHUB_ENV, because a line break in it can set any variable for the later steps. It also reported the runner's own multi-line form, `echo "NOTES<<$EOF"`, the text, then `echo "$EOF"`, where the step draws `EOF` at random (`EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)`). GitHub's page on workflow commands warns that the delimiter must not occur on a line of its own within the value, and a delimiter drawn at random is the common way to meet that warning for text the step does not control. The text was fixed when the event started the run, before the delimiter existed, so no line of it can end the value: every line is part of `NOTES`.

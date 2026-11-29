@@ -1196,9 +1196,14 @@ rules:
       its environment or change the text), a command substitution, a positional parameter, what `read`,
       `mapfile` or `printf -v` set, `exec`, a subshell, a computed command or target, the runner's files
       named in any other place or through an `env:` value, a builtin inside a group so redirected that reads
-      the text (its error would print it), a script that defines a function or an alias, sets a trap or
-      tracing (`set -x` in any of its forms, a `shell:` with `-x`, `SHELLOPTS`, `BASH_ENV` or `BASH_FUNC_`
-      in the `env`), or runs `eval` or `source`, and a script the checker cannot read as bash. So is a `run` in another shell,
+      the text (its error would print it), a command inside such a group that runs code or prints an error
+      (a command or process substitution in any word, here-string or redirection, one inside another
+      expansion, arithmetic that names a variable, an index that is not a number, `${X?...}`), a script that
+      defines a function or an alias, sets a trap or tracing (`set -x` in any of its forms, read by the name
+      bash runs and the words it makes, through `builtin`, `command`, `time`, quotes, braces and empty
+      expansions; `shopt -os xtrace`; a `shell:` with `-x`, quoted or not; `SHELLOPTS`, `BASH_ENV` or
+      `BASH_FUNC_` in the `env`), changes what a name runs (`enable`, `hash -p`, `BASH_ALIASES`, `BASH_CMDS`,
+      the posix mode), or runs `eval` or `source`, and a script the checker cannot read as bash. So is a `run` in another shell,
       an actions/github-script script or another script input that names a way to write those files
       (`exportVariable`, `addPath`, the files' variables or folder) where the step's environment holds the
       text or the script names the event's payload (`context.payload`, `GITHUB_EVENT_PATH`). A bash script
