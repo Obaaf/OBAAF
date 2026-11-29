@@ -39,8 +39,6 @@ FALSE = [
     "echo ${{ github.head_ref == 'x' && 'github.event.issue.title' }}",
     "echo ${{ format('{0} github.event.comment.body', github.sha) }}",
     "echo ${{ 'it''s github.event.review.body' }}",
-    "echo ${{ contains(github.ref, 'github.head_ref') && 'yes' || 'no' }}",
-    "echo ${{ toJSON('github.event.issue') }}",
 ]
 TRUE = [
     "echo ${{ github.event.issue.title }}",
@@ -82,10 +80,22 @@ class LiteralFieldTest(unittest.TestCase):
         self.assertEqual(WorkflowRules._untrusted_text("github.event['issue']['title']"), "github.event.issue.title")
 
     def test_through_env_a_string_is_no_finding(self):
-        """The same reading decides what an `env` value holds, which OBAAF-GHA-010 and OBAAF-GHA-028 follow."""
+        """The same reading decides what an `env` value holds, which OBAAF-GHA-010 follows into a script."""
         extra = "env:\n  T: ${{ 'github.event.issue.title' }}\n  U: ${{ github.event.issue.title }}\n"
         self.assertEqual(gha010_lines(["echo ${{ env.T }}"], extra=extra), [])
         self.assertEqual(gha010_lines(["echo ${{ env.U }}"], extra=extra), [10])
+
+    def test_the_legacy_message_still_reads_inside_strings(self):
+        """The message 0.3.0 wrote, which a v0.1 baseline entry names (`legacy`), is read as it was: the review of
+        2d.40 found that switching `_legacy_injection` to the new reading changes it and the v0.1 fingerprint."""
+        from obaaf.checker import baseline
+        with TempDir() as tmp:
+            write(tmp, ["echo ${{ 'github.event.issue.title' }} ${{ github.event.comment.body }}"])
+            result = checker.check(tmp)
+        found = [f for f in result.findings if f.rule == "OBAAF-GHA-010"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].legacy, "Step 'step 1' expands github.event.issue.title inside its script.")
+        self.assertTrue(baseline.fingerprint(found[0]).startswith("sha256:5c5629ca1d4a7"))
 
     def test_the_json_report_has_no_finding(self):
         with TempDir() as tmp:

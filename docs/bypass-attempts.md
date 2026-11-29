@@ -3608,3 +3608,16 @@ Slice 2d.39 (#454; D-165). It adds seven labels GitHub names to `HOSTED_LABELS`,
 **Held.** The reviewer found, on every pass, `obaaf check` on this repository byte-identical with the base, and checked OBAAF-GHA-020's "cannot tell" for a selector that may give the native firewall's label, and the fork-safe selector naming `self-hosted` (still informational, any other medium), through the tests and the code. The run's own runs, on the code of `e23c2857` and of `8b11d760`: no finding the base does not give on the corpus of 47 public repositories (9,941 findings became 9,843, all 98 gone medium OBAAF-GHA-013 `other-labels` of the two kinds), and this repository and the first adopter (Expectrail `dfe80e5`, read-only) byte-identical with the base in 12 outputs.
 
 **Stated limits:** a label GitHub adds after 2026-11-29 is medium until the list is read again; a selector built with `fromJSON` or `format` whose values are all hosted labels is medium; third-party and larger runners are unchanged.
+
+## 2d.40: a field's name inside a string literal
+
+Slice 2d.40 (#450; D-166). OBAAF-GHA-010's pattern fallback read inside string literals, so `${{ 'github.event.issue.title' }}` was a high finding. The slice empties string literals before the patterns run. The way past that matters is the other direction: a real field the fallback caught only because part of its spelling stood inside quotes, now missed. One Opus 5.5 sub-agent that wrote none of it reviewed it.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `c94896e5` | 0 | No false negative. Not blocking: the legacy `strings=True` path had no test (a mutant without it passed the whole suite, though it changes 0.3.0's message and the v0.1 fingerprint); the order of normalising and emptying is not load-bearing, so D-166's reason overclaimed; two of the false-form cases already passed on the base; a double-quoted "string" with an apostrophe is no longer read (GitHub refuses `"`); a control check on an `if:` with 70 nested brackets is now a file error where it was findings (exit 1 either way); quotes from two strings can pair in `normalize_expression`, changing the control's detail; `docs/upgrading.md` left out the control. |
+| 2 | final head | 0 | see the run's report |
+
+**Held:** every real spelling the reviewer tried gives the same finding on base and head: `['iss''ue']`, tabs and newlines inside brackets, mixed quotes, `[ "x" ]`, nested brackets, an index after `)` or a call, `*`, `format`, `join`, `toJSON`, `fromJSON`, `case`, upper case, `}}` and `${{` inside strings, a name split by a string, odd numbers of quotes; through a script, a job `env`, a matrix `include`, job outputs through `needs`, a local called workflow's input, a local composite action's input and OBAAF-GHA-028. 46,109 generated bodies lost no field in `_untrusted_fields` (with and without `objects`). The fallback stays linear (about 1.1 s for a 400,000-character input on both). The run's own: the corpus of 47 public repositories unchanged (9,843 findings), and this repository and the first adopter byte-identical with `c16a964` in 12 outputs.
+
+**Fixed after pass 1:** a test of the legacy message and its v0.1 fingerprint; the two cases that tested nothing new taken out; D-166's reason, stated limits and `docs/upgrading.md` corrected.
