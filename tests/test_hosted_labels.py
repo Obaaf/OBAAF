@@ -198,10 +198,18 @@ class SelectorTest(unittest.TestCase):
         self.assertIsNone(values(""))
         self.assertIsNone(values("'a"))
         self.assertIsNone(values("(" * 5000 + "'a'" + ")" * 5000))
-        self.assertIsNone(values(" && ".join(["github.x"] * 5000)))    # more than RUNNER_TOKENS tokens
-        self.assertLess(len(" && ".join(["github.x"] * 5000)), expr_mod.RUNNER_TEXT)
-        self.assertIsNone(values("'ubuntu-latest' || " + "'' || " * 20000 + "'ubuntu-latest'"))   # longer than RUNNER_TEXT
+        # Each bound on its own (the third review of 2d.39: the first forms of these cases were refused without it).
+        # More than RUNNER_TOKENS tokens, shorter than RUNNER_TEXT, whose value is a label without the bound:
+        many = "'' || " * 2100 + "'ubuntu-latest'"
+        self.assertLess(len(many), expr_mod.RUNNER_TEXT)
+        self.assertGreater(len(expr_mod._value_tokens(many)), expr_mod.RUNNER_TOKENS)
+        self.assertIsNone(values(many))
         self.assertEqual(values("'' || " * 100 + "'ubuntu-latest'"), ("ubuntu-latest",))
+        # Longer than RUNNER_TEXT, one token:
+        long = "'ubuntu-latest'" + " " * (expr_mod.RUNNER_TEXT + 10)
+        self.assertEqual(len(expr_mod._value_tokens(long)), 1)
+        self.assertIsNone(values(long))
+        self.assertEqual(values("'ubuntu-latest'" + " " * 1000), ("ubuntu-latest",))
 
     def test_cost_is_bounded(self):
         """The review of 2d.39: 4,000 distinct terms then 12,000 repeated ones took 23 s through the lanes' reader;
