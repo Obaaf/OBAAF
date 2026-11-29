@@ -4,6 +4,12 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### A key written as a number too long to print is an error, not a traceback
+
+Slice 2d.36, #425 (the keys slice 2d.29 left open); decision D-162, proposed. A key YAML reads as a number with more digits than Python prints (`? 0xFF...: v`, thousands of hexadecimal digits) ended `obaaf check` in a traceback in a job id and in `env`, `with:` and `outputs` keys. Such a key in a workflow, a local action file or the egress firewall policy now makes the file an error, which names its line, as a NUL character does.
+
+On this repository and on the first adopter, text, JSON, SARIF, `--summary` and `--lanes` are byte-identical with `flagship` `5423833`.
+
 ### `fromJSON` of text strict JSON refuses no longer hides an agent
 
 Slice 2d.35, #444 (its first item); decision D-161, proposed. GitHub's `fromJSON` reads with Newtonsoft's reader, which takes more than strict JSON, but the checker read such a text as null. So `run: ${{ fromJSON('...') }} -p x` given a single-quoted string, a comment, a property name without quotes or a comma before `]` or `}` was `trusted (default)`, with no agent rule.
