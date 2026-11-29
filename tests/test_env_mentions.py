@@ -60,6 +60,17 @@ class AMentionAloneTest(unittest.TestCase):
                 '        run: bash "$RUNNER_TEMP/x.sh"\n'
         self.assertEqual(gha026(workflow(steps=steps)), [])
 
+    def test_an_assignment_a_list_or_a_data_command_is_no_command_of_the_tool(self):
+        # The third review: the probe made `CN=host` and `claude,gemini` into commands, and PowerShell's widest
+        # reading took the name anywhere (`echo use claude`).
+        for value in ("'CN=build.example.com, O=Example, C=US'", "'uid=bot,cn=users,dc=example,dc=com'",
+                      "'CLAUDE=1 make test'", "'claude=on,codex=off'", "'claude,gemini'", "'copilot[bot],dependabot[bot]'",
+                      "'[\"claude\",\"codex\"]'", "'grep -q claude CHANGELOG.md'", "'echo use claude'",
+                      "'echo claude | tee f'"):
+            with self.subTest(value=value):
+                text = workflow(job_env={"UNREAD": value}, steps='      - run: bash "$RUNNER_TEMP/sign.sh"\n')
+                self.assertEqual(gha026(text), [])
+
     def test_every_step_of_every_job(self):
         steps = "".join([RUNNER_TEMP_SCRIPT] * 3)
         text = workflow({"OTEL_RESOURCE_ATTRIBUTES": OTEL}, steps=steps)

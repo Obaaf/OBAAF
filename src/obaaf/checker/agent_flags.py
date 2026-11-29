@@ -2065,17 +2065,26 @@ def _runs_program(text: str, programs: tuple, packages: tuple) -> bool:
         _read_text(held_text, ctx)
         if ctx.started:
             return True
+    # The option goes only after a name that stands as a word of its own, followed by white space, the end or an
+    # operator, so that an assignment (`CN=host`, `CLAUDE=1 make`) or a list (`claude,gemini`,
+    # `copilot[bot]`, `["claude","codex"]`) is not made into a command (the third review).
     names = sorted(set(programs) | set(packages), key=len, reverse=True)
-    pattern = re.compile(r"(?<![\w@./-])(?:" + "|".join(re.escape(n) for n in names)
-                         + r")(?:@[^\s'\"`;&|()]*|\.(?:cmd|exe|ps1|bat|js|mjs))?(?![\w.-])", re.I)
+    pattern = re.compile(r"(?<![\w@./=:,-])(?:" + "|".join(re.escape(n) for n in names)
+                         + r")(?:@[^\s'\"`;&|()]*|\.(?:cmd|exe|ps1|bat|js|mjs))?(?=$|[\s;&|)])", re.I)
+    from obaaf.checker import agent_code
     for each in texts:
         probed = pattern.sub(lambda m: m.group(0) + " " + _PROBE_OPTION, each)
         if probed == each:
             continue
-        for bash, language in ((True, ""), (False, "pwsh")):
-            if read_script(probed, list(programs), list(packages), _PROBE_FLAGS, mentioned=False, bash=bash,
-                           loose=True, language=language).hits:
-                return True
+        # As bash, and by PowerShell's tokens (not its widest reading, which takes the name anywhere: `echo use
+        # claude` would count).
+        if read_script(probed, list(programs), list(packages), _PROBE_FLAGS, mentioned=False, loose=True).hits:
+            return True
+        reading = Reading()
+        ctx = _Context(list(programs), list(packages), _PROBE_FLAGS, {}, False, set(), reading, loose=True)
+        agent_code.read_language(probed, "pwsh", ctx)
+        if reading.hits:
+            return True
     return False
 
 
