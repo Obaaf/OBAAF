@@ -1175,9 +1175,12 @@ def _format(template: str, args: list) -> str | None:
         elif token == "}}":
             out.append("}")
         else:
-            n = int(match.group(1))
-            if n >= len(args):
+            # An index of thousands of digits made `int` raise (Python's limit on converting long texts), a traceback
+            # of the check (found by the review of flagship slice 2d.39); no list of arguments is that long.
+            digits = match.group(1).lstrip("0") or "0"
+            if len(digits) > 9 or int(digits) >= len(args):
                 return None
+            n = int(digits)
             out.append(args[n])
         pos = match.end()
     out.append(template[pos:])
@@ -1217,28 +1220,6 @@ def _compared(op: str, left: list, right: list) -> list:
                 return [op == "!="]
             return [{"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]]
     return [True, False]
-
-
-def possible_texts(body: str) -> list | None:
-    """Every value the `${{ }}` body `body` may have, where each is a text, with every context the checker is
-    not given read as a value it does not know (flagship slice 2d.39, for `runs-on`): `github.event_name ==
-    'pull_request' && 'ubuntu-26.04-arm' || 'ubuntu-24.04'` gives both texts, since the comparison may be true or
-    false and GitHub's `&&` and `||` give one operand or the other. None where any value may be other than a
-    known text (a context's value, a number, true or false, null, an object or an array), where the body reads
-    `env` at the head of a reference (the `env` context is not one `runs-on` may read), where GitHub's lexer
-    (`expr.github_lexes`) or this reader refuses it, or where it is nested too deeply or has too many values."""
-    if not expr_mod.github_lexes(body):
-        return None
-    try:
-        toks = expr_mod.tokens(body)
-        if not toks or head_reads_env(toks):
-            return None
-        values = _Reader(toks, Env([], "both")).read()
-    except (Unread, RecursionError):
-        return None
-    if not values or not all(isinstance(value, str) for value in values):
-        return None
-    return values
 
 
 # --------------------------------------------------------------------------------- the text

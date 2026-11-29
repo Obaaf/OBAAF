@@ -13,18 +13,17 @@ import unittest
 from helpers import TempDir, run_cli, workflow
 
 from obaaf import checker
-from obaaf.checker import env_expr
 from obaaf.checker import expr as expr_mod
 from obaaf.checker import workflow as workflow_mod
 
 NBSP = " "
 
-# What GitHub's three pages name as labels of a current image, read on 2026-11-29 (decision D-165 records which
-# page says what). A change to the list is a change to this test.
+# What GitHub's three pages name as labels of a current image for every repository, read on 2026-11-29 (decision
+# D-165 records which page says what). A change to the list is a change to this test.
 NAMED_ON_2026_11_29 = {
     "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
     "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
-    "windows-latest", "windows-2025", "windows-2025-vs2026", "windows-2022", "windows-11-arm", "windows-11-vs2026-arm",
+    "windows-latest", "windows-2025", "windows-2022", "windows-11-arm", "windows-11-vs2026-arm",
     "macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel", "xcode-27",
     "macos-latest-large", "macos-26-large", "macos-15-large",
     "macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge", "xcode-27-xlarge",
@@ -57,7 +56,7 @@ class HostedLabelListTest(unittest.TestCase):
         self.assertEqual(set(workflow_mod.HOSTED_LABELS), NAMED_ON_2026_11_29 | {"ubuntu-24.04-firewall"})
 
     def test_labels_added_since_2026_11_14_get_no_finding(self):
-        for label in ("ubuntu-26.04", "ubuntu-26.04-arm", "windows-2025-vs2026", "windows-11-vs2026-arm",
+        for label in ("ubuntu-26.04", "ubuntu-26.04-arm", "windows-11-vs2026-arm",
                       "macos-26-intel", "macos-26-large", "xcode-27", "xcode-27-xlarge", "UBUNTU-26.04"):
             with self.subTest(label=label):
                 self.assertEqual(gha013(label), [])
@@ -73,6 +72,8 @@ class HostedLabelListTest(unittest.TestCase):
 
     def test_a_label_github_does_not_name_stays_medium(self):
         for label in ("ubuntu-26.04-large", "ubuntu-latest-16-cores", "depot-ubuntu-24.04", "ubuntu-26.10",
+                      # in GitHub's table for public repositories, not in the one for private repositories
+                      "windows-2025-vs2026",
                       "ubuntu-26.04 ", " ubuntu-26.04", "macos-27", "xcode-26"):
             with self.subTest(label=label):
                 self.assertEqual(gha013(label), [("medium", "other-labels")])
@@ -93,10 +94,17 @@ class SelectorTest(unittest.TestCase):
         "${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}",
         # apache/arrow
         "${{ contains(matrix.id, 'amd64') && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}",
-        "${{ fromJSON('\"windows-2025-vs2026\"') }}",
-        "${{ format('ubuntu-{0}', '24.04') }}",
+        # nodejs/node: `private` is any value, so `&&` gives a falsy one (and `||` then the second label) or the first
+        "${{ github.event.repository.private && 'ubuntu-slim' || 'ubuntu-latest' }}",
         "${{ 'UBUNTU-LATEST' }}",
         "${{ '' || 'macos-15' }}",
+        "${{ null || 'macos-15' }}",
+        "${{ false && 'my-gpu-box' || 'ubuntu-latest' }}",
+        "${{ true && 'ubuntu-latest' || 'my-gpu-box' }}",
+        "${{ github.run_attempt > 1 && 'ubuntu-24.04' || 'ubuntu-latest' }}",
+        "${{ startsWith(github.head_ref, 'x') && 'ubuntu-24.04' || endsWith(github.ref, 'y') && 'ubuntu-22.04' "
+        "|| 'ubuntu-latest' }}",
+        "${{\tgithub.event_name\n== 'push' && 'ubuntu-latest' || 'ubuntu-24.04' }}",
     ]
     NOT_HOSTED = [
         # a value that may be a label GitHub does not name
@@ -122,8 +130,33 @@ class SelectorTest(unittest.TestCase):
         "ubuntu-${{ 'latest' }}",
         # what GitHub's lexer refuses or the reader does not read
         "${{ 'ubuntu-latest' | 'x' }}",
+        "${{ 'a' | | 'ubuntu-latest' }}",
         "${{ unknownfn('ubuntu-latest') }}",
         "${{ 'ubuntu-latest'" + NBSP + "}}",
+        "${{ 'ubuntu-latest' }",
+        "${{ 'ubuntu-latest }}",
+        # functions other than the three tests are not worked out, even where GitHub's value would be a label
+        "${{ fromJSON('\"windows-2025\"') }}",
+        "${{ format('ubuntu-{0}', '24.04') }}",
+        "${{ toJSON('ubuntu-latest') }}",
+        "${{ contains('a') && 'ubuntu-latest' || 'ubuntu-24.04' }}",
+        # the review of 2d.39: `.*` gives a filtered array, always truthy, so the first label is GitHub's
+        "${{ fromJSON('[]').*.a && 'my-gpu-box' || 'ubuntu-latest' }}",
+        "${{ github.event.pull_request.labels.*.name && 'my-gpu-box' || 'ubuntu-latest' }}",
+        "${{ fromJSON('{\"a\":\"ubuntu-latest\",\"b\":[\"my-gpu-box\"]}').*[0] }}",
+        # the review of 2d.39: `fromJSON('.5')` is 0.5 to the runner's reader, which is truthy
+        "${{ fromJSON('.5') && 'my-gpu-box' || 'ubuntu-latest' }}",
+        # GitHub's keywords are written in lower case; `FALSE` is a context's name
+        "${{ FALSE && 'my-gpu-box' || 'ubuntu-latest' }}",
+        # an index after a literal or a bracket
+        "${{ 'ubuntu-latest'[0] }}",
+        "${{ ('ubuntu-latest').x }}",
+        # a number is any value
+        "${{ 1 && 'ubuntu-latest' }}",
+        # the review of 2d.39: an index of 5,000 digits ended the check in a traceback
+        "${{ format('{" + "9" * 5000 + "}', 'a') || 'ubuntu-latest' }}",
+        # more than RUNNER_VALUES values
+        "${{ " + " || ".join(f"contains(github.ref, 'x{i}') && 'l{i}'" for i in range(70)) + " || 'ubuntu-latest' }}",
     ]
 
     def test_selectors_whose_every_value_is_hosted_get_no_finding(self):
@@ -154,21 +187,28 @@ class SelectorTest(unittest.TestCase):
         self.assertIsNone(job.runner_label_sets())
         self.assertFalse(job.mixed_runner_expression)
 
-    def test_possible_texts(self):
-        self.assertEqual(env_expr.possible_texts("github.event_name == 'pull_request' && 'a' || 'b'"), ["a", "b"])
-        self.assertEqual(env_expr.possible_texts("'a'"), ["a"])
-        self.assertIsNone(env_expr.possible_texts("github.x && 'a' || 'b'"))     # a context's value, read widely
-        self.assertIsNone(env_expr.possible_texts("env.X || 'a'"))
-        self.assertIsNone(env_expr.possible_texts("'a' == 'a'"))                 # true, not text
-        self.assertIsNone(env_expr.possible_texts(""))
-        self.assertIsNone(env_expr.possible_texts("'a"))
-        self.assertIsNone(env_expr.possible_texts("(" * 5000 + "'a'" + ")" * 5000))
+    def test_runner_values(self):
+        values = expr_mod.runner_values
+        self.assertEqual(values("github.event_name == 'pull_request' && 'a' || 'b'"), ("a", "b"))
+        self.assertEqual(values("'a'"), ("a",))
+        self.assertEqual(values("github.x && 'a' || 'b'"), ("b", "a"))
+        self.assertIsNone(values("github.x || 'a'"))                 # a truthy value of the context's
+        self.assertIsNone(values("env.X || 'a'"))
+        self.assertIsNone(values("'a' == 'a'"))                       # true, not text
+        self.assertIsNone(values(""))
+        self.assertIsNone(values("'a"))
+        self.assertIsNone(values("(" * 5000 + "'a'" + ")" * 5000))
+        self.assertIsNone(values(" && ".join(["github.x"] * 5000)))    # more than RUNNER_TOKENS tokens
 
-    def test_github_lexes(self):
-        self.assertTrue(expr_mod.github_lexes("a == 'b' && 'c' || 'd'"))
-        for body in ("'a", "a = b", "a & b", "a | b", "'a'" + NBSP, "a@b"):
-            with self.subTest(body=body):
-                self.assertFalse(expr_mod.github_lexes(body))
+    def test_cost_is_bounded(self):
+        """The review of 2d.39: 4,000 distinct terms then 12,000 repeated ones took 23 s through the lanes' reader;
+        the token and value bounds refuse such a `runs-on` at once."""
+        import time
+        big = "${{ " + " || ".join(f"contains(github.ref, 'x{i % 4000}') && 'l{i % 4000}'" for i in range(16000)) \
+            + " || 'ubuntu-latest' }}"
+        started = time.monotonic()
+        self.assertEqual(gha013(big), [("medium", "other-labels")])
+        self.assertLess(time.monotonic() - started, 5.0)
 
 
 class FirewallSelectorTest(unittest.TestCase):
@@ -212,6 +252,22 @@ class CliTest(unittest.TestCase):
             code, out, err = run_cli("check", str(tmp), "--format", "json", "--fail-on", "never")
         self.assertEqual(code, 0, err)
         self.assertNotIn("OBAAF-GHA-013", [f["rule"] for f in json.loads(out)["findings"]])
+
+
+class FormatIndexTest(unittest.TestCase):
+    """The review of 2d.39 found that `format` with an index of thousands of digits, in a `run` the lanes work out
+    through `env`, ended the check in a traceback on the base too (`int` refuses so long a text)."""
+
+    def test_a_long_index_is_no_traceback(self):
+        with TempDir() as tmp:
+            write(tmp, "ubuntu-latest")
+            path = tmp / ".github" / "workflows" / "ci.yml"
+            text = path.read_text(encoding="utf-8").replace(
+                "make test", "echo \"${{ format('{" + "9" * 5000 + "}', env.X) }}\"")
+            path.write_text(text.replace("    steps:", "    env:\n      X: a\n    steps:"), encoding="utf-8")
+            code, out, err = run_cli("check", str(tmp), "--format", "json", "--fail-on", "never")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":

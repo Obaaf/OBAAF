@@ -328,13 +328,14 @@ HOSTED_LABEL_RE = re.compile(r"^(ubuntu|windows|macos)-[a-z0-9.-]+\Z")
 # image. `macos-14`, `macos-14-large` and `macos-14-xlarge` are left out though the two docs pages
 # still list them: the README says "All macOS 14 images retired from GitHub Actions on November 2,
 # 2026", and leaving a label out fails closed. `xcode-27` and `xcode-27-xlarge` are in preview in
-# the README; a preview image is still GitHub's. `windows-2025-vs2026` is in the reference's table
-# for public repositories and not in its table for private ones; the README lists it beside
-# `windows-latest` without that limit, and it is kept.
+# the README; a preview image is still GitHub's. `windows-2025-vs2026` is left out too: the
+# reference's table for private repositories does not list it (its table for public ones and the
+# README do), so in a private repository no hosted runner may take it, and the checker cannot tell
+# which a repository is (the review of slice 2d.39).
 HOSTED_LABELS = frozenset({
     "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
     "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
-    "windows-latest", "windows-2025", "windows-2025-vs2026", "windows-2022",
+    "windows-latest", "windows-2025", "windows-2022",
     "windows-11-arm", "windows-11-vs2026-arm",
     "macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel", "xcode-27",
     "macos-latest-large", "macos-26-large", "macos-15-large",
@@ -3400,18 +3401,20 @@ class Job:
 
     @property
     def selector_labels(self) -> list[str] | None:
-        """The labels `runs-on` may give where it is one label written as one `${{ }}` and nothing round it, whose every value is one
-        GitHub-hosted label (`HOSTED_LABELS`, in any letter case, nothing trimmed), worked out as GitHub works out
-        `&&`, `||`, comparisons and the functions `env_expr` reads, with every context a value the checker does
-        not know (`env_expr.possible_texts`; flagship slice 2d.39). So `${{ github.event_name == 'pull_request' &&
-        'ubuntu-26.04-arm' || 'ubuntu-24.04' }}` runs on GitHub's runners whatever the comparison gives, and
-        `${{ vars.PROVIDER == 'github' && 'ubuntu-latest' || 'depot-ubuntu-24.04' }}`, `${{ inputs.runner ||
-        'ubuntu-latest' }}` and one that may give `self-hosted` are not.
+        """The labels `runs-on` may give where it is one label written as one `${{ }}` and nothing round it, whose
+        every value is one GitHub-hosted label (`HOSTED_LABELS`, in any letter case, nothing trimmed), worked out by
+        `expr.runner_values` (flagship slice 2d.39): text literals, `true`, `false`, `null`, comparisons, `!`,
+        `contains`, `startsWith`, `endsWith`, `&&`, `||` and brackets, with every context a value the checker does not
+        know; any other function, and `env`, are not worked out. So `${{ github.event_name == 'pull_request' &&
+        'ubuntu-26.04-arm' || 'ubuntu-24.04' }}` and `${{ github.event.repository.private && 'ubuntu-slim' ||
+        'ubuntu-latest' }}` run on GitHub's runners whatever their tests give, and `${{ vars.PROVIDER == 'github' &&
+        'ubuntu-latest' || 'depot-ubuntu-24.04' }}`, `${{ inputs.runner || 'ubuntu-latest' }}` and one that may give
+        `self-hosted` do not.
 
-        Only `runner_kind` asks it: `runner_label_sets` still gives None for such a `runs-on`, so what reads the
-        labels themselves (the native firewall's label, the runner's letter case for `env`, the selector of
-        `mixed_runner_expression`) reads it as before; OBAAF-GHA-020 keeps its "cannot tell" for a selector that may
-        give the firewall's label. None where `runs-on` is not such a selector."""
+        Only `runner_kind` and OBAAF-GHA-020's reading of the native firewall ask it: `runner_label_sets` still gives
+        None for such a `runs-on`, so what reads the labels themselves (the runner's letter case for `env`, the OS
+        readers, the selector of `mixed_runner_expression`) reads it as before; OBAAF-GHA-020 keeps its "cannot
+        tell" for a selector that may give the firewall's label. None where `runs-on` is not such a selector."""
         if len(self.runs_on) != 1:
             return None
         text = self.runs_on[0]
@@ -3423,10 +3426,10 @@ class Job:
             return None
         if len(found) != 1 or text != expr_mod.OPEN + found[0] + "}}":
             return None
-        values = env_expr.possible_texts(found[0])
+        values = expr_mod.runner_values(found[0])
         if not values or not all(is_hosted_label(value) for value in values):
             return None
-        return values
+        return list(values)
 
     @property
     def mixed_runner_expression(self) -> bool:
