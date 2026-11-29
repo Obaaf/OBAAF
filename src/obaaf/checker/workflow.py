@@ -315,16 +315,31 @@ HOSTED_LABEL_RE = re.compile(r"^(ubuntu|windows|macos)-[a-z0-9.-]+\Z")
 # itself. Any other label, `ubuntu-gpu` or `windows-builder` included, may be a self-hosted runner's
 # custom label or a larger runner's name (which the organization picks), so the checker cannot tell
 # what runs the job (flagship slice 2d.2d; before, any `ubuntu-*`, `windows-*` or `macos-*` label was
-# taken for GitHub-hosted). Written from GitHub's runner reference as the author knew it on
-# 2026-11-14; the page could not be read from the session that wrote this. A label missing here
-# gives a medium "cannot tell", never a missed self-hosted runner. Retired labels (ubuntu-20.04,
-# windows-2019, macos-12, macos-13) are left out: no hosted runner takes them any more.
+# taken for GitHub-hosted). A label missing here gives a medium "cannot tell", never a missed
+# self-hosted runner. Retired labels (ubuntu-20.04, windows-2019, macos-12, macos-13, macos-14) are
+# left out: no hosted runner takes them any more.
+#
+# Read on 2026-11-29 (flagship slice 2d.39; the list of 2026-11-14 was written without reading GitHub's
+# pages and lacked eight labels GitHub names), from three sources, with what each says in decision
+# D-165: GitHub's reference "Supported runners and hardware resources"
+# (docs.github.com/en/actions/reference/runners/github-hosted-runners), its page of larger runners'
+# machine sizes (docs.github.com/en/actions/reference/runners/larger-runners) and the table in
+# actions/runner-images' README. A label is here where one of them names it as a label of a current
+# image. `macos-14`, `macos-14-large` and `macos-14-xlarge` are left out though the two docs pages
+# still list them: the README says "All macOS 14 images retired from GitHub Actions on November 2,
+# 2026", and leaving a label out fails closed. `xcode-27` and `xcode-27-xlarge` are in preview in
+# the README; a preview image is still GitHub's. `windows-2025-vs2026` is left out too: the
+# reference's table for private repositories does not list it (its table for public ones and the
+# README do), so in a private repository no hosted runner may take it, and the checker cannot tell
+# which a repository is (the review of slice 2d.39).
 HOSTED_LABELS = frozenset({
-    "ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
-    "windows-latest", "windows-2025", "windows-2022", "windows-11-arm",
-    "macos-latest", "macos-26", "macos-15", "macos-14", "macos-15-intel",
-    "macos-latest-large", "macos-15-large", "macos-14-large",
-    "macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge", "macos-14-xlarge",
+    "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
+    "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
+    "windows-latest", "windows-2025", "windows-2022",
+    "windows-11-arm", "windows-11-vs2026-arm",
+    "macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel", "xcode-27",
+    "macos-latest-large", "macos-26-large", "macos-15-large",
+    "macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge", "xcode-27-xlarge",
     # GitHub's native egress firewall runner (a technical preview), the label the firewall's README
     # names and `egress.FIREWALL_LABEL`. OBAAF-GHA-020 already reads it as GitHub's own runner, so
     # OBAAF-GHA-013 does too (flagship slice 2d.9, issue #172; before, a job that cleared
@@ -3363,7 +3378,7 @@ class Job:
             return "self-hosted"
         sets = self.runner_label_sets()
         if not sets:
-            return "unknown"
+            return "github-hosted" if self.hosted_selector else "unknown"
         kinds = set()
         for labels in sets:
             if any(is_self_hosted_label(label) for label in labels):
@@ -3378,6 +3393,43 @@ class Job:
             if kind in kinds:
                 return kind
         return "github-hosted"
+
+    @property
+    def hosted_selector(self) -> bool:
+        """Whether `runs-on` is a selector whose every value is a GitHub-hosted label (`selector_labels`)."""
+        return self.selector_labels is not None
+
+    @property
+    def selector_labels(self) -> list[str] | None:
+        """The labels `runs-on` may give where it is one label written as one `${{ }}` and nothing round it, whose
+        every value is one GitHub-hosted label (`HOSTED_LABELS`, in any letter case, nothing trimmed), worked out by
+        `expr.runner_values` (flagship slice 2d.39): text literals, `true`, `false`, `null`, comparisons, `!`,
+        `contains`, `startsWith`, `endsWith`, `&&`, `||` and brackets, with every context a value the checker does not
+        know; any other function, and `env`, are not worked out. So `${{ github.event_name == 'pull_request' &&
+        'ubuntu-26.04-arm' || 'ubuntu-24.04' }}` and `${{ github.event.repository.private && 'ubuntu-slim' ||
+        'ubuntu-latest' }}` run on GitHub's runners whatever their tests give, and `${{ vars.PROVIDER == 'github' &&
+        'ubuntu-latest' || 'depot-ubuntu-24.04' }}`, `${{ inputs.runner || 'ubuntu-latest' }}` and one that may give
+        `self-hosted` do not.
+
+        Only `runner_kind` and OBAAF-GHA-020's reading of the native firewall ask it: `runner_label_sets` still gives
+        None for such a `runs-on`, so what reads the labels themselves (the runner's letter case for `env`, the OS
+        readers, the selector of `mixed_runner_expression`) reads it as before; OBAAF-GHA-020 keeps its "cannot
+        tell" for a selector that may give the firewall's label. None where `runs-on` is not such a selector."""
+        if len(self.runs_on) != 1:
+            return None
+        text = self.runs_on[0]
+        if not (text.startswith(expr_mod.OPEN) and text.endswith("}}")):
+            return None
+        try:
+            found = expr_mod.bodies(text)
+        except expr_mod.TooComplex:
+            return None
+        if len(found) != 1 or text != expr_mod.OPEN + found[0] + "}}":
+            return None
+        values = expr_mod.runner_values(found[0])
+        if not values or not all(is_hosted_label(value) for value in values):
+            return None
+        return list(values)
 
     @property
     def mixed_runner_expression(self) -> bool:

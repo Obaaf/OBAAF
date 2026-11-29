@@ -4043,8 +4043,12 @@ class WorkflowRules:
             # A larger runner can be in a runner group (`group:`), which the checker otherwise counts as
             # self-hosted; a runner labelled `self-hosted` never has GitHub's firewall.
             plain_self_hosted = any(label.strip().lower() == "self-hosted" for label in job.runs_on)
+            # A selector whose every value is a GitHub-hosted label is GitHub-hosted (flagship slice 2d.39), but
+            # one that may give the firewall's label may or may not run the job there: "cannot tell", as before.
+            selected = job.selector_labels
+            may_be_firewall = selected is not None and any(label.lower() == firewall for label in selected)
             if (policy is not None and policy.state == "read" and policy.mode == "enforce"
-                    and job.runner_kind != "github-hosted" and not plain_self_hosted):
+                    and (job.runner_kind != "github-hosted" or may_be_firewall) and not plain_self_hosted):
                 detail = (f"{egress_mod.FIREWALL_POLICY} sets mode: enforce, and the job runs on "
                           f"{one_line(', '.join(job.runs_on) or 'labels the checker cannot read', 120)}, which "
                           "may or may not be a larger runner with GitHub's firewall image: its labels do not say")

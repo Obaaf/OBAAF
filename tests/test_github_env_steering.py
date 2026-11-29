@@ -339,12 +339,12 @@ class MacLoaderTest(unittest.TestCase):
             for name in ("DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"):
                 with self.subTest(name):
                     text = before_check(f'echo "{name}=/tmp/x.dylib" >> "$GITHUB_ENV"').replace(
-                        "ubuntu-latest", "macos-14")
+                        "ubuntu-latest", "macos-15")
                     self.assertEqual(kinds(check(tmp, text), "OBAAF-GHA-016"), CANNOT_TELL)
                     in_env = release(run(VERIFY, "Verify", f"        env:\n          {name}: /tmp/x.dylib\n")
-                                     + UPLOAD).replace("ubuntu-latest", "macos-14")
+                                     + UPLOAD).replace("ubuntu-latest", "macos-15")
                     self.assertEqual(kinds(check(tmp, in_env), "OBAAF-GHA-016"), CANNOT_TELL)
-            plain = before_check('echo "VERSION=1" >> "$GITHUB_ENV"').replace("ubuntu-latest", "macos-14")
+            plain = before_check('echo "VERSION=1" >> "$GITHUB_ENV"').replace("ubuntu-latest", "macos-15")
             self.assertEqual(of(check(tmp, plain), "OBAAF-GHA-016"), [])
 
 

@@ -452,6 +452,214 @@ class _ValueParser:
         return (start, close, [part for arg in args for part in arg[2]], False), True
 
 
+# ------------------------------------------------------------------------------------ a runner selector's values
+# Flagship slice 2d.39 (#454): the values a `runs-on` written as one `${{ }}` may have, for `Job.selector_labels`.
+# The lanes' value reader (`env_expr._Reader`) is built to read more than GitHub may give, for readings of a step's
+# text; its review found that, asked whether every value is a label, it is wrong there (`.*` gives a list where
+# GitHub gives a filtered array, which is always truthy; `fromJSON('.5')` is null to it and 0.5 to the runner).
+# So this reader takes only what it can get right and refuses the rest: text literals, `true`, `false` and
+# `null`, numbers (any value), contexts (any value), comparisons, `!`, `contains`, `startsWith` and `endsWith`
+# (true or false), `&&`, `||` and brackets; not `env`, which `runs-on` may not read. A context's value is any value: `a && b` gives a falsy value or
+# `b`'s, `a || b` a truthy value or `b`'s, which are not labels. Tokens are GitHub's lexer's (`_value_tokens`).
+_RUNNER_ANY = ("any",)
+_RUNNER_TRUTHY = ("truthy",)
+_RUNNER_FALSY = ("falsy",)
+_RUNNER_BOOLS = [("bool", True), ("bool", False)]
+RUNNER_TEXT = 65536         # a longer `runs-on` body is not even tokenized (the second review of 2d.39)
+RUNNER_TOKENS = 4096        # more tokens than this in one `runs-on`: not worked out
+RUNNER_VALUES = 64          # more values than this: not worked out
+_RUNNER_TESTS = frozenset({"contains", "startswith", "endswith"})
+
+
+def _runner_truth(value) -> bool | None:
+    if value[0] == "text":
+        return value[1] != ""
+    if value[0] == "bool":
+        return value[1]
+    if value is _RUNNER_TRUTHY:
+        return True
+    if value is _RUNNER_FALSY:
+        return False
+    return None
+
+
+class _RunnerReader:
+    """GitHub's grammar (`||` lowest, then `&&`, `==`/`!=`, `<`/`<=`/`>`/`>=`, `!`, then a primary) over
+    `_value_tokens`, giving the values each part may have. Raises _Refused for anything it does not read."""
+
+    def __init__(self, toks: list):
+        self.toks, self.i, self.depth = toks, 0, 0
+
+    def peek(self, *texts) -> bool:
+        return self.i < len(self.toks) and self.toks[self.i][0] == "op" and self.toks[self.i][1] in texts
+
+    def take(self, text: str) -> None:
+        if not self.peek(text):
+            raise _Refused("an unexpected token")
+        self.i += 1
+
+    @staticmethod
+    def _unique(values: list) -> list:
+        out = list(dict.fromkeys(values))
+        if len(out) > RUNNER_VALUES:
+            raise _Refused("too many values")
+        return out
+
+    def expression(self) -> list:
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise _Refused("nested too deeply")
+        try:
+            left = self.and_()
+            while self.peek("||"):
+                self.i += 1
+                right = self.and_()
+                out: list = []
+                for value in left:
+                    truth = _runner_truth(value)
+                    if truth is True:
+                        out.append(value)
+                    elif truth is False:
+                        out.extend(right)
+                    else:
+                        out.append(_RUNNER_TRUTHY)
+                        out.extend(right)
+                left = self._unique(out)
+            return left
+        finally:
+            self.depth -= 1
+
+    def and_(self) -> list:
+        left = self.equality()
+        while self.peek("&&"):
+            self.i += 1
+            right = self.equality()
+            out: list = []
+            for value in left:
+                truth = _runner_truth(value)
+                if truth is True:
+                    out.extend(right)
+                elif truth is False:
+                    out.append(value)
+                else:
+                    out.append(_RUNNER_FALSY)
+                    out.extend(right)
+            left = self._unique(out)
+        return left
+
+    def equality(self) -> list:
+        left = self.comparison()
+        while self.peek("==", "!="):
+            self.i += 1
+            self.comparison()
+            left = list(_RUNNER_BOOLS)
+        return left
+
+    def comparison(self) -> list:
+        left = self.unary()
+        while self.peek("<", "<=", ">", ">="):
+            self.i += 1
+            self.unary()
+            left = list(_RUNNER_BOOLS)
+        return left
+
+    def unary(self) -> list:
+        if self.peek("!"):
+            self.i += 1
+            self.depth += 1
+            if self.depth > MAX_DEPTH:
+                raise _Refused("nested too deeply")
+            try:
+                self.unary()
+            finally:
+                self.depth -= 1
+            return list(_RUNNER_BOOLS)
+        return self.primary()
+
+    def primary(self) -> list:
+        if self.i >= len(self.toks):
+            raise _Refused("an expression that ends early")
+        kind, text, _start, _end = self.toks[self.i]
+        if kind == "str":
+            self.i += 1
+            return [("text", text)]
+        if kind == "num":
+            self.i += 1
+            return [_RUNNER_ANY]
+        if kind == "kw":
+            self.i += 1
+            if text == "true":
+                return [("bool", True)]
+            if text == "false":
+                return [("bool", False)]
+            return [_RUNNER_FALSY] if text == "null" else [_RUNNER_ANY]      # NaN, Infinity
+        if (kind, text) == ("op", "("):
+            self.i += 1
+            inner = self.expression()
+            self.take(")")
+            if self.peek("[", "."):
+                raise _Refused("an index after a bracket")
+            return inner
+        if kind != "id":
+            raise _Refused("an unexpected token")
+        if text.lower() == "env":
+            raise _Refused("the env context, which runs-on may not read")
+        self.i += 1
+        if self.peek("("):
+            if text.lower() not in _RUNNER_TESTS:
+                raise _Refused("a function this reader does not read")
+            self.i += 1
+            args = 0
+            while not self.peek(")"):
+                self.expression()
+                args += 1
+                if not self.peek(")"):
+                    self.take(",")
+            self.take(")")
+            if args != 2:
+                raise _Refused("a test with other than two arguments")
+            return list(_RUNNER_BOOLS)
+        # A context, with its properties and indexes: any value.
+        while self.peek(".", "["):
+            if self.peek("."):
+                self.i += 1
+                if self.peek("*"):
+                    self.i += 1
+                elif self.i < len(self.toks) and self.toks[self.i][0] in ("id", "kw"):
+                    self.i += 1
+                else:
+                    raise _Refused("a dot with no name after it")
+            else:
+                self.i += 1
+                if self.peek("*"):
+                    self.i += 1
+                else:
+                    self.expression()
+                self.take("]")
+        return [_RUNNER_ANY]
+
+
+@lru_cache(maxsize=1024)
+def runner_values(body: str) -> tuple | None:
+    """The texts the `${{ }}` body `body` may give, where every value it may have is a text (see above); None where
+    one may be any other value (a context's, true or false, null, a number) or the reader refuses the body."""
+    if len(body) > RUNNER_TEXT:
+        return None
+    try:
+        toks = _value_tokens(body)
+        if not toks or len(toks) > RUNNER_TOKENS:
+            return None
+        reader = _RunnerReader(toks)
+        values = reader.expression()
+        if reader.i != len(toks):
+            return None
+    except (_Refused, IndexError, RecursionError):
+        return None
+    if not values or any(value[0] != "text" for value in values):
+        return None
+    return tuple(value[1] for value in values)
+
+
 @lru_cache(maxsize=4096)
 def value_body(body: str) -> str:
     """The expression with every part whose value can hold no context's text put out as `''` (see

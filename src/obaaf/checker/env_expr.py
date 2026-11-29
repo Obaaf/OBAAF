@@ -1175,9 +1175,12 @@ def _format(template: str, args: list) -> str | None:
         elif token == "}}":
             out.append("}")
         else:
-            n = int(match.group(1))
-            if n >= len(args):
+            # An index of thousands of digits made `int` raise (Python's limit on converting long texts), a traceback
+            # of the check (found by the review of flagship slice 2d.39); no list of arguments is that long.
+            digits = match.group(1).lstrip("0") or "0"
+            if len(digits) > 9 or int(digits) >= len(args):
                 return None
+            n = int(digits)
             out.append(args[n])
         pos = match.end()
     out.append(template[pos:])
