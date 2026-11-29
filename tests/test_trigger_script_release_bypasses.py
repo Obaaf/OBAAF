@@ -174,9 +174,13 @@ class EveryFieldIsAFactTest(unittest.TestCase):
         one = key(run_step('echo "${{ github.event.issue.title }}"'))
         self.assertNotEqual(one, key(run_step('echo "${{ github.event.issue.title }} ${{ github.event.issue.body }}"')))
         self.assertNotEqual(one, key(run_step('echo "${{ github.event.issue.title }}"', on="[issues, issue_comment]")))
-        # An accepted test that gives only true or false does not cover the field itself.
-        harmless = key(run_step("echo \"${{ contains(github.event.issue.title, 'bug') }}\""))
-        self.assertNotEqual(harmless, one)
+        # An accepted expression that also tests the field does not cover the field written alone.
+        guarded = key(run_step("echo \"${{ contains(github.event.issue.title, 'bug') && github.event.issue.title }}\""))
+        self.assertNotEqual(guarded, one)
+        # A test that gives only true or false expands no field at all (slice 2d.37, D-163), so it is no finding.
+        with TempDir() as tmp:
+            self.assertEqual(of(check(tmp, run_step("echo \"${{ contains(github.event.issue.title, 'bug') }}\"")),
+                                "OBAAF-GHA-010"), [])
 
 
 class ValuesBetweenJobsTest(unittest.TestCase):
