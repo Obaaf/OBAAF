@@ -96,6 +96,16 @@ class LiteralFieldTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].legacy, "Step 'step 1' expands github.event.issue.title inside its script.")
         self.assertTrue(baseline.fingerprint(found[0]).startswith("sha256:5c5629ca1d4a7"))
+        # Through an `env` value, which `_v1_held` reads (the second review of 2d.40).
+        with TempDir() as tmp:
+            write(tmp, ["echo ${{ env.T }} ${{ github.event.comment.body }}"],
+                  extra="env:\n  T: ${{ 'github.event.issue.title' }}\n")
+            result = checker.check(tmp)
+        found = [f for f in result.findings if f.rule == "OBAAF-GHA-010"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].legacy,
+                         "Step 'step 1' expands env.t, which holds github.event.issue.title, inside its script.")
+        self.assertTrue(baseline.fingerprint(found[0]).startswith("sha256:811be8a9008f5"))
 
     def test_the_json_report_has_no_finding(self):
         with TempDir() as tmp:
