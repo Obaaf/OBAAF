@@ -8,8 +8,9 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 Slice 2d.35, #444 (its first item); decision D-161, proposed. GitHub's `fromJSON` reads with Newtonsoft's reader, which takes more than strict JSON, but the checker read such a text as null. So `run: ${{ fromJSON('...') }} -p x` given a single-quoted string, a comment, a property name without quotes or a comma before `]` or `}` was `trusted (default)`, with no agent rule.
 
-- **The checker now also reads what that reader may make of the text** (the first value, the rest unread), beside null. Such a job is an agent job and gets every agent rule, and OBAAF-GHA-026 gives the high finding for a warned option given that way, beside "cannot tell".
-- **Not checked on GitHub:** which of these forms the runner takes. Each is read the widest way.
+- **The checker now reads what that reader may make of the text** (the first value, the rest unread) in place of null. Such a job is an agent job and gets every agent rule. OBAAF-GHA-026 gives the high finding for a warned option given that way as a literal or a matrix value, beside "cannot tell"; through `env`, a local action's input or a called workflow's input it stays "cannot tell", as before.
+- **A lone surrogate** (`\ud800`) that reader would make is an error of the file, as one in strict JSON already is.
+- **Not checked on GitHub:** which of these forms the runner takes. Each is read the widest way, so a comment before the value, for one, may make a false agent job.
 
 On this repository and on the first adopter, text, JSON, SARIF, `--summary` and `--lanes` are byte-identical with `flagship` `88d07dc`.
 

@@ -84,8 +84,10 @@ _JSON_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")       # `\u0000` after
 # Flagship slice 2d.35 (#444 item 1): what `_lenient_json` gives where it does not read the text.
 _NOT_READ = object()
 _LENIENT_ESCAPES = {'"': '"', "'": "'", "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-_LENIENT_NAME = re.compile(r"[A-Za-z0-9_$]+")
-_LENIENT_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+# A property name without quotes: letters and digits in any script, `_` and `$` (Newtonsoft's `char.IsLetterOrDigit`;
+# Python's `\w` is near it). A number: JSON's, and the forms Newtonsoft also reads, `0x1F`, `07` and `1.`.
+_LENIENT_NAME = re.compile(r"[\w$]+")
+_LENIENT_NUMBER = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?)")
 _LENIENT_WORDS = (("-Infinity", float("-inf")), ("Infinity", float("inf")), ("NaN", float("nan")), ("true", True),
                   ("false", False), ("null", None), ("undefined", None))
 
@@ -216,7 +218,16 @@ def _lenient_json(text: str):
         match = _LENIENT_NUMBER.match(text, i)
         if match is not None and ends(match.end()):
             number = match.group(0)
-            return (float(number) if any(c in number for c in ".eE") else int(number)), match.end()
+            digits = number.lstrip("-")
+            if digits[:2] in ("0x", "0X"):
+                made = int(digits, 16)
+            elif any(c in digits for c in ".eE"):
+                made = float(digits)
+            elif len(digits) > 1 and digits[0] == "0" and all(c in "01234567" for c in digits):
+                made = int(digits, 8)
+            else:
+                made = int(digits)
+            return (-made if number.startswith("-") else made), match.end()
         raise _NotRead
 
     try:
@@ -462,8 +473,6 @@ class Env:
         # 2d.34: `Plan.whole`).
         self.unparsed: set = set()
         self.loose = False
-        # What the runner's reader may make of such a text (`_lenient_json`, flagship slice 2d.35), by the text.
-        self.lenient: dict = {}
         self.fields: dict = {}
         self.folded_fields: dict = {}
         self.kept: list = []
@@ -1007,14 +1016,16 @@ class _Reader:
                             # Not established: the runner's reader takes more than strict JSON (a string in single
                             # quotes, text after the first value, comments), so the known reading is not whole
                             # (`Plan.whole`, flagship slice 2d.34's review), and what that reader may make of the text
-                            # is read beside null (`_lenient_json`, flagship slice 2d.35: before, a string in single
-                            # quotes given to `fromJSON` in a program's place put its job in no agent lane).
+                            # is read in place of null (`_lenient_json`, flagship slice 2d.35: before, a string in
+                            # single quotes given to `fromJSON` in a program's place put its job in no agent lane).
+                            # In place, not beside: where GitHub refuses the text the step fails and runs nothing, so
+                            # null names no program, and beside it each such expression doubled its line's readings,
+                            # which passed the bound where the base did not (the review). A lone surrogate it makes
+                            # is refused as strict JSON's is (D-156; the review: one in another field hid the value).
                             self.env.unparsed.add(value)
-                            # A NUL that reader would make is the regular expression's below; a lone surrogate is
-                            # not looked for (D-156), so a reading that holds one is left out.
                             lenient = _lenient_json(value)
-                            if lenient is not _NOT_READ and not _holds_unreadable(lenient):
-                                self.env.lenient[value] = lenient
+                            if lenient is not _NOT_READ:
+                                parsed = _HOLDS_UNREADABLE if _holds_unreadable(lenient) else lenient
                             # The runner's reader also takes a string in single quotes and leaves what follows the
                             # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
                             # anywhere in it counts, by a regular expression (a reader in Python took 4 to 7 times as
@@ -1031,8 +1042,6 @@ class _Reader:
                         raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
                                      "`\\ud800`), which dash drops from a script anywhere and bash past its first lines")
                     out.append(memo[value])
-                    if value in self.env.lenient:
-                        out.append(self.env.lenient[value])
                 elif value is ENV_OBJECT or value is ALL_VALUES:
                     raise Unread("passes the whole `env` to fromJSON")
                 else:

@@ -66,6 +66,21 @@ class TheRuleTest(unittest.TestCase):
         self.assertEqual(gha026(target("claude ${{ fromJSON('''--verbose''') }} -p x")), CANNOT_TELL)
 
 
+class TheBoundTest(unittest.TestCase):
+    def test_the_reading_is_in_place_of_null_so_no_line_doubles(self):
+        # The review: put in beside null, each such `fromJSON` doubled its line's readings, so 600 rows passed the bound
+        # where 2d.34 read them: the high was lost, or the job left the agent lane, for an error of the file.
+        rows = ", ".join(f"--v{n}" for n in range(599)) + f", {SKIP}"
+        text = target("claude ${{ matrix.f }} ${{ fromJSON('''--verbose''') }} -p x", extra=matrix(f"f: [{rows}]"))
+        self.assertIn(("high", "command-option"), gha026(text))
+        tools = ", ".join(f"t{n}" for n in range(599)) + ", claude"
+        text = target("${{ matrix.tool }} ${{ fromJSON('''--verbose''') }} -p x", extra=matrix(f"tool: [{tools}]"))
+        self.assertEqual(problems_of(text), [])
+        self.assertEqual(lane(text), "agent")
+        flags = " ".join(f"${{{{ fromJSON('''--f{n}''') }}}}" for n in range(11))
+        self.assertEqual(problems_of(target(f"claude {SKIP} {flags} -p x")), [])
+
+
 class TheReaderTest(unittest.TestCase):
     def read(self, text):
         found = env_expr._lenient_json(text)
@@ -85,10 +100,22 @@ class TheReaderTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.read(text), "not read")
 
-    def test_a_surrogate_pair_is_one_character_and_a_lone_one_is_left_out(self):
+    def test_a_surrogate_pair_is_one_character_and_a_lone_one_is_an_error(self):
         self.assertEqual(self.read('"\\ud83d\\ude00" x'), "\U0001F600")
-        # A lone surrogate is not looked for in such a text (D-156): the reading is left out, and the file is no error.
-        self.assertEqual(problems_of(target("${{ fromJSON('\"\\ud800\" x') }} -p x")), [])
+        # A lone surrogate the reader makes is refused as strict JSON's is (D-156): left out, one in another field hid
+        # the value (`.t` below is claude), found by the review.
+        for run in ("${{ fromJSON('\"\\ud800\" x') }} -p x", "${{ fromJSON('{a: ''\\ud800'', t: ''claude''}').t }} -p x"):
+            with self.subTest(run=run):
+                found = problems_of(target(run))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("lone surrogate", found[0])
+
+    def test_names_and_numbers_newtonsoft_reads(self):
+        # The review: a name outside ASCII, and a number in hexadecimal, octal or ending in a point, dropped the value.
+        self.assertEqual(self.read("{fé: 'a'}"), {"fé": "a"})
+        self.assertEqual(self.read("{a: 0x10, b: 07, c: 1., d: 'x'}"), {"a": 16, "b": 7, "c": 1.0, "d": "x"})
+        self.assertEqual(lane(target("${{ fromJSON('{fé: ''claude''}')['fé'] }} -p x")), "agent")
+        self.assertEqual(lane(target("${{ fromJSON('{a: 0x10, b: ''claude''}').b }} -p x")), "agent")
 
     def test_a_nul_the_reader_makes_is_an_error_of_the_file(self):
         found = problems_of(target("${{ fromJSON('''cla\\u0000ude''') }} -p x"))
