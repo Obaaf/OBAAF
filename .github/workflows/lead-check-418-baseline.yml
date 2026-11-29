@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: cac5d6e68097dd509d7b2f1df99b6e46159ba363
+          ref: 18598f3f3f623b3ad62d961f381bd0cae15ec9a6
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -24,20 +24,7 @@ jobs:
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
           git config user.name 'OBAAF integration check'
           git config user.email 'integration@localhost'
-          git merge --no-ff --no-commit f769ff5d1c4df3197484be7b6d431e9d496d7536 || {
-            test "$(git diff --name-only --diff-filter=U)" = src/obaaf/checker/__init__.py
-            python - <<'PY'
-          from pathlib import Path
-          import re
-          path = Path("src/obaaf/checker/__init__.py")
-          source = path.read_text()
-          pattern = r"^<<<<<<< HEAD\n(from obaaf.checker import artifact_consumers\n)=======\n(from obaaf.checker import bash_made\n)>>>>>>> [^\n]+\n"
-          resolved, count = re.subn(pattern, r"\1\2", source, flags=re.MULTILINE)
-          assert count == 1 and "<<<<<<<" not in resolved
-          path.write_text(resolved)
-          PY
-            git add -- src/obaaf/checker/__init__.py
-          }
+          git merge --no-ff --no-commit 6b999d872dd8d570bfbc896c91871bbb44e49d26
           git diff --cached --check
           python - <<'PY'
           import difflib
@@ -55,8 +42,8 @@ jobs:
                   entries[path] = (mode, oid)
               return entries
 
-          draft = files("cac5d6e68097dd509d7b2f1df99b6e46159ba363")
-          flagship = files("f769ff5d1c4df3197484be7b6d431e9d496d7536")
+          draft = files("18598f3f3f623b3ad62d961f381bd0cae15ec9a6")
+          flagship = files("6b999d872dd8d570bfbc896c91871bbb44e49d26")
           tree = git("write-tree").decode().strip()
           merged = files(tree)
           print("ACTUAL_TREE", tree)
@@ -85,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: cac5d6e68097dd509d7b2f1df99b6e46159ba363
+          ref: 18598f3f3f623b3ad62d961f381bd0cae15ec9a6
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -103,23 +90,10 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/earlier" write-tree)" = c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f
           git diff --quiet 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- . ':(exclude)docs/from-report-to-gate.md' ':(exclude)docs/upgrading.md'
           git diff --binary 41eb870457a1b2b2bae46d3eb6453f8d0ab3fdb2 c26bdd0826bfd2a1d153fe7f1e729326aadb9e3f -- docs/from-report-to-gate.md docs/upgrading.md > "$RUNNER_TEMP/walkthrough.patch"
-          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" cac5d6e68097dd509d7b2f1df99b6e46159ba363
+          git worktree add -q --detach "$RUNNER_TEMP/previous-adoption" 18598f3f3f623b3ad62d961f381bd0cae15ec9a6
           git -C "$RUNNER_TEMP/previous-adoption" apply --3way --index "$RUNNER_TEMP/walkthrough.patch"
-          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = ea71c837b2da07ea9b946984df8a7fdda62bfc0f
-          git merge --no-ff --no-commit f769ff5d1c4df3197484be7b6d431e9d496d7536 || {
-            test "$(git diff --name-only --diff-filter=U)" = src/obaaf/checker/__init__.py
-            python - <<'PY'
-          from pathlib import Path
-          import re
-          path = Path("src/obaaf/checker/__init__.py")
-          source = path.read_text()
-          pattern = r"^<<<<<<< HEAD\n(from obaaf.checker import artifact_consumers\n)=======\n(from obaaf.checker import bash_made\n)>>>>>>> [^\n]+\n"
-          resolved, count = re.subn(pattern, r"\1\2", source, flags=re.MULTILINE)
-          assert count == 1 and "<<<<<<<" not in resolved
-          path.write_text(resolved)
-          PY
-            git add -- src/obaaf/checker/__init__.py
-          }
+          test "$(git -C "$RUNNER_TEMP/previous-adoption" write-tree)" = c41936274b8bd71b62677cd482461471040b5ec9
+          git merge --no-ff --no-commit 6b999d872dd8d570bfbc896c91871bbb44e49d26
           git diff --cached --check
           echo "Draft merge tree $(git write-tree)"
           git commit --no-edit
@@ -130,7 +104,7 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD/src:$PWD/tests" PYTHONDONTWRITEBYTECODE=1
           if git -C "$TMPDIR" rev-parse --git-dir 2>/dev/null; then exit 1; fi
-          git worktree add -q --detach "$RUNNER_TEMP/flagship" f769ff5d1c4df3197484be7b6d431e9d496d7536
+          git worktree add -q --detach "$RUNNER_TEMP/flagship" 6b999d872dd8d570bfbc896c91871bbb44e49d26
           git clone --quiet --no-checkout https://github.com/Expectrail/Expectrail.git "$RUNNER_TEMP/expectrail"
           git -C "$RUNNER_TEMP/expectrail" checkout --quiet --detach de1ddd65cbad237d2ca32eed4c62b13ba645a6d3
           python -m pip install --constraint actions/setup-obaaf/constraints.txt -e ".[keys]"
