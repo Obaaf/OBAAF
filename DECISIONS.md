@@ -1957,7 +1957,7 @@ Proposed by scheduled run `accentor`.
 
 ### D-165 GitHub-hosted labels as GitHub lists them, and a selector whose every value is one
 
-**Decision.** From slice 2d.39 (#454), run `jacana`, under the precedents F-117, F-372, F-535 and F-538 (F-541). An Opus 5.5 sub-agent that wrote none of it attacked it (`docs/bypass-attempts.md`, "2d.39").
+**Decision.** From slice 2d.39 (#454), run `jacana`, under the precedents F-117, F-372, F-535 and F-538 (F-541). An Opus 5.5 sub-agent that wrote none of it attacked it in five passes (4, 1, 2, 1 and 0 blocking findings; `docs/bypass-attempts.md`, "2d.39").
 
 - **The problem.** OBAAF-GHA-013 gives a medium `other-labels` finding ("runs on ..., which are not standard GitHub-hosted labels") to a job that pull requests, outside events or an agent can drive, where the checker cannot name its runner as GitHub's. Two kinds of job got it falsely, so an adopter could only accept it:
   - **Labels GitHub added.** `HOSTED_LABELS` (slice 2d.2d) was written on 2026-11-14 "as the author knew it", without reading GitHub's page. It lacked `ubuntu-26.04` (generally available since [2026-09-17](https://github.blog/changelog/2026-09-17-ubuntu-26-generally-available-and-latest-migration)), `ubuntu-26.04-arm`, `windows-11-vs2026-arm`, `macos-26-intel`, `macos-26-large`, `xcode-27` and `xcode-27-xlarge`.
