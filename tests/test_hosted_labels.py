@@ -199,10 +199,14 @@ class SelectorTest(unittest.TestCase):
         self.assertIsNone(values("'a"))
         self.assertIsNone(values("(" * 5000 + "'a'" + ")" * 5000))
         self.assertIsNone(values(" && ".join(["github.x"] * 5000)))    # more than RUNNER_TOKENS tokens
+        self.assertLess(len(" && ".join(["github.x"] * 5000)), expr_mod.RUNNER_TEXT)
+        self.assertIsNone(values("'ubuntu-latest' || " + "'' || " * 20000 + "'ubuntu-latest'"))   # longer than RUNNER_TEXT
+        self.assertEqual(values("'' || " * 100 + "'ubuntu-latest'"), ("ubuntu-latest",))
 
     def test_cost_is_bounded(self):
         """The review of 2d.39: 4,000 distinct terms then 12,000 repeated ones took 23 s through the lanes' reader;
-        the token and value bounds refuse such a `runs-on` at once."""
+        the length bound (`RUNNER_TEXT`) refuses such a `runs-on` before it is tokenized. The token and value bounds
+        have cases of their own (`test_runner_values`, and the 70-term case in NOT_HOSTED)."""
         import time
         big = "${{ " + " || ".join(f"contains(github.ref, 'x{i % 4000}') && 'l{i % 4000}'" for i in range(16000)) \
             + " || 'ubuntu-latest' }}"

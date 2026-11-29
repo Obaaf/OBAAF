@@ -465,6 +465,7 @@ _RUNNER_ANY = ("any",)
 _RUNNER_TRUTHY = ("truthy",)
 _RUNNER_FALSY = ("falsy",)
 _RUNNER_BOOLS = [("bool", True), ("bool", False)]
+RUNNER_TEXT = 65536         # a longer `runs-on` body is not even tokenized (the second review of 2d.39)
 RUNNER_TOKENS = 4096        # more tokens than this in one `runs-on`: not worked out
 RUNNER_VALUES = 64          # more values than this: not worked out
 _RUNNER_TESTS = frozenset({"contains", "startswith", "endswith"})
@@ -642,6 +643,8 @@ class _RunnerReader:
 def runner_values(body: str) -> tuple | None:
     """The texts the `${{ }}` body `body` may give, where every value it may have is a text (see above); None where
     one may be any other value (a context's, true or false, null, a number) or the reader refuses the body."""
+    if len(body) > RUNNER_TEXT:
+        return None
     try:
         toks = _value_tokens(body)
         if not toks or len(toks) > RUNNER_TOKENS:
