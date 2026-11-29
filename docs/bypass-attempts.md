@@ -3518,3 +3518,18 @@ Slice 2d.33 (#434, the GitHub part of point 3; D-159). Before it, `run: ./run.sh
 **What changed in response.** The list of folders is bounded as it is made; the words a shell reads before a command's name are read past, and a joined run of `();&|` ends a command; a folder that begins with the workspace is taken from the root; a `working-directory` YAML reads as a number is its text.
 
 **Stated, not fixed.** Every item under D-159's stated limits. The blocking cases are tests in `tests/test_script_folders.py`.
+
+## 2d.34: OBAAF-GHA-026 and the texts the known reading works out
+
+Slice 2d.34 (#441, item 1; D-160). Before it, `claude ${{ matrix.flags }} -p x` with `flags: [--dangerously-skip-permissions]` was OBAAF-GHA-026's medium "cannot tell" on `pull_request_target`, where the lanes already read the job as an agent job (D-158). One Opus 5.5 sub-agent that wrote none of it reviewed each head against `flagship` `88d07dc` and compared the base and each head on every case it tried.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `8904201` | 2 | the j-th reading of each line is not one of GitHub's combinations, so `TOOL=${{ matrix.tool }}` with `$TOOL ${{ matrix.flags }} -p x` on the next line, over rows that run a warned option, was quiet (base: medium), and a pairing no row has was a false high; `fromJSON` of text strict JSON refuses (`'''--dangerously-skip-permissions'''`, text after the value, a trailing comma, a comment, an unquoted key) is null to the checker, and null counted as a text, so six forms were quiet. Not blocking: a matrix key outside ASCII looked up with an ASCII one (`flagſ`) gave null; the readings re-read for each tool took 200 steps of 64 rows from 6 s to 70 s; `exclude` not taken out (a false high); an expression an `env` value put in was worked out again (a false high); the word `env` in a prompt stopped the reading |
+| 2 | `122bd40` | 0 | all fixed. Not blocking: steps that name no tool spent the workflow's room for readings, so a later step's warned row fell back to "cannot tell"; every key outside ASCII fed every lookup (`ñ` beside `tool` made a false agent and a false high); the fields outside ASCII were gathered again on each lookup (16,000 fields read 16,000 times: 7.4 s to 22.8 s) |
+| 3 | `917b173` | 0 | all fixed, nothing quieter than the base. Not blocking: the job's `env` values and matrix were read again for each step (400 steps under a job `env` of 2,000 values: 11.5 s to 20.5 s); one line of D-160 missing |
+| 4 | `a68c94a` | 0 | both fixed; the split test gives the same answer; the 400-step case is level with the base |
+
+**What changed in response.** A text whose script has two lines or more with several readings each is read as written; `fromJSON` of text strict JSON refuses makes the plan not whole (`Env.unparsed`); a key outside ASCII counts for an ASCII key only where .NET's `ToUpperInvariant` makes them equal (`dotnet_upper`: `ı` onto `I`, `ſ` onto `S`), for the lanes too, indexed once for each object; the readings read are bounded for a text (64,000 characters) and a workflow (1,000,000), and charged only where the step may name an agent tool (`_may_name_a_tool`, its job's part read once for the job); a matrix with `exclude`, a text D-143 worked out and an expression that reads `env` are read as before.
+
+**Stated, not fixed.** Every item under D-160's stated limits, and #444: the lanes still read `fromJSON` of text strict JSON refuses as null, so `run: ${{ fromJSON('''claude''') }} -p x` is `trusted (default)` on the base and on this head. The blocking cases are tests in `tests/test_known_expression_options.py`.
