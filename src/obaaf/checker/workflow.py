@@ -4467,6 +4467,8 @@ def unreadable_text(raw: Any) -> str | None:
                     "\\ud800, which UTF-8 cannot hold and YAML readers do not read alike (two such escapes are one "
                     "character to some and are refused by others); the checker does not read text that holds one")
         if isinstance(value, int) and not isinstance(value, bool) and what == "a key":
+            # Looked at once, as a text is (the review: a key aliased into 30,000 steps was printed 30,000 times).
+            seen.add(id(value))
             # Flagship slice 2d.35's sibling, 2d.36 (#425): a key YAML reads as a number with more digits than Python
             # prints (`? 0xFF...: v`) ended the check in a traceback wherever a reader made text of it (a job id, an
             # `env`, `with:` or `outputs` key). GitHub's YAML 1.2 reads `0x_FF...` as text, so what it names is not

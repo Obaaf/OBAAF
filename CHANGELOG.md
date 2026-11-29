@@ -6,7 +6,7 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ### A key written as a number too long to print is an error, not a traceback
 
-Slice 2d.36, #425 (the keys slice 2d.29 left open); decision D-162, proposed. A key YAML reads as a number with more digits than Python prints (`? 0xFF...: v`, thousands of hexadecimal digits) ended `obaaf check` in a traceback in a job id and in `env`, `with:` and `outputs` keys. Such a key in a workflow, a local action file or the egress firewall policy now makes the file an error, which names its line, as a NUL character does.
+Slice 2d.36, #425 (the keys slice 2d.29 left open); decision D-162, proposed. A key YAML reads as a number with more digits than Python prints (`? 0xFF...: v`, thousands of hexadecimal digits) ended `obaaf check` in a traceback in a job id and in `env`, `with:` and `outputs` keys. Such a key in a workflow, a local action file or the egress firewall policy now makes the file an error, which names its line, as a NUL character does. Where no reader made text of the key, a check that passed now fails too.
 
 On this repository and on the first adopter, text, JSON, SARIF, `--summary` and `--lanes` are byte-identical with `flagship` `5423833`.
 
