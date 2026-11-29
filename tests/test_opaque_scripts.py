@@ -192,6 +192,57 @@ class RunsCodeTest(unittest.TestCase):
                 self.assertEqual(outcome(script), [])
 
 
+class ReviewTest(unittest.TestCase):
+    """The first review of slice 2d.43 (`734d9e8`), each case run in bash 5.2.21 first: bash wrote the text's second
+    line into the file as a line of its own, and the checker gave no finding, on `734d9e8` and on `523a635` alike."""
+
+    def test_a_name_behind_an_expansion_or_a_keyword(self):
+        for line in ('$NOPE set -"x"', '"$@" set -"x"', '${NOPE} set -"x"', '$NOPE $NOPE set -"x"',
+                     '$NOPE shopt -os xtrace', "$NOPE trap 'printenv BODY >&2' DEBUG", "$NOPE s''et -x",
+                     "\"$NOPE\"tr''ap 'printenv BODY >&2' DEBUG", "${NOPE:-}t\\rap 'printenv BODY >&2' DEBUG",
+                     'time ! set -"x"', 'time -p ! set -"x"', 'time { set -"x"; }', 'time -p { set -"x"; }',
+                     'time if set -"x"; then :; fi', 'time while set -"x"; do break; done', '{set,-x}', '{set,"-x"}'):
+            with self.subTest(line=line):
+                self.assertEqual(outcome(line + "\n" + GROUP), UNREAD)
+
+    def test_a_substitution_inside_another_expansion(self):
+        for script in ('echo "A=${HOME:+$(printenv BODY)}" >> "$GITHUB_ENV"',
+                       'X=1\necho "A=${X:+$(printenv BODY)}" >> "$GITHUB_ENV"',
+                       'echo "A=${HOME:+`printenv BODY`}" >> "$GITHUB_ENV"',
+                       'cat <<< "${HOME:+$(printenv BODY)}" >> "$GITHUB_ENV"',
+                       '{ T=${X:-$(printenv BODY >&2)}; } 2>> "$GITHUB_ENV"',
+                       '{ : "${X:=$(printenv BODY >&2)}"; } 2>> "$GITHUB_ENV"',
+                       '{ for x in ${HOME:+$(printenv BODY >&2)}; do :; done; } 2>> "$GITHUB_ENV"',
+                       '{ :; } 2>> "$GITHUB_ENV" <<< "${HOME:+$(printenv BODY >&2)}"'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+
+    def test_arithmetic_and_errors_that_print_the_text(self):
+        for script in ('{ T=$((BODY)); } 2>> "$GITHUB_ENV"', '{ echo $((BODY)); } 2>> "$GITHUB_ENV"',
+                       '{ [[ BODY -eq 1 ]]; } 2>> "$GITHUB_ENV"', 'T=1; { echo "${T:BODY}"; } 2>> "$GITHUB_ENV"',
+                       'T=1; { echo "${T[BODY]}"; } 2>> "$GITHUB_ENV"', '{ T[$BODY]=1; } 2>> "$GITHUB_ENV"',
+                       '{ X=$[BODY]; } 2>> "$GITHUB_ENV"', 'declare -i T\n{ T=$BODY; } 2>> "$GITHUB_ENV"',
+                       '{ T=${!BODY}; } 2>> "$GITHUB_ENV"', '{ T="${X?"$BODY"}"; } 2>> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+
+    def test_aliases_and_commands_put_elsewhere(self):
+        for script in ('set -o posix\nBASH_ALIASES[echo]="printenv BODY >&2; echo"\n{ echo A=1; } >> "$GITHUB_ENV" 2>&1',
+                       'POSIXLY_CORRECT=1\nBASH_ALIASES[echo]="printenv BODY >&2; echo"\n{ echo A=1; } >> "$GITHUB_ENV"',
+                       "declare BASH_A''LIASES[echo]=x\n{ echo A=1; } >> \"$GITHUB_ENV\"",
+                       "hash -p /usr/bin/printenv cat\ncat >> \"$GITHUB_ENV\" <<'EOT'\nA=1\nEOT",
+                       "BASH_CMDS[cat]=/usr/bin/printenv\ncat >> \"$GITHUB_ENV\" <<'EOT'\nA=1\nEOT"):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), UNREAD)
+
+    def test_quiet_expansions_stay_clean(self):
+        for script in ('echo "SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"', 'echo "T=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"',
+                       '{ X="${GITHUB_REF##*/}"; echo "B=$X"; } >> "$GITHUB_ENV"', 'echo "A=${HOME:-/x}" >> "$GITHUB_ENV"',
+                       '{ N=$((1 + 2)); echo "N=$N"; } >> "$GITHUB_ENV"', '[[ -n "$HOME" ]]\n' + GROUP):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script), [])
+
+
 class LooseWordsTest(unittest.TestCase):
     def test_a_quoted_shopt_or_ifs_keeps_the_line_unvouched(self):
         """2d.41's line is vouched for only where the script names none of `IFS`, `shopt`, `extglob` and `GLOBIGNORE`;
@@ -216,6 +267,10 @@ class CostTest(unittest.TestCase):
         started = time.monotonic()
         rules._runner_file_writes(lines, frozenset({"BODY"}))
         rules._runner_file_writes('echo "' + "a\\(\\)" * 15000 + '"\n' + GROUP, frozenset({"BODY"}))
+        # Wrappers and empty expansions before a name are read at most `_NAME_READS` deep (the review: re-slicing the
+        # words for each made 40,000 `builtin` words take ten seconds).
+        rules._runner_file_writes("builtin " * 40000 + "set -e\n" + GROUP, frozenset({"BODY"}))
+        rules._runner_file_writes("$N " * 40000 + "set -e\n" + GROUP, frozenset({"BODY"}))
         self.assertLess(time.monotonic() - started, 10)
 
 

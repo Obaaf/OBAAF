@@ -613,7 +613,11 @@ _DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 # A script in which no command can be taken for what its name says: a function (which can be named `echo` or `cat`),
 # an alias with `expand_aliases`, a builtin loaded or turned off, a DEBUG or other trap, tracing (`set -x`).
 _OPAQUE_RE = re.compile(r"(?<![\w./-])(function|alias|enable|trap)(?![\w./-])|[A-Za-z_][\w.:-]*\s*\(\s*\)"
-                        r"|expand_aliases|\bset\b[^\n;|&]*?(\s-[a-zA-Z]*x|xtrace)|\bBASH_XTRACEFD\b|SHELLOPTS|BASHOPTS")
+                        r"|expand_aliases|\bset\b[^\n;|&]*?(\s-[a-zA-Z]*x|xtrace)|\bBASH_XTRACEFD\b|SHELLOPTS|BASHOPTS"
+                        r"|BASH_ALIASES|BASH_CMDS|POSIXLY_CORRECT")
+# The names of `_OPAQUE_RE` that a declaration or a quote can still give bash (`declare BASH_A''LIASES[echo]=...`;
+# the posix mode turns aliases on without `expand_aliases`), read in the lexer's words (flagship slice 2d.43).
+_OPAQUE_NAMES_RE = re.compile(r"expand_aliases|BASH_XTRACEFD|SHELLOPTS|BASHOPTS|BASH_ALIASES|BASH_CMDS|POSIXLY_CORRECT")
 # Builtins that set the names they are given from what they read, the names left unknown.
 _SETTERS = frozenset({"read", "mapfile", "readarray", "getopts", "for", "select"})
 # Builtins after which no variable of the script can be vouched for: they run text as code or rename variables.
@@ -623,6 +627,12 @@ _RENAMERS = frozenset({"eval", "source", ".", "let", "unset"})
 _OPAQUE_BUILTINS = frozenset({"trap", "enable", "alias"})
 # Words that run the command after them as it is (`builtin set -x`, `command set -x`, `time -p set -x`).
 _RUN_AS_IS = frozenset({"builtin", "command", "time"})
+# `[[`'s operators whose operands are arithmetic, where a bare name is a variable whose value is evaluated in turn.
+_ARITHMETIC_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+# The names `_opaque_command` may find opaque, for a brace's words.
+_OPAQUE_NAMES = _OPAQUE_BUILTINS | _RENAMERS | _RUN_AS_IS | _DECLARERS | {"set", "shopt", "hash"}
+# How many words `_opaque_command` reads for a command's name (wrappers, and expansions that may give no word).
+_NAME_READS = 8
 
 
 def _set_traces(args: list) -> bool:
@@ -679,65 +689,96 @@ def _shopt_opaque(args: list) -> bool:
 def _opaque_command(words: list, at: int) -> bool:
     """Whether a command (its words, and the index of its name, `_command_name`'s) makes the script one in which no
     command can be taken for what its name says, read by the name bash runs: a builtin of `_OPAQUE_BUILTINS`, `set`
-    or `shopt` that may turn tracing or aliases on (`_set_traces`, `_shopt_opaque`), and the same after `builtin`,
-    `command` or `time` and their options, where a builtin of `_RENAMERS`, or a declaration with `-n` or a word the
-    checker cannot read, also counts. A name the checker cannot read is read as `set` given its literal words. A name
-    with a `/` outside its expansions is a program, which cannot change the shell; `command -v` and `-V` only name
-    a command."""
+    or `shopt` that may turn tracing or aliases on (`_set_traces`, `_shopt_opaque`), `hash -p`, and the same after
+    `builtin`, `command` or `time`, their options and the words that may begin a command (`time ! ...`, `time { ...`),
+    where a builtin of `_RENAMERS`, or a declaration with `-n` or a word the checker cannot read, also counts.
+
+    A name the checker cannot read is read for what its literal text names, as its expansions may give nothing
+    (`$NOPE set -x`, `"$NOPE"tr''ap ...`): an expansion alone, unquoted, may leave no word, so the next is the name;
+    a brace (`{set,-x}`) is opaque; and any such name is read as `set` given its literal words (`S=set; $S -x`). A
+    name with a `/` outside its expansions is a program, which cannot change the shell; `command -v` and `-V` only
+    name a command. At most `_NAME_READS` words are read for the name, each once, past which the command is opaque."""
     rest = [w for w in words[at:] if not w.redirect]
-    wrapped = False
-    while rest:
-        head, args = rest[0], rest[1:]
+    i, wrapped, heads = 0, False, 0
+    while i < len(rest):
+        heads += 1
+        if heads > _NAME_READS:
+            return True                 # a name behind more wrappers and empty expansions than a script writes
+        head = rest[i]
         text = head.text
-        if "/" in _MARKED_RE.sub("", text):
+        known = _MARKED_RE.sub("", text) if head.computed else text
+        if "/" in known:
             return False                # a path, whatever the expansions in it give: a program, never a builtin
         if head.computed:
+            if head.brace and _OPAQUE_NAMES & {item.strip() for item in re.split(r"[{},]", known)}:
+                return True             # `{set,-x}` is `set -x`; `{0,8}` (the lexer's words in `[[ =~ ]]`) is not
             # A name the checker cannot read may be `set` (`S=set; $S -x`): its literal words are read as `set` reads
             # them. Read as any builtin, such a name made 61 of 1,045 scripts of a local corpus opaque (`$AWK`, and the
             # lexer's words inside `[[ ]]` and `case` patterns), so what else it may run is a stated limit (D-169).
-            return _set_traces([w for w in args if not w.computed])
+            if _set_traces([w for w in rest[i + 1:] if not w.computed]):
+                return True
+            if known and _names_opaque(known, rest[i + 1:], wrapped):
+                return True
+            if not known and (head.unquoted or head.splits):
+                i += 1                  # it may expand to no word at all: the next word is the command's name
+                continue
+            return False
         if text in _RUN_AS_IS:
-            k = 0
-            while k < len(args) and not args[k].computed and args[k].text.startswith("-") and len(args[k].text) > 1:
-                if args[k].text == "--":
-                    k += 1
+            i += 1
+            while i < len(rest) and not rest[i].computed and rest[i].text.startswith("-") and len(rest[i].text) > 1:
+                option = rest[i].text
+                i += 1
+                if option == "--":
                     break
-                if text == "command" and ("v" in args[k].text or "V" in args[k].text):
+                if text == "command" and ("v" in option or "V" in option):
                     return False
-                k += 1
-            rest, wrapped = args[k:], True
+            while i < len(rest) and not rest[i].computed and rest[i].text in _LEADING_WORDS:
+                i += 1                  # `time ! set -x`, `time { set -x; }`, `time if set -x; then ...`
+            wrapped = True
             continue
-        if text in _OPAQUE_BUILTINS:
-            return True
-        if text == "set":
-            return _set_traces(args)
-        if text == "shopt":
-            return _shopt_opaque(args)
-        if wrapped and text in _RENAMERS:
-            return True
-        if wrapped and text in _DECLARERS:
-            return any(w.computed or w.text.startswith("-") and "n" in w.text for w in args)
-        return False
+        return _names_opaque(text, rest[i + 1:], wrapped)
+    return False
+
+
+def _names_opaque(name: str, args: list, wrapped: bool) -> bool:
+    """`_opaque_command` for a command named `name`, given `args`."""
+    if name in _OPAQUE_BUILTINS:
+        return True
+    if name == "set":
+        return _set_traces(args)
+    if name == "shopt":
+        return _shopt_opaque(args)
+    if name == "hash":
+        # `hash -p FILE NAME` makes NAME run FILE (`hash -p /usr/bin/printenv cat`), a builtin's name included.
+        return any(w.computed or w.text.startswith("-") and "p" in w.text for w in args)
+    if wrapped and name in _RENAMERS:
+        return True
+    if wrapped and name in _DECLARERS:
+        return any(w.computed or w.text.startswith("-") and ("n" in w.text or "i" in w.text) for w in args)
     return False
 
 
 def _runs_code(command, parts) -> bool:
-    """Whether a command runs code of its own as bash reads it, whose output goes where the command's does: a command
-    or process substitution in any of its words (a redirection's target included) or its here-documents, an
-    arithmetic expansion with a command substitution inside (which the lexer reads as `0`), or a `${{ }}` that is
-    not a plain `github` or `runner` reference, whose text GitHub writes in before bash reads the script (flagship
-    slice 2d.43)."""
+    """Whether a command runs code of its own as bash reads it, or prints text in an error, whose output goes where
+    the command's does: a command or process substitution in any of its words (a redirection's target included, and
+    one inside another expansion, `_word_parts`) or its here-documents, an arithmetic expansion that names anything
+    but numbers (which the lexer reads as `0`), or a `${{ }}` that is not a plain `github` or `runner` reference,
+    whose text GitHub writes in before bash reads the script (flagship slice 2d.43)."""
     if parts.substitution:
         return True
     for word in command.words:
         if word.inner:
             return True
-        shown = word.shown
-        if "$((" in shown and ("`" in shown or shown.count("$(") > shown.count("$((")):
+        if ("$((" in word.shown or "$[" in word.shown) and _LOUD_ARITHMETIC_RE.search(word.shown):
             return True
         if word.expr and _word_parts(word.text).indirect:
             return True
     return False
+
+
+# An arithmetic expansion whose text names a variable, an index or another expansion (`$((BODY))`, `$((a[$(...)]))`,
+# `$[N]`): bash evaluates a variable's value as arithmetic in turn, and its error prints it. The lexer reads it as `0`.
+_LOUD_ARITHMETIC_RE = re.compile(r"\$(?:\(\(|\[)[^)\]]*?[A-Za-z_$`\[]")
 
 
 # Commands that print every variable's value: `env` and `printenv` with no name, the others bare or with `-p`.
@@ -857,6 +898,13 @@ class _Parts:
         self.substitution |= other.substitution
 
 
+# A `${...}` expansion that is not quiet text (flagship slice 2d.43): an index that is not a number, `@` or `*`
+# (arithmetic), an offset or length that is not a number (arithmetic), `?` or `:?` (an error that prints the word),
+# `@` operators (`@P` runs a prompt's expansions, `@A` and the rest print code), `!` names (D-154 reads them already).
+_LOUD_PART_RE = re.compile(r"\$\{\s*#?\s*(?:!|(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])\s*(?:\[(?![0-9]+\]|[@*]\])|:(?![-=+])(?!\s*-?[0-9]*"
+                           r"\s*(?::\s*-?[0-9]+\s*)?\})|:?\?|@))")
+
+
 def _word_parts(text: str) -> _Parts:
     """The expansions of one word as the lexer gives it (`Word.text`)."""
     parts = _Parts()
@@ -864,6 +912,14 @@ def _word_parts(text: str) -> _Parts:
         if marked.startswith(("$(", "`")):
             parts.substitution = True
             continue
+        if "$(" in marked or "`" in marked:
+            # Flagship slice 2d.43, from its review: a command substitution inside another expansion runs too
+            # (`${HOME:+$(printenv BODY)}`, `${X:=$(...)}`), and the lexer keeps no script of it.
+            parts.substitution = True
+        if marked.startswith("${") and not marked.startswith("${{") and _LOUD_PART_RE.match(marked):
+            # One that evaluates its text as arithmetic or prints it in an error (`${T:BODY}`, `${T[BODY]}`,
+            # `${X?"$BODY"}`), or runs it as a prompt (`${X@P}`): not text the checker can vouch for (2d.43).
+            parts.indirect = True
         if marked.startswith("${{"):
             # A plain reference to the `github` or `runner` context: an outsider's field there is OBAAF-GHA-010's.
             # Any other expression may give text the shell then expands (`${{ '$BODY' }}`, an `env` value).
@@ -1335,7 +1391,9 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     if problem:
         return RunnerFileWrite("unresolved", frozenset(held) or frozenset({"*"}), _SINK_FILES,
                                "the checker cannot read the script as bash")
-    opaque = opaque or bool(_OPAQUE_RE.search(script))
+    # The words as bash makes them (flagship slice 2d.43): `declare BASH_A''LIASES[echo]=...`, `sh''opt -s ext''glob`.
+    words_text = "\n".join(w.text for command in commands for w in command.words)
+    opaque = opaque or bool(_OPAQUE_RE.search(script)) or bool(_OPAQUE_NAMES_RE.search(words_text))
     infos = []                  # (command, name, parts, plain sets {name: parts}, other names set)
     skip = set()
     array_words: set = set()
@@ -1355,8 +1413,8 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         assignments = list(command.words[:at])
         args = [w for w in command.words[at + 1:] if not w.redirect]
         if name in _DECLARERS:
-            if any(w.text.startswith("-") and ("n" in w.text) for w in args):
-                opaque = True           # a name reference renames a variable
+            if any(w.text.startswith("-") and ("n" in w.text or "i" in w.text) for w in args):
+                opaque = True           # a name reference renames a variable; `-i` makes assignments arithmetic
             assignments += [w for w in args if not w.text.startswith("-")]
         for word in assignments:
             if word.redirect:
@@ -1507,7 +1565,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # own `IFS` and no extended glob (`!(x)`, which a branch's name can write) is turned on.
     # The words as bash makes them too (flagship slice 2d.43): `sh''opt -s ext''glob`, `declare I''FS=...`.
     loose_words = loose or bool(re.search(r"IFS|shopt|extglob|GLOBIGNORE", script)) or bool(re.search(
-        r"IFS|shopt|extglob|GLOBIGNORE", "\n".join(w.text for command in commands for w in command.words)))
+        r"IFS|shopt|extglob|GLOBIGNORE", words_text))
 
     def echo_line(k: int, depth: int = 0) -> list | None:
         """The text command `k` prints, split at its expansions (`_MARKED_RE`), where it is the builtin `echo` with
@@ -1589,9 +1647,16 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         that prints nothing but reads the text (its error would)."""
         command, name, parts, _s, _o = infos[k]
         if not name or name in _OPENERS or name in ("for", "select", "case"):
-            result = "clean"
+            # An assignment prints nothing, unless its index is arithmetic (`T[$BODY]=1`) or a part of its value is
+            # not quiet text (`T=${!BODY}`, `T="${X?"$BODY"}"`), whose error prints the value (2d.43).
+            loud = parts.indirect or not name and any(
+                (m := _ASSIGNMENT_RE.match(w.text)) and m.group(2) and not re.fullmatch(r"\[[0-9]*\]", m.group(2))
+                for w in command.words if not w.redirect)
+            result = "unresolved" if loud else "clean"
         elif name in _QUIET:
-            result = "unresolved" if parts.names & holding or parts.substitution else "clean"
+            # `[[ BODY -eq 1 ]]` evaluates `BODY`'s value as arithmetic, and the error prints it (2d.43).
+            loud = name == "[[" and any(w.text in _ARITHMETIC_TESTS for w in command.words)
+            result = "unresolved" if parts.names & holding or parts.substitution or loud else "clean"
         else:
             result = content(k)
         # Flagship slice 2d.43: nothing in a group is clean in an opaque script (tracing prints every command it
