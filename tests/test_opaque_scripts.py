@@ -326,7 +326,8 @@ class ThirdReviewTest(unittest.TestCase):
                        "{set,-x,/}\n" + GROUP):
             with self.subTest(script=script):
                 self.assertEqual(outcome(script), UNREAD)
-        for line in ('/no*/x set -"x"', './no[n]e set -"x"', "./no[n]e tr''ap 'printenv BODY >&2' DEBUG"):
+        for line in ('/no*/x set -"x"', './no[n]e set -"x"', "./no[n]e tr''ap 'printenv BODY >&2' DEBUG", "{set,-x,*}",
+                     "{tr''ap,'printenv BODY >&2 #'*} DEBUG", "{ev''al,'set -\"x\" #'*}"):
             with self.subTest(line=line):
                 self.assertEqual(outcome("shopt -s nullglob\n" + line + "\n" + GROUP), UNREAD)
         self.assertEqual(outcome('echo "N=$(( ${#GITHUB_SHA} + 1 ))" >> "$GITHUB_ENV"'), [])

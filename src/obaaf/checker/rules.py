@@ -707,15 +707,6 @@ def _opaque_command(words: list, at: int) -> bool:
         head = rest[i]
         text = head.text
         known = _MARKED_RE.sub("", text) if head.computed else text
-        if head.glob:
-            # A glob that matches nothing leaves no word under `nullglob` (`./no[n]e set -x`), whatever its `/`s: the
-            # next word may be the name. One that matches is a file's path, a program.
-            if _set_traces([w for w in rest[i + 1:] if not w.computed]):
-                return True
-            i, wrapped = i + 1, True
-            continue
-        if "/" in known and "{" not in known:
-            return False                # a path, whatever the expansions in it give: a program, never a builtin
         if "{" in known:
             # A brace is several words, the first the name (`{set,-x}`, `t{r..r}ap`, `{t..t}{r..r}ap`, and
             # `{tr''ap,'x y'}`, which the lexer does not mark as a brace); `x{0,3}` (the lexer's words inside
@@ -731,10 +722,17 @@ def _opaque_command(words: list, at: int) -> bool:
             if not braced:
                 i, wrapped = i + 1, True
                 continue
-            if "/" in braced[0]:
+            if "/" in braced[0] and not head.glob:
                 return False            # the name is a path: a program
+        if head.glob:
+            # A glob that matches nothing leaves no word under `nullglob` (`./no[n]e set -x`), whatever its `/`s: the
+            # next word may be the name. One that matches is a file's path, a program.
+            if _set_traces([w for w in rest[i + 1:] if not w.computed]):
+                return True
+            i, wrapped = i + 1, True
+            continue
         if "/" in known:
-            return False
+            return False                # a path, whatever the expansions in it give: a program, never a builtin
         if head.computed:
             # A name the checker cannot read may be `set` (`S=set; $S -x`): its literal words are read as `set` reads
             # them. Read as any builtin, such a name made 61 of 1,045 scripts of a local corpus opaque (`$AWK`, and the
