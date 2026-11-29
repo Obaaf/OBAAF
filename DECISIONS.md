@@ -165,6 +165,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-164 | An `env` value of a step, its job or its workflow counts as the step naming an agent tool for OBAAF-GHA-026 only where a text of the step reads that variable (or reads variables by a name the checker cannot see), where the value's `${{ }}` names the tool, or where the value, read as a `run` is read, runs the tool; a value no text of the step reads that would not run the tool does not | Proposed |
 | D-163 | A field an expression reads only to compare or test is not text it expands: a comparison, `!`, `contains`, `startsWith`, `endsWith`, the status functions, every operand of `&&` but its last and `case`'s predicates are put out before OBAAF-GHA-010 and the readers of what an `env`, matrix, input or output value holds (and so OBAAF-GHA-028) read the expression, with GitHub's own precedence; an expression the reader does not take whole is read as written | Proposed |
 | D-165 | OBAAF-GHA-013 and every rule that asks what runs a job take as GitHub-hosted the labels GitHub's runner reference, its page of larger runners and the README of actions/runner-images name for a current image in every repository, read on 2026-11-29 (seven added; macOS 14's three and `windows-2025-vs2026` left out), and a `runs-on` written as one `${{ }}` whose every value, worked out by a reader that takes only literals, contexts, comparisons, `!`, three tests, `&&`, `||` and brackets, is one of them | Proposed |
+| D-166 | OBAAF-GHA-010's pattern fallback, and the other readers that ask `_untrusted_text` what outsider-written field an expression holds, run the field patterns on the text with each string literal emptied, after an index written as a string has been made a property; only the readings kept for 0.3.0's messages read inside strings | Proposed |
 
 ---
 
@@ -1993,3 +1994,22 @@ Proposed by scheduled run `accentor`.
 Proposed by scheduled run `jacana`.
 
 **Status.** Proposed 2026-11-29 (slice 2d.39).
+
+### D-166 A field's name inside a string literal is not that field
+
+**Decision.** From slice 2d.40 (#450), run `jacana`, under the precedents F-372 and F-535 (F-544). An Opus 5.5 sub-agent that wrote none of it reviewed it (`docs/bypass-attempts.md`, "2d.40").
+
+- **The problem** (#450, found by the review of slice 2d.37). `WorkflowRules._untrusted_fields` reads an expression's references with the token reader, and where none reaches a field an outsider writes it falls back to `_untrusted_text`, which ran the field patterns (`UNTRUSTED_FIELDS_RE`, `TOJSON_UNTRUSTED_RE`) over the expression's normalised text, string literals included. So `run: echo ${{ 'github.event.issue.title' }}` on `issue_comment` was a high OBAAF-GHA-010, though its value is that literal text, and so were `${{ github.head_ref == 'x' && 'github.event.issue.title' }}`, `${{ format('{0} github.event.comment.body', github.sha) }}`, and an `env` value written that way and expanded in a script.
+- **What the checker does now** (`_untrusted_text`, `_STRING_LITERAL_RE`). `normalize_expression` first makes an index written as a string a property (`github.event['issue']['title']` is `github.event.issue.title`), as before; then every string literal (single quotes, `''` for a quote inside) is emptied, and the patterns run on what is left. A string with no end keeps what follows its quote, which fails closed (GitHub refuses such a workflow). The second half of the fallback, the token reader's references, is unchanged; it never read inside strings.
+- **Where it applies.** Every reader that asks `_untrusted_text`: OBAAF-GHA-010 and the readers of what an `env`, matrix, input or output value holds (which OBAAF-GHA-028 uses), through `_untrusted_fields`, and OBAAF-GHA-005's control that a job reads nothing an outsider writes, which read a condition naming a field only inside a string as reading it. The two readings kept only to write the message 0.3.0 wrote (`_legacy_injection`, `_v1_held`) still read inside strings (`strings=True`), so a v0.1 baseline entry still names its finding.
+
+**Reason.** The fallback is there for spellings the token reader cannot follow, and a string's text is not a spelling of a field: GitHub gives it as written. #450 asked first whether any spelling the reader misses depends on reading inside strings. An index written as a string is the one form that does, and `normalize_expression` makes it a property before the strings are emptied; the slice's tests hold that and a list of the other spellings (brackets, spaces, letter case, wildcards, computed indexes, `toJSON`, `join`) to the base's reading.
+
+**Consequences.**
+- **A gate can go green.** Such a finding is gone, so a gate that failed on it can pass, and a baseline entry that accepted it no longer matches (at or above `--fail-on` such an entry fails the check until removed). A control that was "not met" for such a condition can be met.
+- **On the corpus** (the `.github` folders of 47 public repositories, 9,843 findings on `flagship` `c16a964`): no finding changed; the form did not occur there, as it did not in 2d.37's corpus. This repository and the first adopter (Expectrail `dfe80e5`, a read-only export) are byte-identical with `c16a964` in text, JSON, SARIF, `--summary`, `--lanes` and their CI commands.
+- **Stated limits.** A double-quoted "string" (`"github.event.issue.title"`), which GitHub's lexer refuses, is still read as text (fails closed). The legacy readings above still over-report as before.
+
+Proposed by scheduled run `jacana`.
+
+**Status.** Proposed 2026-11-29 (slice 2d.40).

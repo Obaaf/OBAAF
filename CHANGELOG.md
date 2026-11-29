@@ -4,6 +4,14 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### A field's name inside a string literal is no longer read as that field
+
+Slice 2d.40, #450; decision D-166, proposed. OBAAF-GHA-010 falls back to text patterns where its reader of an expression's references finds no outsider-written field, and the patterns read inside string literals. So `run: echo ${{ 'github.event.issue.title' }}` on `issue_comment` was a high finding, though its value is that text.
+
+- **Now** the patterns run with each string literal emptied, after an index written as a string (`github.event['issue']`) has been made a property, so that form is still read as the field. This applies to OBAAF-GHA-010, to the readers of what an `env`, matrix, input or output value holds (OBAAF-GHA-028 among their users), and to OBAAF-GHA-005's control that a job reads nothing an outsider writes.
+- **A gate can go green.** Such a finding is gone, and a baseline entry that accepted one no longer matches.
+- **On the workflows of 47 public repositories** no finding changed. This repository and the first adopter are byte-identical with `flagship` `c16a964`.
+
 ### GitHub-hosted runner labels as GitHub lists them, and a selector whose every value is one
 
 Slice 2d.39, #454; decision D-165, proposed. OBAAF-GHA-013 gives a medium finding ("not standard GitHub-hosted labels") to a pull-request or agent job whose runner the checker cannot name as GitHub's. Its list of GitHub's labels was written on 2026-11-14 without reading GitHub's pages, and only `matrix.x` forms of `runs-on` were worked out.
