@@ -215,7 +215,7 @@ class TheRowsTest(unittest.TestCase):
         rows = self.rows("a: ${{ fromJSON(inputs.a) }}\ninclude:\n  - {a: x, b: y}\n  - {b: z}")
         # The first entry may or may not extend the combination (`a` is not known): it does, and is a combination of
         # its own; the second extends the original combination only, putting `z` over the `y` the first added.
-        self.assertEqual(rows, [{"A": env_expr.UNKNOWN, "B": "z"}, {"A": "x", "B": "y"}])
+        self.assertEqual(rows, [{"A": "${{ fromJSON(inputs.a) }}", "B": "z"}, {"A": "x", "B": "y"}])
 
     def test_past_the_bound(self):
         values = list(range(33))
@@ -301,6 +301,49 @@ class TheFirstReviewTest(unittest.TestCase):
                   "          args: ${{ matrix.pkg }} -p x\n")
         text = target("echo hi", extra=matrix("pkg: ['@anthropic-ai/claude-code']")) + docker
         self.assertEqual(lane(text), "agent")
+
+    def test_r1a_readings_inside_a_substitution_a_later_line_closes(self):
+        # pytorch's shape (the second review): 17 readings of a line that opens `$(`, one under another, were more
+        # than bash_made reads; each reading is now a script of its own for it.
+        values = ", ".join(f"img{n}" for n in range(17))
+        run = "container=$(docker run --detach \\\n  \"${{ matrix.image }}\"\n)\ndocker exec \"$container\" make test"
+        text = target(run, extra=matrix(f"image: [{values}]"))
+        self.assertEqual(problems(text), [])
+        self.assertEqual(lane(text), "trusted")
+
+    def test_r1a_a_name_bash_makes_from_a_matrix_value(self):
+        self.assertEqual(lane(target("AG=${{ matrix.a }}\n$AG -p x", extra=matrix("a: [echo, claude]"))), "agent")
+        self.assertEqual(lane(target("AG=\"${{ matrix.a }}\"\ncla${AG}ude -p x", extra=matrix("a: ['']"))), "agent")
+
+    def test_r2_two_such_expressions_together_past_the_bound(self):
+        flags = "".join(f"  ${{{{ inputs.opt{n} && '--opt{n}' || '' }}}} \\\n" for n in range(9))
+        run = ("${{ inputs.agent && 'claude' || 'echo' }} ${{ inputs.headless && '-p' || '' }} \"review\" \\\n"
+               + flags + "  --end")
+        self.assertEqual(lane(target(run)), "agent")
+
+    def test_r3_a_matrix_value_of_text_and_an_expression(self):
+        cases = [("${{ matrix.cmd }}", "cmd: [\"claude -p 'Fix issue ${{ github.event.issue.number }}'\"]"),
+                 ("${{ matrix.cmd }}", "include: [{cmd: \"npx @anthropic-ai/claude-code@${{ inputs.v || 'latest' }} -p x\"}]"),
+                 ("${{ matrix.cfg.tool }} -p x", "cfg: [{tool: claude, model: \"${{ inputs.model || 'sonnet' }}\"}]"),
+                 ("${{ matrix.tool }} -p x", "tool: [\"${{ 'cla' }}ude\"]")]
+        for run, body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(lane(target(run, extra=matrix(body))), "agent")
+
+    def test_a_user_written_format_in_a_called_workflow(self):
+        # The checker's stand-in for callers' values is read as each value; a format() the workflow writes is not one.
+        called = ("on: {workflow_call: {inputs: {x: {type: string}}}}\njobs:\n  run:\n    runs-on: ubuntu-24.04\n"
+                  f"    env: {{ANTHROPIC_API_KEY: '{KEY}'}}\n    steps:\n"
+                  "      - run: ${{ format('{0}{1}', inputs.x || 'cla', 'ude') }} -p x\n")
+        caller = ("on: pull_request_target\njobs:\n"
+                  "  a: {uses: ./.github/workflows/called.yml, with: {x: ''}, secrets: inherit}\n")
+        lanes, _errors = self.files({".github/workflows/called.yml": called, ".github/workflows/caller.yml": caller})
+        self.assertEqual(lanes[".github/workflows/called.yml#run"], "agent")
+
+    def test_the_memo_tells_apart_texts_that_differ_in_spaces(self):
+        run = ("${{ fromJSON('{\"a  b\":\"echo\",\"a b\":\"claude\"}')['a  b'] }} -p x\n"
+               "${{ fromJSON('{\"a  b\":\"echo\",\"a b\":\"claude\"}')['a b'] }} -p x")
+        self.assertEqual(lane(target(run)), "agent")
 
     def test_a_matrix_value_that_is_one_expression(self):
         for value in ("${{ 'claude' }}", "${{ inputs.t || 'claude' }}"):

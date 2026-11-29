@@ -1206,6 +1206,25 @@ def build(text: str, made: Plan) -> str:
     return "".join(out)
 
 
+def build_variant(text: str, made: Plan, j: int) -> str:
+    """The text a `Plan` says with one reading of each unit, the `j`-th (counted round its readings), instead of all
+    of them one per line (flagship slice 2d.32): what bash reads where a unit's readings, one under another, would
+    each open a `$(` that only a later line closes."""
+    out: list = []
+    pos = 0
+    for u_start, u_end, here in made.units:
+        out.append(text[pos:u_start])
+        pos = u_end
+        at = u_start
+        for start, end, texts in here:
+            out.append(text[at:start])
+            out.append(texts[j % len(texts)])
+            at = end
+        out.append(text[at:u_end])
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def put_in(text: str, env: Env) -> tuple:
     """(text, size, readings): `text` with each expression that reads `env` worked out, line by line, the
     characters of values put in, and the most readings made of one line (`plan` and `build`)."""
@@ -1308,17 +1327,29 @@ def _unit_readings(text: str, u_start: int, u_end: int, here: list, rows) -> tup
         choices = None
         count = together
     else:
-        # Each such expression on its own: `./configure ${{ inputs.a && '--a' || '' }} ...` with eleven flags gives
-        # 12 readings, not 2,048 (found by the review: a false error).
-        choices = [{name: partly[name][0] for name in others}]
-        for name in others:
-            for value in partly[name][1:]:
-                choice = dict(choices[0])
-                choice[name] = value
-                choices.append(choice)
-        count = full_count * len(choices)
+        # Each such expression on its own and each two of them together, the others at their first value:
+        # `./configure ${{ inputs.a && '--a' || '' }} ...` with eleven flags gives 67 readings, not 2,048 (found by
+        # the first review: a false error), and a program and its keyword each from such an expression are still
+        # read together (found by the second: `${{ inputs.agent && 'claude' || 'echo' }} ${{ inputs.h && '-p' || ''
+        # }} ...` with nine flags after them).
+        # Where even that passes the bound (a called workflow with 80 callers naming three inputs on one line), each
+        # on its own.
+        extra = [len(partly[name]) - 1 for name in others]
+        pairs = sum(a * b for n, a in enumerate(extra) for b in extra[n + 1:])
+        two = full_count * (1 + sum(extra) + pairs) <= SINGLE_READINGS
+        count = full_count * (1 + sum(extra) + (pairs if two else 0))
         if count > SINGLE_READINGS:
             raise Unread(f"together they give more than {SINGLE_READINGS:,} readings of one line")
+        base = {name: partly[name][0] for name in others}
+        choices = [base]
+        for n, name in enumerate(others):
+            for value in partly[name][1:]:
+                choices.append({**base, name: value})
+                if not two:
+                    continue
+                for other in others[n + 1:]:
+                    for second in partly[other][1:]:
+                        choices.append({**base, name: value, other: second})
 
     def readings():
         for projection in projections:
@@ -1386,7 +1417,7 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
     items: list = []        # (start, end, key, per_row or None, texts or None, partly)
     for start, end, body, toks, added in parsed:
         written = text[start:end]
-        key = " ".join(body.split())
+        key = tuple(toks)
         heads = _heads(toks)
         # An expression that also reads a context the checker does not know (`inputs.x && '--flag' || ''`) is read
         # line by line on its own where the line's readings would pass the bound (`_unit_readings`).
@@ -1406,8 +1437,11 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
                 else:
                     memo[key] = (None, tuple(_known_texts(_Reader(toks, env).read(), env)))
             except (Unread, RecursionError) as error:
-                if not added:
-                    memo[key] = (None, ())  # `plan`'s to refuse, where it reads `env`; another context's otherwise
+                if not added or partly:
+                    # `plan`'s to refuse, where it reads `env`; where it also reads a context the checker does not
+                    # know (a caller's value of many `x || 'default'` parts, found by the second review), read as
+                    # written, as such a value is.
+                    memo[key] = (None, ())
                 else:
                     why = error if isinstance(error, Unread) else "is nested too deeply to read"
                     raise Unread(f"one ('{_short(written)}') {why}") from None

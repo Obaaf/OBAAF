@@ -2730,6 +2730,7 @@ class Step:
             return None, KNOWN_EXPRESSIONS_WORKFLOW_UNREAD
         if made[1] is None:
             made[1] = env_expr.build(text, plan)
+        self.__dict__.setdefault("_known_plans", {})[made[1]] = (text, plan)
         return made[1], None
 
     def shell_family(self) -> str | None:
@@ -2938,8 +2939,22 @@ class Step:
                 and "bash" in shell_env.runner_shells(self.job)):
             return []
         # `put` is `own` with the step's `env` put in, which `_bash_made` gives the reading as its names' values.
-        # `known` are the known reading's texts (flagship slice 2d.32), read as `worked` is.
-        return list(dict.fromkeys(t for t in (own, worked, *known) if t))
+        # `known` are the known reading's texts (flagship slice 2d.32), read as `worked` is; where one, with each line's
+        # readings one under another, is more than bash_made reads (each reading of a line opens a `$(` a later line
+        # closes: found by the second review on pytorch's workflows), each of its first 16 readings is read as a
+        # script of its own instead, every line at that reading.
+        texts = [t for t in (own, worked) if t]
+        plans = self.__dict__.get("_known_plans", {})
+        for text in known:
+            if not text:
+                continue
+            source = plans.get(text)
+            if source is None or self._bash_made(text)[1] is None:
+                texts.append(text)
+                continue
+            written, plan = source
+            texts.extend(env_expr.build_variant(written, plan, j) for j in range(min(16, plan.readings)))
+        return list(dict.fromkeys(texts))
 
     def _bash_made(self, text: str) -> tuple:
         from obaaf.checker import bash_made
@@ -3963,6 +3978,8 @@ def _first_word_forms(segment: str) -> list[str]:
     return [segment]
 
 
+# The most text the known reading of one matrix value may make (flagship slice 2d.32).
+_MATRIX_VALUE_TEXT = 100_000
 # The most combinations of a matrix the lanes' known reading works out one by one (flagship slice 2d.32). GitHub runs
 # at most 256 jobs of one matrix in a workflow run (its documentation; not checked here); past this bound each key's
 # values are read on their own.
@@ -4034,48 +4051,50 @@ def _same_matrix_value(a, b) -> bool | None:
 def matrix_value(value, depth: int = 0) -> list:
     """The values the lanes' known reading gives a matrix's value written in the file (flagship slice 2d.32): the
     value as YAML gives it; a date as the text GitHub's YAML 1.2 reads, which holds no date (`2024-05-01`); a value
-    JSON cannot hold (a set, bytes) or one nested past 64 levels as one the checker does not know; and a value that is
-    one `${{ }}` expression, which GitHub works out when it makes the matrix, as each text the checker knows for it
-    without `env` (`${{ inputs.t || 'claude' }}` gives `claude`) and a value it does not know. Other text holding `${{`
-    is a value the checker does not know."""
+    JSON cannot hold (a set, bytes) or one nested past 64 levels as one the checker does not know; and text holding
+    `${{ }}`, which GitHub works out when it makes the matrix, as written and as each of the first 16 texts the known
+    reading makes of it without `env` or the matrix (`${{ inputs.t || 'claude' }}` gives `claude`, `${{ 'cla' }}ude`
+    `claude`). An object or an array is each of the objects its fields' values make, at most 16."""
     import datetime
     if isinstance(value, str):
         if expr_mod.OPEN not in value:
             return [value]
-        found = env_expr.spans(value) if value.count(expr_mod.OPEN) == 1 else []
-        if len(found) == 1 and value.strip() == value[found[0][0]:found[0][1]]:
-            try:
-                toks = expr_mod.tokens(found[0][2])
-                env = env_expr.Env([], "both")
-                texts = env_expr._known_texts(env_expr._Reader(toks, env).read(), env)
-            except (env_expr.Unread, expr_mod.TooComplex, RecursionError):
-                texts = []
-            return [*texts, env_expr.UNKNOWN]
-        return [env_expr.UNKNOWN]
+        # The value as written, which the lanes read as they read a `run` written so, and each of the first 16 texts
+        # the known reading makes of it (`claude -p 'Fix ${{ github.event.issue.number }}'` is read as written; `${{
+        # 'cla' }}ude` gives `claude`; found by the second review: such a value was one the checker does not know).
+        try:
+            env = env_expr.Env([], "both")
+            plan = env_expr.plan_known(value, env, room=_MATRIX_VALUE_TEXT)
+        except (env_expr.Unread, env_expr.NoRoom, expr_mod.TooComplex, RecursionError):
+            return [env_expr.UNKNOWN]
+        if not plan.units:
+            return [value]
+        variants = [env_expr.build_variant(value, plan, j) for j in range(min(16, plan.readings))]
+        return list(dict.fromkeys([*variants, value]))
     if value is None or isinstance(value, (bool, int, float)):
         return [value]
     if isinstance(value, (datetime.date, datetime.datetime)):
         return [value.isoformat()]
     if depth > 64:
         return [env_expr.UNKNOWN]
-    if isinstance(value, dict):
-        out = {}
-        for k, v in value.items():
-            if not isinstance(k, str):
-                return [env_expr.UNKNOWN]
+    if isinstance(value, (dict, list)):
+        # An object or an array: each of its fields' values, at most 16 objects in all (a field with several values
+        # is each of them); past that, one the checker does not know.
+        pairs = list(value.items()) if isinstance(value, dict) else list(enumerate(value))
+        if isinstance(value, dict) and any(not isinstance(k, str) for k, _v in pairs):
+            return [env_expr.UNKNOWN]
+        choices = []
+        count = 1
+        for _k, v in pairs:
             got = matrix_value(v, depth + 1)
-            if len(got) != 1:
+            count *= len(got)
+            if count > 16:
                 return [env_expr.UNKNOWN]
-            out[k] = got[0]
-        return [out]
-    if isinstance(value, list):
-        items = []
-        for v in value:
-            got = matrix_value(v, depth + 1)
-            if len(got) != 1:
-                return [env_expr.UNKNOWN]
-            items.append(got[0])
-        return [items]
+            choices.append(got)
+        out = []
+        for picked in itertools.product(*choices):
+            out.append({k: c for (k, _v), c in zip(pairs, picked)} if isinstance(value, dict) else list(picked))
+        return out
     return [env_expr.UNKNOWN]
 
 
