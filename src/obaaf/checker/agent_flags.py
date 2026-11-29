@@ -804,6 +804,8 @@ class _Context:
     # The command lines the PowerShell and cmd reader names a program in, for the lanes (`agent_code.program_lines`,
     # flagship slice 2d.27a); None where nobody asks.
     runs: list | None = None
+    # Set by `runs_program` (flagship slice 2d.38): each time the reader takes a command for the program.
+    started: list | None = None
 
     def cannot_tell(self, word: str) -> None:
         if self.mentioned:
@@ -817,6 +819,8 @@ def _arguments(words: list) -> list:
 
 def _read_program_args(words: list, ctx: _Context) -> None:
     """The words after the program: known ones are matched; what is not known is "cannot tell"."""
+    if ctx.started is not None:
+        ctx.started.append(True)
     known: list = []
     for n, w in enumerate(words):
         if w.text == "--" and not w.computed and not (n and words[n - 1].text.startswith("-")
@@ -2017,6 +2021,71 @@ def names(text: str, programs: list, packages: list) -> bool:
     command input, `IFS=`. Where the command itself cannot be named, the letters in its own word still decide
     (`"$CLAUDEBIN"`, `& ('xclaude'.Substring(1))`), as before."""
     return _named(text, programs, packages, True)
+
+
+# A flag no tool has, for `runs_program`, which asks only whether the program is run.
+_PROBE_FLAGS = [{"id": "probe", "options": ["--obaaf-runs-program-probe"]}]
+
+
+def runs_program(text: str, programs: list, packages: list) -> bool:
+    """Whether `text`, run as a command line, may run the tool (flagship slice 2d.38): an `env` value no text of a
+    step reads counts as the step naming the tool where this is so. True where `starts_program` holds; where a
+    package with a scope or a folder is named anywhere (`pnpm --silent dlx @anthropic-ai/claude-code`); where the
+    reader OBAAF-GHA-026 reads a bash `run` with takes a command of the text for the tool's program or package
+    (`claude`, `uvx openhands`, `node .../@anthropic-ai/claude-code/cli.js`, `xvfb-run claude`, `script -q -c
+    'claude'`, `if x; then claude; fi`, code given to `python3 -c` or `node -e` that runs it, and a program named as
+    an argument of a command whose arguments are not data, #264), read as written, with each `\\` as `/` (a
+    Windows path, `C:\\npm\\claude.cmd`) and after a leading `!` (a git alias); and where `read_script`, reading
+    the text as bash or as PowerShell with an option no tool has put after each place the program or a package is
+    named, finds that option given to the tool (`pwsh -Command "claude ..."`, `Start-Process claude`)."""
+    if not appears(text, programs, packages):
+        return False
+    if starts_program(text, programs, packages):
+        return True
+    folded = text.casefold()
+    if any(p.casefold() in folded for p in packages if "/" in p or p.startswith("@")):
+        return True
+    return _runs_program(text, tuple(p.casefold() for p in programs), tuple(p.casefold() for p in packages))
+
+
+_PROBE_OPTION = _PROBE_FLAGS[0]["options"][0]
+
+
+@functools.lru_cache(maxsize=16384)
+def _runs_program(text: str, programs: tuple, packages: tuple) -> bool:
+    texts = [text]
+    if "\\" in text:
+        texts.append(text.replace("\\", "/"))
+    if text.lstrip().startswith("!"):
+        texts.append(text.lstrip()[1:])
+    for each in texts:
+        held_text, held = _hold_expressions(each)
+        ctx = _Context(list(programs), list(packages), _PROBE_FLAGS, {}, False, set(), Reading(), loose=True,
+                       held=held, started=[])
+        _read_text(held_text, ctx)
+        if ctx.started:
+            return True
+    # The option goes only after a name that stands as a word of its own, followed by white space, the end or an
+    # operator, so that an assignment (`CN=host`, `CLAUDE=1 make`) or a list (`claude,gemini`,
+    # `copilot[bot]`, `["claude","codex"]`) is not made into a command (the third review).
+    names = sorted(set(programs) | set(packages), key=len, reverse=True)
+    pattern = re.compile(r"(?<![\w@./=:,-])(?:" + "|".join(re.escape(n) for n in names)
+                         + r")(?:@[^\s'\"`;&|()]*|\.(?:cmd|exe|ps1|bat|js|mjs))?(?=$|[\s;&|)])", re.I)
+    from obaaf.checker import agent_code
+    for each in texts:
+        probed = pattern.sub(lambda m: m.group(0) + " " + _PROBE_OPTION, each)
+        if probed == each:
+            continue
+        # As bash, and by PowerShell's tokens (not its widest reading, which takes the name anywhere: `echo use
+        # claude` would count).
+        if read_script(probed, list(programs), list(packages), _PROBE_FLAGS, mentioned=False, loose=True).hits:
+            return True
+        reading = Reading()
+        ctx = _Context(list(programs), list(packages), _PROBE_FLAGS, {}, False, set(), reading, loose=True)
+        agent_code.read_language(probed, "pwsh", ctx)
+        if reading.hits:
+            return True
+    return False
 
 
 def starts_program(text: str, programs: list, packages: list) -> bool:
