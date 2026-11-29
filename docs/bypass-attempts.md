@@ -3533,3 +3533,16 @@ Slice 2d.34 (#441, item 1; D-160). Before it, `claude ${{ matrix.flags }} -p x` 
 **What changed in response.** A text whose script has two lines or more with several readings each is read as written; `fromJSON` of text strict JSON refuses makes the plan not whole (`Env.unparsed`); a key outside ASCII counts for an ASCII key only where .NET's `ToUpperInvariant` makes them equal (`dotnet_upper`: `ı` onto `I`, `ſ` onto `S`), for the lanes too, indexed once for each object; the readings read are bounded for a text (64,000 characters) and a workflow (1,000,000), and charged only where the step may name an agent tool (`_may_name_a_tool`, its job's part read once for the job); a matrix with `exclude`, a text D-143 worked out and an expression that reads `env` are read as before.
 
 **Stated, not fixed.** Every item under D-160's stated limits, and #444: the lanes still read `fromJSON` of text strict JSON refuses as null, so `run: ${{ fromJSON('''claude''') }} -p x` is `trusted (default)` on the base and on this head. The blocking cases are tests in `tests/test_known_expression_options.py`.
+
+## 2d.35: `fromJSON` of text strict JSON refuses
+
+Slice 2d.35 (#444, item 1; D-161), found by 2d.34's first review. Before it, `run: ${{ fromJSON('''claude''') }} -p x` and the same with a comment, an unquoted key or a trailing comma were `trusted (default)` on `pull_request_target` with a model key. The Opus 5.5 sub-agent that reviewed 2d.34, which wrote none of this slice, reviewed each head against `flagship` `88d07dc` and 2d.34's head `b5f09a3`, each with its own worktree's code.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `e554e08` | 0 | not blocking: put in beside null, each such `fromJSON` doubled its line's readings, so 600 matrix rows passed the bound where 2d.34 read them (a lost high, a job out of the agent lane, for an error of the file); a lone surrogate in another field dropped the whole value, hiding `.t`'s `claude`; names outside ASCII and `0x10`, `07`, `1.` not read; forms wider than GitHub may be (a leading comment, a byte-order mark, `\x1c`, `undefined`); the CHANGELOG and the upgrading row said the rule gives the high through `env` too |
+| 2 | `026a4ac` | 0 | all fixed or stated; nothing quieter than the base or 2d.34 that GitHub would run (`${{ fromJSON('''x''') }}claude -p x` is no longer an agent job, which GitHub runs as `xclaude` or not at all); no crash on 4,000-digit numbers; one word of D-161 corrected (`\w` is a little wider than .NET's letters and digits) |
+
+**What changed in response.** The reader's value is put in place of null; a lone surrogate it makes is an error of the file, as strict JSON's is; names are `\w` and `$`; Newtonsoft's other numbers are read; the documents say where the rule gives the high and what is wider than GitHub may be.
+
+**Stated, not fixed.** D-161's stated limits. The cases are tests in `tests/test_lenient_fromjson.py`.
