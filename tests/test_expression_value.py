@@ -96,6 +96,7 @@ class ValueBodyTest(unittest.TestCase):
             # A group of `||` is true or false only when every operand is, and one of `&&` when its last is.
             "(github.head_ref == 'x' || github.event.issue).title": ["github.event.issue.title"],
             "(github.head_ref == 'x' && github.event.issue).title": ["github.event.issue.title"],
+            # Here both operands are put out anyway (the first as an operand of `&&`, the last as a comparison).
             "(github.event.issue && github.head_ref == 'x').title": [],
             "case(github.event.issue.title == 'x', github.event.issue.body, 'd')": ["github.event.issue.body"],
             "case(github.head_ref, 'a', github.event.issue.title)": ["github.event.issue.title"],
