@@ -1099,13 +1099,21 @@ class Plan:
     the lanes ledger counts as D-138 counts `$NAME`), the characters the text made comes to past the text as
     written (`copies`: the first reading's values, and for each reading past the first its line again with its
     values), the most readings of one line (`readings`), and (start, end) of each expression whose text may hold
-    what a scope written as one expression gives (`scoped`, flagship slice 2d.19d)."""
+    what a scope written as one expression gives (`scoped`, flagship slice 2d.19d).
 
-    __slots__ = ("units", "size", "copies", "readings", "scoped")
+    `whole` (flagship slice 2d.34, the known reading only): True where every `${{ }}` of the text was worked out and
+    every value each gave is a text, so the readings are every text GitHub may put in. False where an expression was
+    left as written, or one of its values was left out: a value of another context (`inputs.f || '--yolo'` gives
+    `--yolo` and a value the checker does not know), what a scope written as one expression may give, a true, a false
+    or a number, or a matrix row in which it gave no text. OBAAF-GHA-026 reads the readings in place of the text only
+    where it is True."""
+
+    __slots__ = ("units", "size", "copies", "readings", "scoped", "whole")
 
     def __init__(self, units, size, copies, readings, scoped=()) -> None:
         self.units, self.size, self.copies, self.readings = units, size, copies, readings
         self.scoped = tuple(scoped)
+        self.whole = False
 
 
 def plan(text: str, env: Env, room: int | None = None) -> Plan:
@@ -1336,10 +1344,25 @@ def _known_texts(values: list, env: Env) -> list:
     return _unique(texts)
 
 
+def _all_texts(values: list, env: Env) -> bool:
+    """Whether `_known_texts` leaves none of `values` out (flagship slice 2d.34, for `Plan.whole`): each is a text,
+    null, or an object or an array every text of which `text_of` knows; not a true, a false, a number, a value of
+    another context, what an unread scope gives, or the whole `env`, whose values OBAAF-GHA-026 reads otherwise."""
+    for value in values:
+        if value is None or isinstance(value, str):
+            continue
+        if isinstance(value, bool) or not isinstance(value, (dict, list)):
+            return False
+        if not all(isinstance(t, str) for t in text_of(value, env)):
+            return False
+    return True
+
+
 def _unit_readings(text: str, u_start: int, u_end: int, here: list, rows) -> tuple:
-    """(readings, count) for one line of the known reading (`_plan_known`): `readings()` gives, for each reading,
-    the value of each of `here`'s expressions in order, and `count` how many there are, worked out before any is
-    made. The expressions that read the matrix take one row's values together; the same expression written twice
+    """(readings, count, every) for one line of the known reading (`_plan_known`): `readings()` gives, for each
+    reading, the value of each of `here`'s expressions in order, `count` how many there are, worked out before any is
+    made, and `every` whether they are every combination of the values (not where the bound below reads some of the
+    expressions on their own; flagship slice 2d.34). The expressions that read the matrix take one row's values together; the same expression written twice
     takes one value; the others are combined. Where that passes the bound, the expressions that also read a context
     the checker does not know are each read on their own, with the others at their first value, and only past the
     bound for what is left is the line refused (`Unread`)."""
@@ -1398,7 +1421,7 @@ def _unit_readings(text: str, u_start: int, u_end: int, here: list, rows) -> tup
                     chosen = {**fixed, **dict(zip(others, tail))}
                     rowed_iter = iter(rowed)
                     yield [next(rowed_iter) if item[3] is not None else chosen[item[2]] for item in here]
-    return readings, count
+    return readings, count, choices is None
 
 
 def _fill(text: str, u_start: int, u_end: int, here: list, values: list) -> str:
@@ -1452,6 +1475,7 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
     # `${{ matrix.k }}` over 256 rows read each line's expression 256 times).
     memo: dict = {}
     items: list = []        # (start, end, key, per_row or None, texts or None, partly)
+    whole = True
     for start, end, body, toks, added in parsed:
         written = text[start:end]
         key = tuple(toks)
@@ -1464,22 +1488,31 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
             try:
                 if by_row:
                     per_row = []
+                    every = True
                     try:
                         for row in rows:
                             env.matrix = row
-                            per_row.append(tuple(_known_texts(_Reader(toks, env).read(), env)))
+                            values = _Reader(toks, env).read()
+                            per_row.append(tuple(_known_texts(values, env)))
+                            every = every and bool(per_row[-1]) and _all_texts(values, env)
                     finally:
                         env.matrix = table
-                    memo[key] = (tuple(per_row), None)
+                    memo[key] = (tuple(per_row), None, every)
                 else:
-                    memo[key] = (None, tuple(_known_texts(_Reader(toks, env).read(), env)))
+                    values = _Reader(toks, env).read()
+                    texts = tuple(_known_texts(values, env))
+                    memo[key] = (None, texts, bool(texts) and _all_texts(values, env))
             except (Unread, RecursionError) as error:
                 if not added:
-                    memo[key] = (None, ())  # `plan`'s to refuse, where it reads `env`; another context's otherwise
+                    # `plan`'s to refuse, where it reads `env`; another context's otherwise
+                    memo[key] = (None, (), False)
                 else:
                     why = error if isinstance(error, Unread) else "is nested too deeply to read"
                     raise Unread(f"one ('{_short(written)}') {why}") from None
-        per_row, texts = memo[key]
+        per_row, texts, every = memo[key]
+        # Every value of every expression a text (`Plan.whole`, flagship slice 2d.34); an expression read as written,
+        # or a value left out, makes the plan not whole.
+        whole = whole and every
         if per_row is not None:
             if not any(per_row):
                 continue
@@ -1506,7 +1539,8 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
             i += 1
         if not here:
             continue
-        readings, count = _unit_readings(text, u_start, u_end, here, rows)
+        readings, count, every = _unit_readings(text, u_start, u_end, here, rows)
+        whole = whole and every
         # What the readings come to, at most, before any is made: the line's text outside its expressions and the
         # longest value of each expression, in each reading.
         outside = (u_end - u_start) - sum(end - start for start, end, *_rest in here)
@@ -1523,7 +1557,9 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
             work.append((u_start, u_end, built))
     if not work:
         return Plan([], 0, 0, 1, ())
-    return _plan_units(text, work, room, whole_room, state, [], _KNOWN_WHAT)
+    made_plan = _plan_units(text, work, room, whole_room, state, [], _KNOWN_WHAT)
+    made_plan.whole = whole
+    return made_plan
 
 
 def _units(text: str, spans_: list) -> list:
