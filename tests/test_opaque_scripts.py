@@ -305,6 +305,21 @@ class ThirdReviewTest(unittest.TestCase):
             with self.subTest(script=script):
                 self.assertEqual(outcome(script), UNREAD)
 
+    def test_the_fourth_reviews_cases(self):
+        """The fourth review (`6cd0660`): the same, on `6cd0660` and on `523a635` alike."""
+        alias = 'set -o posix\nN=BASH_; N+=ALIASES\n'
+        for script in ('set -- "$BODY"\n{ T=$(( ${1} )); }' + self.E, 'set -- "$BODY"\n{ T=$(( ${@} )); }' + self.E,
+                       '{ T=${X?"\n$BODY"}; }' + self.E, '{ for i in ${X:?"\n$BODY"}; do :; done; }' + self.E,
+                       "{set,-x,'}'}\n" + GROUP, "{set,-x,\\}}\n" + GROUP,
+                       "{tr''ap,'printenv BODY >&2 #}'} DEBUG\n" + GROUP,
+                       alias + 'builtin read -r "$N[echo]" <<< "printenv BODY >&2; echo"\n' + GROUP,
+                       alias + 'command read -r "$N[echo]" <<< "printenv BODY >&2; echo"\n' + GROUP,
+                       alias + '$NOPE read -r "$N[echo]" <<< "printenv BODY >&2; echo"\n' + GROUP,
+                       alias + 'builtin printf -v "$N[echo]" %s "printenv BODY >&2; echo"\n' + GROUP,
+                       'builtin printf -v SAFE %s "$BODY"\necho "A=$SAFE" >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                self.assertEqual(outcome(script, env=f"BODY: {BODY}\nSAFE: fixed"), UNREAD)
+
     def test_ordinary_scripts_stay_clean(self):
         for script in ('i=0; ((i++))', 'i=0; while (( i < 2 )); do i=$((i+1)); done', 'for ((i=0; i<2; i++)); do :; done',
                        '# retry ((up to 3 times))', 'read -r -p "$PROMPT" ans < /dev/null || true',

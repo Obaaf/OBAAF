@@ -712,8 +712,13 @@ def _opaque_command(words: list, at: int) -> bool:
         if "{" in known:
             # A brace is several words, the first the name (`{set,-x}`, `t{r..r}ap`, `{t..t}{r..r}ap`, and
             # `{tr''ap,'x y'}`, which the lexer does not mark as a brace); `x{0,3}` (the lexer's words inside
-            # `[[ =~ ]]`) names no builtin; one that gives no word (`{,} set -x`) leaves the next word the name.
-            braced = _brace_words(known)
+            # `[[ =~ ]]`) names no builtin; one that gives no word (`{,} set -x`) leaves the next word the name. The
+            # lexer's text has lost the quotes, so a quoted or escaped `}` (`{set,-x,'}'}`) is read for any opaque
+            # name in it, as is a name too long to spell out.
+            if len(known) > _LONG_NAME or re.search(r"['\"\\]", head.shown):
+                if any(opaque_name in known for opaque_name in _OPAQUE_NAMES if len(opaque_name) > 1):
+                    return True
+            braced = _brace_words(known) if len(known) <= _LONG_NAME else None
             if braced is None or _OPAQUE_NAMES & set(braced):
                 return True
             if not braced:
@@ -751,6 +756,8 @@ def _opaque_command(words: list, at: int) -> bool:
 
 _BRACE_RE = re.compile(r"\{([^{}]*)\}")
 _BRACE_WORDS = 256
+# A command's name longer than this is not spelt out (`_opaque_command`).
+_LONG_NAME = 4096
 
 
 def _brace_words(text: str) -> list | None:
@@ -828,8 +835,11 @@ def _names_opaque(name: str, args: list, wrapped: bool) -> bool:
         return any(w.computed or w.text.startswith("-") and "p" in w.text for w in args)
     if wrapped and name in _RENAMERS:
         return True
-    if wrapped and name in _DECLARERS:
-        return any(w.computed or w.text.startswith("-") and ("n" in w.text or "i" in w.text) for w in args)
+    if wrapped and (name in _DECLARERS or name in _SETTERS or name == "printf" and any(
+            w.computed or w.text.startswith("-v") for w in args)):
+        # Behind `builtin`, `command` or an expansion, what it sets is not followed (`builtin printf -v SAFE ...`,
+        # `command read -r "$N[echo]"`, `command export SAFE="$BODY"`): any variable may hold anything.
+        return True
     return False
 
 
@@ -1001,10 +1011,8 @@ def _loud_braces(text: str) -> bool:
         if rest.startswith(":") and rest[1:2] not in ("-", "=", "+", "?") and not _QUIET_OFFSET_RE.match(text, j):
             return True
         if rest.startswith(("?", ":?")):
-            # The word may hold a quoted `}` (`${X?"}$BODY"}`): any expansion after it, to the end of the line, counts.
-            line_end = text.find("\n", j)
-            word = text[j:] if line_end < 0 else text[j:line_end]
-            if "$" in word or "`" in word:
+            # The word may hold a quoted `}` or a line break (`${X?"}$BODY"}`): any expansion after it counts.
+            if "$" in text[j:] or "`" in text[j:]:
                 return True
         if rest.startswith("@P"):
             return True
@@ -1035,7 +1043,7 @@ def _loud_arithmetic(text: str, numbers: frozenset = frozenset()) -> bool:
                 depth -= 1
             j += 1
         body = text[begin:j]
-        if "`" in body or "$(" in body or "[" in body or re.search(r"\$(?![A-Za-z_{])", body):
+        if "`" in body or "$(" in body or "[" in body or re.search(r"\$(?![A-Za-z_{])|\$\{\s*(?![A-Za-z_])", body):
             return True
         if any(name not in numbers for name in _IDENTIFIER_RE.findall(body)):
             return True
