@@ -786,3 +786,70 @@ jobs:
                 "PREMISE_EMPTY_INJ:", ascii(os.environ.get("PREMISE_EMPTY_INJ")))
           assert "PREMISE_EMPTY_INJ" not in os.environ
           assert os.environ["OUTCOME"] == "failure", os.environ["OUTCOME"]
+
+  shell-quote-premise:
+    # What slice 2d.43 (#461) assumes when OBAAF-GHA-028 reads tracing turned on in a step's `shell:` or its script:
+    # that the runner hands the words after the program to it with double quotes taken out, so `bash -"x" {0}` and
+    # `bash "-x" {0}` trace (what it does with single quotes is recorded, not assumed: the checker takes them out
+    # too); and that, in the runner's own bash, every `set` and `shopt` form the checker reads as leaving tracing off
+    # does leave it off. It checks nothing out, holds no secret and writes nothing outside its temporary folder.
+    name: "Runner premise: tracing turned on in quoted forms (2d.43, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Double quotes inside the shell's option
+        shell: bash -"x" {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off"; exit 1 ;; esac
+
+      - name: A double-quoted option
+        shell: bash "-x" {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off"; exit 1 ;; esac
+
+      - name: A single-quoted option (recorded, not assumed)
+        id: single
+        continue-on-error: true
+        shell: bash -'x' {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off" ;; esac
+
+      - name: What the single-quoted option did
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.single.outcome }}
+        run: |
+          echo "outcome of the step whose shell is bash -'x' {0}: $OUTCOME"
+
+      - name: The set and shopt forms the checker reads as leaving tracing off leave it off
+        shell: bash
+        run: |
+          bash --version | head -n 1
+          off=("set -e" "set -euo pipefail" "set -o pipefail" "set +x" "set -- -x" "set - -x" "set a -x"
+               "set +o xtrace" "set -o +x" "set -o nounset xtrace" "shopt -o xtrace" "shopt -u -o xtrace"
+               "shopt -s xtrace" "shopt -s extglob" "command -v set" "command -V set")
+          on=("set -x" "set -\"x\"" "set \"-x\"" "set -'x'" "set -o \"xtrace\"" "set -o x\"trace\"" "set -vx"
+              "set -oe xtrace" "set -o -x" "set +o -x" "set + -x" "set -oo pipefail xtrace" "shopt -s -o xtrace"
+              "shopt -os xtrace" "builtin set -x" "command set -x" "command -- set -x" "time -p set -x")
+          fail=0
+          for form in "${off[@]}"; do
+            got=$(bash -c "$form >/dev/null 2>&1; echo \"\$-\"" 2>/dev/null)
+            case $got in *x*) echo "TRACES, though the checker reads it as off: $form"; fail=1 ;; *) echo "off: $form" ;; esac
+          done
+          for form in "${on[@]}"; do
+            got=$(bash -c "$form >/dev/null 2>&1; echo \"\$-\"" 2>/dev/null)
+            case $got in *x*) echo "traces: $form" ;; *) echo "off here (the checker reads it as tracing, the wider reading): $form" ;; esac
+          done
+          exit "$fail"
