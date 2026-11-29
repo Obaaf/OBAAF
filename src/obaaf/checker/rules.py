@@ -3120,45 +3120,72 @@ class WorkflowRules:
         cache[key] = (worked, step, job)
         return worked
 
-    # Flagship slice 2d.34 (#441 item 1): the readings OBAAF-GHA-026 reads one by one in place of a command line, and the
-    # characters they may come to for one line, and the characters of known readings it makes for a whole workflow.
+    # Flagship slice 2d.34 (#441 item 1): the readings OBAAF-GHA-026 reads one by one in place of a command line, the
+    # characters they may come to for one text, the characters of known readings it plans for a whole workflow, and the
+    # characters of readings it reads for a whole workflow (each is read again for each tool the step names; the
+    # review measured 200 steps of 64 rows at 70 s where the base took 6 s before this bound).
     _KNOWN_VARIANTS = 64
-    _KNOWN_VARIANT_TEXT = 256_000
+    _KNOWN_VARIANT_TEXT = 64_000
     _KNOWN_WORKFLOW_TEXT = 5_000_000
+    _KNOWN_WORKFLOW_READ = 1_000_000
 
-    def _known_options_texts(self, job: Job, step: Step, text) -> list:
-        """The texts OBAAF-GHA-026 reads for `text`, a command line of `step` after `_env_expressions_worked`, with
-        each `${{ }}` expression the checker knows a text for worked out as the lanes work them out
-        (`env_expr.plan_known`, flagship slice 2d.32: literals, `fromJSON` of them, the job's matrix written out in
-        the file, row by row). Before this slice the rule read such a text as written, so `claude ${{ matrix.flags }}
-        -p x` with `flags: [--dangerously-skip-permissions]` was its medium "cannot tell" where the lanes read the
-        job as an agent job, and a harmless value was "cannot tell" too.
+    @staticmethod
+    def _reads_env_expression(text: str) -> bool:
+        """Whether a `${{ }}` expression of `text` reads the `env` context (a reference headed `env`), or one cannot be
+        read: then D-143 decides what the rule knows of it, and the known reading is not made."""
+        try:
+            for _start, _end, body in env_expr.spans(text):
+                if "env" in env_expr._heads(expr_mod.tokens(body)):
+                    return True
+        except (RecursionError, ValueError, expr_mod.TooComplex):
+            return True
+        return False
 
-        - In place of `text`, each reading on its own (`env_expr.build_variant`, the j-th reading of each line), where
-          the plan is `whole` (every value of every expression is a text, so the readings are every text GitHub may
-          put in), at most 64 readings and 256,000 characters of them. Each is a script GitHub may run: a reading
-          one line opens (a heredoc, a quote) does not take in the next, as it would in the readings one per line.
-        - Beside `text`, otherwise: `text` as written is still read, so what an expression leaves unknown stays
-          "cannot tell", and so are the readings, one by one where they fit, else one per line (`env_expr.build`),
-          so an option a known value gives is still found.
-        - `text` alone where nothing is worked out: no expression the known reading adds, one that still reads `env`
-          (D-143 says when the rule knows `env`, and an expression it left as written stays as written), a step of a
-          local action (its texts are `_env_expressions_worked`'s), or a refusal or a bound of the known reading (the
-          lanes make such a step an error of its file; this reading is bounded on its own, for the workflow, so the
-          rule never takes room the lanes count).
+    def _known_options_texts(self, job: Job, step: Step, text, written=None) -> list:
+        """The texts OBAAF-GHA-026 reads for `text`, a command line of `step` as written (`written`) or after
+        `_env_expressions_worked`, with each `${{ }}` expression the checker knows a text for worked out as the lanes
+        work them out (`env_expr.plan_known`, flagship slice 2d.32: literals, `fromJSON` of them, the job's matrix
+        written out in the file, row by row). Before this slice the rule read such a text as written, so `claude ${{
+        matrix.flags }} -p x` with `flags: [--dangerously-skip-permissions]` was its medium "cannot tell" where the
+        lanes read the job as an agent job, and a harmless value was "cannot tell" too.
+
+        - In place of `text`, each reading on its own (`env_expr.build_variant`), where the plan is `whole` (every value
+          of every expression is a text, so the readings are every text GitHub may put in) and at most one line has
+          several readings, so that each reading is a script GitHub may run: a reading one line opens (a heredoc, a
+          quote) does not take in the next reading, as it would in the readings one per line. At most 64 readings and
+          64,000 characters of them.
+        - Beside `text`, where the plan is not whole and at most one line has several readings: `text` as written is
+          still read, so what an expression leaves unknown stays "cannot tell", and so are the readings, one by one
+          where they fit, else one per line (`env_expr.build`), so an option a known value gives is still found. The
+          same where a whole plan's readings do not fit.
+        - `text` alone, as before, where nothing is worked out: no expression the known reading adds; two lines or more
+          with several readings each (the j-th reading of each line is not one of GitHub's combinations: the review
+          found `TOOL=${{ matrix.tool }}` on one line and `$TOOL ${{ matrix.flags }}` on the next both quiet and
+          falsely high that way); an expression that reads `env`, or a text `_env_expressions_worked` made (D-143
+          decides what the rule knows of `env`, and GitHub works expressions out once, so an expression an `env`
+          value puts in is text); a matrix with `exclude` (the known reading does not take its combinations out, which
+          made a false high); a step of a local action (its texts are `_env_expressions_worked`'s); a refusal or a
+          bound of the known reading (the lanes make such a step an error of its file; this reading is planned and
+          read with room of its own for the workflow, so the rule never takes room the lanes count).
 
         Worked out once for the step and the text."""
         if not isinstance(text, str) or step.via is not None or job is None:
             return [text]
+        if written is not None and text is not written and text != written:
+            return [text]
         table = job.matrix_table()
-        if not env_expr.may_add_known(text, table is not None) or env_expr.may_read_env(text):
+        if not env_expr.may_add_known(text, table is not None) or self._reads_env_expression(text):
+            return [text]
+        strategy = job.raw.get("strategy")
+        if table is not None and isinstance(strategy, dict) and isinstance(strategy.get("matrix"), dict) and (
+                "exclude" in strategy["matrix"]) and re.search(r"\bmatrix\b", text, re.I):
             return [text]
         cache = self.__dict__.setdefault("_known_options_cache", {})
         key = (step.seq, id(step.raw), id(job), text)
         found = cache.get(key)
         if found is not None:
             return found[0]
-        room = self.__dict__.setdefault("_known_options_room", [self._KNOWN_WORKFLOW_TEXT])
+        room = self.__dict__.setdefault("_known_options_room", [self._KNOWN_WORKFLOW_TEXT, self._KNOWN_WORKFLOW_READ])
         texts = [text]
         try:
             env = env_expr.Env(step._env_scopes(), env_expr.env_case(step.job), matrix=table)
@@ -3169,7 +3196,9 @@ class WorkflowRules:
             plan = None
         except (RecursionError, ValueError, expr_mod.TooComplex):
             plan = None
-        if plan is not None and plan.units:
+        varying = 0 if plan is None else sum(1 for _u_start, _u_end, here in plan.units
+                                             if sum(len(item[2]) for item in here) > len(here))
+        if plan is not None and plan.units and varying <= 1:
             room[0] = max(0, room[0] - plan.copies)
             made: list = []
             one_by_one = plan.readings <= self._KNOWN_VARIANTS and plan.readings * len(text) <= self._KNOWN_VARIANT_TEXT
@@ -3185,7 +3214,10 @@ class WorkflowRules:
             if not one_by_one:
                 made = [env_expr.build(text, plan)]
             made = list(dict.fromkeys(made))
-            texts = made if one_by_one and plan.whole else [text] + [t for t in made if t != text]
+            size = sum(len(t) for t in made)
+            if size <= room[1]:
+                room[1] -= size
+                texts = made if one_by_one and plan.whole else [text] + [t for t in made if t != text]
         # The step and the job are kept with the texts, so that their ids stay theirs.
         cache[key] = (texts, step, job)
         return texts
@@ -3376,7 +3408,8 @@ class WorkflowRules:
         if step.run:
             written.add(id(step.run))
             shell_name = self._step_shell(job, step)
-            for run in self._known_options_texts(job, step, self._env_expressions_worked(job, step, step.run)):
+            for run in self._known_options_texts(job, step, self._env_expressions_worked(job, step, step.run),
+                                                 step.run):
                 # cmd takes a `^` out before the program sees the word (`claude ^--yolo`), after GitHub has put the
                 # expressions' values in, so from those values too.
                 # A caret at a line's end continues the line (found by slice 2d.5c2c's review).
@@ -3398,13 +3431,14 @@ class WorkflowRules:
         script = given.get("script") if step.uses_action("actions/github-script") else None
         if isinstance(script, str):
             written.add(id(script))
-            for worked_script in self._known_options_texts(job, step, self._env_expressions_worked(job, step, script)):
+            for worked_script in self._known_options_texts(job, step, self._env_expressions_worked(job, step, script),
+                                                           script):
                 parts.append((worked_script, False))
                 languages[id(worked_script)] = "github-script"
         if step.confines and isinstance(given.get("run"), str):
             written.add(id(given["run"]))
-            for confined in self._known_options_texts(job, step, self._env_expressions_worked(job, step,
-                                                                                               given["run"])):
+            for confined in self._known_options_texts(job, step, self._env_expressions_worked(job, step, given["run"]),
+                                                      given["run"]):
                 parts.append((confined, True))
         # A `shell` is itself a command line GitHub runs (`shell: claude ... {0}`), the step's or the default.
         if step.run:

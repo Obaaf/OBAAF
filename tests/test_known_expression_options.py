@@ -198,6 +198,72 @@ class WhatStaysUnknownTest(unittest.TestCase):
                          CANNOT_TELL)
 
 
+class TheFirstReviewTest(unittest.TestCase):
+    """The first review's ways past and false highs, each as it gave them; each is now as on the base or better."""
+
+    TWO_LINES = ("TOOL=${{ matrix.tool }}\n$TOOL ${{ matrix.flags }} -p x",
+                 "include:\n  - {tool: claude, flags: --verbose}\n  - {tool: claude, flags: " + SKIP + "}\n"
+                 "  - {tool: codex, flags: --dangerously-bypass-approvals-and-sandbox}")
+
+    def test_two_lines_with_several_readings_are_read_as_written(self):
+        # The j-th reading of each line is not one of GitHub's combinations: read so, this was quiet.
+        found = gha026(target(self.TWO_LINES[0], extra=matrix(self.TWO_LINES[1])))
+        self.assertTrue(found and all(kind == "command-computed" for _sev, kind in found), found)
+
+    def test_and_give_no_false_high(self):
+        # Rows {codex, --verbose}, {claude, --verbose}, {codex, warned}: GitHub never runs claude with the option.
+        body = ("include:\n  - {tool: codex, flags: --verbose}\n  - {tool: claude, flags: --verbose}\n"
+                "  - {tool: codex, flags: " + SKIP + "}")
+        found = gha026(target(self.TWO_LINES[0], extra=matrix(body)))
+        self.assertNotIn(("high", "command-option"), found)
+
+    def test_two_lines_of_literals_on_another_context(self):
+        run = ("${{ github.event_name == 'push' && 'cat <<EOF' || 'true' }}\n"
+               "claude ${{ github.event_name == 'pull_request_target' && '" + SKIP + "' || '--verbose' }} -p x\nEOF")
+        self.assertEqual(gha026(target(run)), CANNOT_TELL)
+
+    def test_fromjson_of_text_strict_json_refuses(self):
+        # The runner's reader takes more than strict JSON; the checker reads such a value as null, which is not
+        # every text GitHub may put in.
+        for run, extra in (("claude ${{ fromJSON( + SKIP + ) }} -p x", ""),
+                           ("claude ${{ fromJSON('\"" + SKIP + "\" x') }} -p x", ""),
+                           ("claude ${{ fromJSON('[\"" + SKIP + "\",]')[0] }} -p x", ""),
+                           ("claude ${{ fromJSON('/*c*/\"" + SKIP + "\"') }} -p x", ""),
+                           ("claude ${{ fromJSON('{f: ''" + SKIP + "''}').f }} -p x", ""),
+                           ("claude ${{ fromJSON(matrix.f) }} -p x", matrix("f: [\"'" + SKIP + "'\"]"))):
+            with self.subTest(run=run):
+                self.assertEqual(gha026(target(run, extra=extra)), CANNOT_TELL)
+
+    def test_keys_outside_ascii(self):
+        # .NET's comparison folds `ſ` onto `S` (not checked on GitHub): read the widest way, by the lanes too.
+        for run, body in (("claude ${{ matrix.flags }} -p x", f"flagſ: [{SKIP}]"),
+                          ("claude ${{ matrix['flagſ'] }} -p x", f"flags: [{SKIP}]"),
+                          ("claude ${{ matrix.t.flags }} -p x", f"t: [{{flagſ: {SKIP}}}]")):
+            with self.subTest(run=run, body=body):
+                self.assertIn(("high", "command-option"), gha026(target(run, extra=matrix(body))))
+
+    def test_a_key_outside_ascii_names_the_agent_for_the_lanes(self):
+        from test_known_expressions import lane
+        self.assertEqual(lane(target("${{ matrix.tool }} -p x", extra=matrix("toolſ: [claude]"))), "agent")
+
+    def test_exclude_is_read_as_written(self):
+        # The known reading does not take `exclude`'s combinations out, so the excluded option would be a false high.
+        body = f"flags: [--verbose, {SKIP}]\nexclude:\n  - flags: {SKIP}"
+        self.assertEqual(gha026(target("claude ${{ matrix.flags }} -p x", extra=matrix(body))), CANNOT_TELL)
+
+    def test_an_expression_an_env_value_puts_in_is_text(self):
+        # GitHub works expressions out once: `${{ env.A }}${{ env.B }}` with `A: $` and `B: "{{ '...' }}"` puts the
+        # text `${{ '...' }}` in, which bash refuses; the known reading must not work it out again.
+        text = target("claude ${{ env.A }}${{ env.B }} -p x",
+                      step_env="{A: $, B: \"{{ '" + SKIP + "' }}\"}")
+        self.assertNotIn(("high", "command-option"), gha026(text))
+
+    def test_the_word_env_elsewhere_in_the_text(self):
+        # Only an expression that reads `env` keeps the text as written, not the word in a prompt.
+        self.assertEqual(gha026(target("claude ${{ matrix.f }} -p \"read .env\"", extra=matrix(f"f: [{SKIP}]"))),
+                         HIGH)
+
+
 class ThePlanTest(unittest.TestCase):
     """`Plan.whole`, read directly."""
 
@@ -226,6 +292,21 @@ class ThePlanTest(unittest.TestCase):
 
 
 class CostTest(unittest.TestCase):
+    def test_many_steps_of_many_rows(self):
+        # The first review: 200 steps of a 3.5 KB script ending `claude ${{ matrix.f }} -p x` over 64 rows took 70 s,
+        # against 6 s on the base. The readings read for a workflow are bounded (`_KNOWN_WORKFLOW_READ`).
+        rows = ", ".join(f"--v{n}" for n in range(64))
+        body = "\n".join(f"echo line {n} of the step" for n in range(140)) + "\nclaude ${{ matrix.f }} -p x"
+        step = "".join(f"          {line}\n" for line in body.split("\n"))
+        steps = "".join(f"      - shell: bash\n        run: |\n{step}        env:\n          ANTHROPIC_API_KEY: k\n"
+                        for _n in range(200))
+        text = ("on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {contents: read}\n"
+                + matrix(f"f: [{rows}]") + "    steps:\n" + steps)
+        start = time.monotonic()
+        result = result_of(text)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertEqual(list(result.errors), [])
+
     def test_a_long_script_named_by_many_rows(self):
         rows = ", ".join(f"--v{n}" for n in range(60))
         run = "\n".join(f"echo line {n}" for n in range(3000)) + "\nclaude ${{ matrix.f }} -p x"

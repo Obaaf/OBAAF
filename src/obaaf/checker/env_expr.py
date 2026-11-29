@@ -182,10 +182,16 @@ class Matrix:
         """The values `matrix.KEY` may give: a key in ASCII by its upper case; a key outside ASCII, whose comparison
         on GitHub is not copied here, every value of every such key. A key the matrix does not list is null, or
         `UNKNOWN` where the matrix is `open`."""
+        # GitHub compares the keys without regard to letter case, and .NET's comparison folds some letters outside
+        # ASCII onto ASCII ones (`ſ` onto `S`; not checked on GitHub, flagship slice 2d.34's review): an ASCII key
+        # may give the values of the keys outside ASCII too, and a key outside ASCII the values of any key.
+        odd = [v for k, vs in self.values.items() if not k.isascii() for v in vs]
         if key.isascii():
             found = list(self.values.get(key.upper(), ()))
+            if odd:
+                found = found + odd + ([] if found else [None])
         else:
-            found = [v for k, vs in self.values.items() if not k.isascii() for v in vs]
+            found = [v for vs in self.values.values() for v in vs]
             if found:
                 found.append(None)
         if not found:
@@ -287,6 +293,10 @@ class Env:
         self.outside_ascii = [value for name, value in exact.items() if not name.isascii()]
         self.parsed: dict = {}
         self.parse_room = PARSE_TEXT
+        # The texts strict JSON refused in `fromJSON`, and whether the expression read last met one (flagship slice
+        # 2d.34: `Plan.whole`).
+        self.unparsed: set = set()
+        self.loose = False
         self.fields: dict = {}
         self.kept: list = []
         self.every_texts = None
@@ -670,9 +680,13 @@ class _Reader:
                         index.setdefault(k.upper() if k.isascii() else k, []).append(v)
                 self.env.fields[id(value)] = index
                 self.env.kept.append(value)
+            # A field outside ASCII may be the one an ASCII key names, as .NET folds letters (`ſ` onto `S`; flagship
+            # slice 2d.34's review): its value too.
+            odd = [v for k, vs in index.items() if not k.isascii() for v in vs]
             for key in keys:
                 if isinstance(key, str) and key.isascii():
                     out.extend(index.get(key.upper()) or [None])
+                    out.extend(odd)
                 else:
                     every = True        # a key outside ASCII, or one the checker does not know: any field
             if every:
@@ -816,6 +830,10 @@ class _Reader:
                             parsed = json.loads(value)
                         except (ValueError, RecursionError):
                             parsed = None           # GitHub fails the step: nothing runs
+                            # Not established: the runner's reader takes more than strict JSON (a string in single
+                            # quotes, text after the first value, comments), so the known reading is not whole
+                            # (`Plan.whole`, flagship slice 2d.34's review).
+                            self.env.unparsed.add(value)
                             # The runner's reader also takes a string in single quotes and leaves what follows the
                             # first value unread, so a text strict JSON refuses may still make a NUL: a `\u0000` escape
                             # anywhere in it counts, by a regular expression (a reader in Python took 4 to 7 times as
@@ -826,6 +844,8 @@ class _Reader:
                                 parsed = _HOLDS_UNREADABLE
                         memo[value] = (_HOLDS_UNREADABLE if parsed is _HOLDS_UNREADABLE or _holds_unreadable(parsed)
                                        else parsed)
+                    if value in self.env.unparsed:
+                        self.env.loose = True
                     if memo[value] is _HOLDS_UNREADABLE:
                         raise Unread("gives fromJSON text that makes a NUL character or a lone surrogate (`\\u0000`, "
                                      "`\\ud800`), which dash drops from a script anywhere and bash past its first lines")
@@ -1105,8 +1125,9 @@ class Plan:
     every value each gave is a text, so the readings are every text GitHub may put in. False where an expression was
     left as written, or one of its values was left out: a value of another context (`inputs.f || '--yolo'` gives
     `--yolo` and a value the checker does not know), what a scope written as one expression may give, a true, a false
-    or a number, or a matrix row in which it gave no text. OBAAF-GHA-026 reads the readings in place of the text only
-    where it is True."""
+    or a number, a matrix row in which it gave no text, a text `fromJSON` was given that strict JSON refuses (the
+    runner's reader takes more), and a line past the bound where some expressions are read alone. OBAAF-GHA-026 reads
+    the readings in place of the text only where it is True, and only where at most one line has several readings."""
 
     __slots__ = ("units", "size", "copies", "readings", "scoped", "whole")
 
@@ -1492,16 +1513,18 @@ def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
                     try:
                         for row in rows:
                             env.matrix = row
+                            env.loose = False
                             values = _Reader(toks, env).read()
                             per_row.append(tuple(_known_texts(values, env)))
-                            every = every and bool(per_row[-1]) and _all_texts(values, env)
+                            every = every and bool(per_row[-1]) and _all_texts(values, env) and not env.loose
                     finally:
                         env.matrix = table
                     memo[key] = (tuple(per_row), None, every)
                 else:
+                    env.loose = False
                     values = _Reader(toks, env).read()
                     texts = tuple(_known_texts(values, env))
-                    memo[key] = (None, texts, bool(texts) and _all_texts(values, env))
+                    memo[key] = (None, texts, bool(texts) and _all_texts(values, env) and not env.loose)
             except (Unread, RecursionError) as error:
                 if not added:
                     # `plan`'s to refuse, where it reads `env`; another context's otherwise
