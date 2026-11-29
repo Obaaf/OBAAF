@@ -158,6 +158,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-156 | A NUL character (U+0000) or a surrogate (U+D800 to U+DFFF) in any key or value of a workflow, a local action file or the egress firewall policy, which YAML can write only with an escape, makes that file an error of the check, and so does a NUL (or, where strict JSON reads the text, a lone surrogate) that `fromJSON` makes of an `env` value in a step's command lines; a repository script a step runs and what `fromJSON` makes of a local action's input are read with every NUL dropped, as `sh` reads a script; a Jenkinsfile is read as before (#437) | Proposed |
 | D-157 | Where bash makes the name of a command it may run (an expansion, `$'...'` or `$"..."`, a line continued inside the word, braces, a glob, an alias), the lanes work out that name, and only that name: against each agent program, with the values the step's `env` and the script give its names, and as its first texts; the words after it are read as written; the reading counts its work, and past its bound or 16 nested scripts deep the step is an error of its file and a repository script counts as running an agent | Proposed |
 | D-158 | The lanes also read each step with every `${{ }}` the checker knows a text for worked out: literals alone (`fromJSON`, `format`, `join`, `toJSON`, a default after another context), and the job's matrix written out in the file, one combination at a time; only texts are put in; a refusal of such an expression, or readings past the bounds, make the step an error of its file | Proposed |
+| D-159 | A repository script a step runs is read for an agent from the root and from the folder the step runs in (its `working-directory`, or its job's or workflow's `defaults.run.working-directory`) and from each folder a literal `cd` or `pushd` in its `run` names; a folder that begins with the workspace is taken from the root | Proposed |
 
 ---
 
@@ -1700,6 +1701,22 @@ The line is drawn where an agent's name written out would be seen. A value at an
 Proposed by scheduled run `dickcissel`.
 
 **Status.** Proposed 2026-11-28 (slice 2d.27a).
+
+### D-159 A repository script run from another folder
+
+**Decision.** From slice 2d.33 (#434, the GitHub part of its third point), run `brolga`, and its reviews.
+
+- **The problem.** The lanes read a repository script a step runs for an agent (`_script_with_agent`, D-157 reads its names), but a relative path (`./run.sh`, `bash run.sh`) only from the repository's root. So on `pull_request_target`, with a model key, `run: ./run.sh` with `working-directory: sub`, or `run: cd sub && ./run.sh`, with `claude -p x` in `sub/run.sh`, left the job `trusted (default)`, with no agent rule.
+- **What the lanes do now** (`_script_folders`, `_cd_folders`). A relative script path is read from each of these folders, at most 16: the root, as before; the folder the step runs in, its `working-directory` or else its job's or its workflow's `defaults.run.working-directory`, written as text (an integer YAML reads is its decimal text, so `0123`, which YAML 1.1 reads as octal, is `83`; another number is not read) or worked out by D-158's reading (`${{ matrix.dir }}`); and, taken from every folder before it, each folder a literal `cd` or `pushd` names in the step's `run`, after the words a shell reads before a command's name (`(cd sub && ./run.sh)`, `{ cd sub; ...; }`, `if cd sub; then`, `time`, `!`). A folder that begins with the workspace (`$GITHUB_WORKSPACE/sub`, `${GITHUB_WORKSPACE}`, `${{ github.workspace }}/sub`) is taken from the root, where `actions/checkout` puts the repository by default. A folder named with any other variable, an absolute path, `~` or `-`, or one that leaves the repository, is not followed. That holds for a workflow's own steps, OBAAF's egress action's command, and a local composite action's steps.
+- **Widest reading.** Every script path a step names is read from every such folder, so `cd tools && ./setup.sh; cd ../app && ./run.sh` also reads `tools/run.sh`, and a quoted word made only of `;`, `|` or `&` ends a command (`echo ";" cd sub; ./run.sh` reads `sub/run.sh`); reading more only adds jobs to the agent lane. Cost: forty steps of twenty `cd services/svcN && ./scripts/testN.sh && cd ../..` lines took about 1.8 s against 1.0 s (the review's measure).
+
+**Reason.** F-523: #434's third point is a recorded way past every agent rule in the GitHub checker's queue, the precedents F-385 and F-372. The review's first pass found an exponential cost (sixteen `cd packages/pN && ... && cd ../..` lines took 4.2 s against 0.45 s for one step, 20.5 s for five) and four common forms not read (a subshell, a group, `if cd`, the workspace); all are fixed and tested.
+
+**Consequences.**
+- **Can fail a check that passed.** Such a job is now an agent job and gets every agent rule. On this repository and on the first adopter, text, JSON, SARIF, `--summary` (this repository) and `--lanes` are byte-identical with `6b999d8`; on 1,260 workflow files of 50 public repositories, `--lanes` and JSON are (text and SARIF were not compared there).
+- **Stated limits.** `bash -c 'cd sub && ./run.sh'`; `env -C sub ./run.sh`, `make -C`, `git -C`; `command cd sub` and `builtin cd sub`; a `cd` in backticks; a folder on a line a backslash continues (`cd \` then `sub`); a folder kept in a variable (`D=$(cd sub && pwd)` then `"$D/run.sh"`, `cd "$PWD/sub"`, `cd "$RUNNER_WORKSPACE/repo/sub"`); a folder named by a variable (`for d in sub; do (cd "$d" && ./run.sh); done`); a checkout into another path (`actions/checkout` with `path: src` and `working-directory: src/sub` where the script is `sub/run.sh` in the repository: folders are taken from the root, not the checkout's path); a `working-directory` longer than 4,096 characters is read from the root only. The Jenkins half of #434's third point (`dir('sub') { sh './run.sh' }`) is the Jenkins queue's.
+
+**Status.** Proposed 2026-11-29 (slice 2d.33).
 
 ### D-158 The lanes work out `${{ }}` of literals and of the job's matrix
 

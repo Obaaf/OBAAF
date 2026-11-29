@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### A repository script run from another folder no longer hides an agent
+
+Slice 2d.33, #434 (the GitHub part of its third point); decision D-159, proposed. The lanes read a repository script a step runs for an agent, but a relative path only from the repository's root. So `run: ./run.sh` with `working-directory: sub`, or `run: cd sub && ./run.sh`, with `claude -p x` in `sub/run.sh`, left its job, on `pull_request_target` with a model key, `trusted (default)` with no agent rule.
+
+- **The script is now also read from the folder the step runs in** (its `working-directory`, or the job's or workflow's `defaults.run.working-directory`, also `${{ matrix.dir }}`) and from each folder a literal `cd` or `pushd` names, in a subshell, a group or after `if` too; `$GITHUB_WORKSPACE/sub` and `${{ github.workspace }}/sub` are taken from the root.
+- **A gate can go red**: such a job is now an agent job and gets every agent rule.
+
+On this repository and on the first adopter, text, JSON, SARIF and `--lanes` are byte-identical with `flagship` `6b999d8`; on 1,260 workflow files of 50 public repositories, `--lanes` and JSON are. **Not changed:** `bash -c 'cd sub && ...'`, `env -C`, a folder named by another variable, a checkout into another path, and the Jenkins `dir()` form.
+
 ### `${{ }}` of literals and of the job's matrix no longer hides an agent
 
 Slice 2d.32, #434 (its second point); decision D-158, proposed. GitHub works out each `${{ }}` in a step's command lines before the shell starts, and the lanes worked out only those that read `env`. So `run: ${{ fromJSON('"claude"') }} -p x`, `${{ format('{0}{1}', 'cla', 'ude') }} -p x`, `${{ inputs.tool || 'claude' }} -p x` and `run: ${{ matrix.a }} -p x` with `strategy.matrix.a: [claude]` each ran `claude` while its job, on `pull_request_target` with a model key, was `trusted (default)` with no agent rule.
