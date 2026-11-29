@@ -225,7 +225,7 @@ class TheFirstReviewTest(unittest.TestCase):
     def test_fromjson_of_text_strict_json_refuses(self):
         # The runner's reader takes more than strict JSON; the checker reads such a value as null, which is not
         # every text GitHub may put in.
-        for run, extra in (("claude ${{ fromJSON( + SKIP + ) }} -p x", ""),
+        for run, extra in (("claude ${{ fromJSON('''" + SKIP + "''') }} -p x", ""),
                            ("claude ${{ fromJSON('\"" + SKIP + "\" x') }} -p x", ""),
                            ("claude ${{ fromJSON('[\"" + SKIP + "\",]')[0] }} -p x", ""),
                            ("claude ${{ fromJSON('/*c*/\"" + SKIP + "\"') }} -p x", ""),
