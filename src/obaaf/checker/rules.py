@@ -234,6 +234,9 @@ def normalize_expression(expr: str) -> str:
     return out.lower()
 
 
+# A string literal in an expression, with `''` for a quote inside it (flagship slice 2d.40).
+_STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
+
 # toJSON of these serializes text that outsiders write.
 _UNTRUSTED_OBJECTS = r"(issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|workflow_run|pages)"
 TOJSON_UNTRUSTED_RE = re.compile(rf"tojson\s*\(\s*(github|github\.event|github\.event\.{_UNTRUSTED_OBJECTS}(\.[a-z_]+)*)\s*\)")
@@ -2173,7 +2176,7 @@ class WorkflowRules:
             return str(text).replace("{", "{{").replace("}", "}}")
         view = None
         for body in expressions(step.text()):
-            found = self._untrusted_text(body)
+            found = self._untrusted_text(body, strings=True)
             if found:
                 return "Step '{step}' expands " + literal(found) + " inside its script."
             if view is None:
@@ -2204,9 +2207,17 @@ class WorkflowRules:
         return frozenset(out)
 
     @staticmethod
-    def _untrusted_text(body: str) -> str | None:
-        """The outsider-written field an expression expands, if any."""
+    def _untrusted_text(body: str, strings: bool = False) -> str | None:
+        """The outsider-written field an expression expands, if any. The patterns are run on the text with
+        each string literal emptied (flagship slice 2d.40, #450), after `normalize_expression` has made an
+        index written as a string (`github.event['issue']`) a property, so `'github.event.issue.title'` is
+        that text and no field. A string with no end keeps what follows its quote, which fails closed.
+        `strings=True` reads inside them, as before the slice: only the readings kept for the message
+        0.3.0 wrote (`_legacy_injection`, `_v1_held`) ask it, so a v0.1 baseline entry still names its
+        finding."""
         normalized = normalize_expression(body)
+        if not strings:
+            normalized = _STRING_LITERAL_RE.sub("''", normalized)
         match = UNTRUSTED_FIELDS_RE.search(normalized) or TOJSON_UNTRUSTED_RE.search(normalized)
         if match:
             return match.group(0)
@@ -2433,7 +2444,7 @@ class WorkflowRules:
         is the object containing such a field counts too (a matrix entry can be a whole object,
         whose fields the script then reads)."""
         for body in expressions(value):
-            held = self._untrusted_text(body)
+            held = self._untrusted_text(body, strings=True)
             if held:
                 return held
             if objects:

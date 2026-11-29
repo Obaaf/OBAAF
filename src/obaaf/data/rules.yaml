@@ -415,7 +415,9 @@ rules:
       no text, read with GitHub's
       own precedence, so `startsWith(github.head_ref, 'x') && 'a' || 'b'` is not reported, in a script or in
       an `env`, matrix, input or output value it reaches; an expression that reader does not take whole is
-      read as written. The finding's expressions are as written, so an acceptance names the expression. A
+      read as written. Since slice 2d.40 a field's name inside a string literal is not that field:
+      `${{ 'github.event.issue.title' }}` is that text, and an index written as a string
+      (`github.event['issue']`) is still read as the field. The finding's expressions are as written, so an acceptance names the expression. A
       matrix that holds one outsider-written
       field makes every `matrix` reference count. The text becomes part of the script before the shell
       runs, so it can run commands. This is how the Nx compromise began.
