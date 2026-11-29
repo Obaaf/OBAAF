@@ -452,6 +452,18 @@ class _ValueParser:
         return (start, close, [part for arg in args for part in arg[2]], False), True
 
 
+def github_lexes(body: str) -> bool:
+    """Whether GitHub's lexer takes `body` token by token as `tokens` reads it: no lone `=`, `&` or `|`, no
+    string without its end, no word that runs on, no character the lexer does not take, space only as
+    GitHub's lexer has it (flagship slice 2d.39). `tokens` is more lenient (a string with no end runs to
+    the end, any Unicode space is space), so a reader that must agree with GitHub asks this first."""
+    try:
+        _value_tokens(body)
+    except _Refused:
+        return False
+    return True
+
+
 @lru_cache(maxsize=4096)
 def value_body(body: str) -> str:
     """The expression with every part whose value can hold no context's text put out as `''` (see

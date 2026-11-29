@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### GitHub-hosted runner labels as GitHub lists them, and a selector whose every value is one
+
+Slice 2d.39, #454; decision D-165, proposed. OBAAF-GHA-013 gives a medium finding ("not standard GitHub-hosted labels") to a pull-request or agent job whose runner the checker cannot name as GitHub's. Its list of GitHub's labels was written on 2026-11-14 without reading GitHub's pages, and only `matrix.x` forms of `runs-on` were worked out.
+
+- **Now** the list is what GitHub's runner reference, its page of larger runners and the README of actions/runner-images name on 2026-11-29: `ubuntu-26.04`, `ubuntu-26.04-arm`, `windows-2025-vs2026`, `windows-11-vs2026-arm`, `macos-26-intel`, `macos-26-large`, `xcode-27` and `xcode-27-xlarge` are added, and `macos-14`, `macos-14-large` and `macos-14-xlarge` leave it (macOS 14 images retired from GitHub Actions on 2026-11-02).
+- **And** a `runs-on` written as one `${{ }}` whose every value is one of those labels is GitHub-hosted: `${{ github.event_name == 'pull_request' && 'ubuntu-26.04-arm' || 'ubuntu-24.04' }}` is, `${{ inputs.runner || 'ubuntu-latest' }}` and a selector that may give any other label are not.
+- **A gate can go green, or red.** These findings are gone, and a baseline entry that accepted one no longer matches. A pull-request or agent job on a macOS 14 label gets a medium it did not get.
+- **On the workflows of 47 public repositories**, 98 of these findings are gone (getsentry/sentry 40, home-assistant/core 24, python/cpython 17, denoland/deno 8) and none is new. This repository and the first adopter are byte-identical with `flagship` `310f2a6` in text, JSON, SARIF, `--summary`, `--lanes` and their CI commands.
+
 ### An `env` value that only mentions an agent's name no longer makes a step "cannot tell"
 
 Slice 2d.38, #451; decision D-164, proposed. OBAAF-GHA-026 gives a medium "cannot tell" for a command it cannot read, in a step that names the tool, and it took every `env` value of the step, its job and its workflow as the step naming it. GitHub's agentic-workflow lock files set `OTEL_RESOURCE_ATTRIBUTES: '...,gh-aw.engine.id=claude'` in the workflow's `env`, which no step reads, so every step there that runs a script from `RUNNER_TEMP` was "cannot tell".
