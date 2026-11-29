@@ -162,6 +162,15 @@ class _MatrixObject:
 MATRIX_OBJECT = _MatrixObject()
 
 
+def dotnet_upper(name: str) -> str:
+    """`name` in upper case as .NET's `ToUpperInvariant` makes it, as far as it can meet ASCII: ASCII letters in upper
+    case, and the two letters outside ASCII it maps onto ASCII ones, `ı` (U+0131) onto `I` and `ſ` (U+017F) onto `S`
+    (flagship slice 2d.34's review; not checked on GitHub). Other letters are kept, so the result is ASCII only where
+    such a name can be equal to an ASCII one."""
+    return "".join("I" if ch == "\u0131" else "S" if ch == "\u017f" else ch.upper() if ch.isascii() else ch
+                   for ch in name)
+
+
 class Matrix:
     """The values each key of a job's matrix written out in the file may give (flagship slice 2d.32, #434 point 2),
     read the widest way: every value its list holds and every value an `include` entry gives it, whatever `exclude`
@@ -171,27 +180,39 @@ class Matrix:
     `open` is True where a key not listed may still be set (an `include` written as one expression, an entry that
     is not a mapping, a key that is not text): such a key then gives `UNKNOWN`, not null."""
 
-    __slots__ = ("values", "open", "rows")
+    __slots__ = ("values", "open", "rows", "folded")
 
     def __init__(self, values: dict, open_: bool, rows: "list | None" = None) -> None:
         # `rows`: the matrix's combinations, each a `Matrix` of one value for each key it sets, where the checker can
         # list them (`Job.matrix_table`); None otherwise, and then each key's values are read on their own.
         self.values, self.open, self.rows = values, open_, rows
+        # The values of the keys outside ASCII that .NET's comparison folds onto an ASCII key (`flagſ` onto `FLAGS`;
+        # `dotnet_upper`, flagship slice 2d.34's review), by that key.
+        self.folded: dict = {}
+        for key, found in values.items():
+            if not key.isascii():
+                upper = dotnet_upper(key)
+                if upper.isascii():
+                    self.folded.setdefault(upper, []).extend(found)
 
     def lookup(self, key: str) -> list:
         """The values `matrix.KEY` may give: a key in ASCII by its upper case; a key outside ASCII, whose comparison
         on GitHub is not copied here, every value of every such key. A key the matrix does not list is null, or
         `UNKNOWN` where the matrix is `open`."""
-        # GitHub compares the keys without regard to letter case, and .NET's comparison folds some letters outside
-        # ASCII onto ASCII ones (`ſ` onto `S`; not checked on GitHub, flagship slice 2d.34's review): an ASCII key
-        # may give the values of the keys outside ASCII too, and a key outside ASCII the values of any key.
-        odd = [v for k, vs in self.values.items() if not k.isascii() for v in vs]
+        # GitHub compares the keys without regard to letter case, and .NET's comparison folds two letters outside
+        # ASCII onto ASCII ones (`ı` onto `I`, `ſ` onto `S`; `dotnet_upper`, not checked on GitHub, flagship slice
+        # 2d.34's review): an ASCII key also gives the values of such a key, and a key outside ASCII the values of the
+        # ASCII key it folds onto.
         if key.isascii():
             found = list(self.values.get(key.upper(), ()))
+            odd = self.folded.get(key.upper())
             if odd:
                 found = found + odd + ([] if found else [None])
         else:
-            found = [v for vs in self.values.values() for v in vs]
+            found = [v for k, vs in self.values.items() if not k.isascii() for v in vs]
+            upper = dotnet_upper(key)
+            if upper.isascii():
+                found.extend(self.values.get(upper, ()))
             if found:
                 found.append(None)
         if not found:
@@ -298,6 +319,7 @@ class Env:
         self.unparsed: set = set()
         self.loose = False
         self.fields: dict = {}
+        self.folded_fields: dict = {}
         self.kept: list = []
         self.every_texts = None
 
@@ -680,13 +702,19 @@ class _Reader:
                         index.setdefault(k.upper() if k.isascii() else k, []).append(v)
                 self.env.fields[id(value)] = index
                 self.env.kept.append(value)
-            # A field outside ASCII may be the one an ASCII key names, as .NET folds letters (`ſ` onto `S`; flagship
-            # slice 2d.34's review): its value too.
-            odd = [v for k, vs in index.items() if not k.isascii() for v in vs]
+            # A field outside ASCII that .NET folds onto an ASCII key (`flagſ` onto `FLAGS`; `dotnet_upper`, flagship
+            # slice 2d.34's review) is that key's too, indexed once for each object.
+            folded = self.env.folded_fields.get(id(value))
+            if folded is None:
+                folded = {}
+                for k, vs in index.items():
+                    if not k.isascii() and dotnet_upper(k).isascii():
+                        folded.setdefault(dotnet_upper(k), []).extend(vs)
+                self.env.folded_fields[id(value)] = folded
             for key in keys:
                 if isinstance(key, str) and key.isascii():
                     out.extend(index.get(key.upper()) or [None])
-                    out.extend(odd)
+                    out.extend(folded.get(key.upper(), ()))
                 else:
                     every = True        # a key outside ASCII, or one the checker does not know: any field
             if every:

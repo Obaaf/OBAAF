@@ -3215,12 +3215,40 @@ class WorkflowRules:
                 made = [env_expr.build(text, plan)]
             made = list(dict.fromkeys(made))
             size = sum(len(t) for t in made)
-            if size <= room[1]:
+            # Charged only where an agent tool may be named (the second review: steps that name none spent the
+            # workflow's room, so a later step's warned option fell back to "cannot tell").
+            if size <= room[1] and self._may_name_a_tool(job, step, made):
                 room[1] -= size
                 texts = made if one_by_one and plan.whole else [text] + [t for t in made if t != text]
         # The step and the job are kept with the texts, so that their ids stay theirs.
         cache[key] = (texts, step, job)
         return texts
+
+    def _may_name_a_tool(self, job: Job, step: Step, texts: list) -> bool:
+        """Whether an agent tool OBAAF-GHA-026 reads options for may be named in `step` (`agent_flags.appears`, the
+        test `_agent_command` begins with): in its own texts (`run`, inputs, `env` values, `shell`), its job's and its
+        workflow's `env` values, the job's matrix, or one of `texts`, the known readings of one of its command lines
+        (flagship slice 2d.34). Where none is, the readings are not read and take none of the workflow's room. The
+        step's part is worked out once."""
+        readers = self.__dict__.get("_known_flag_readers")
+        if readers is None:
+            readers = self._known_flag_readers = [(programs, packages) for _tool, _name, _flags, programs, packages,
+                                                  _args in agent_tools.flag_readers(self.detection)]
+        cache = self.__dict__.setdefault("_may_name_cache", {})
+        key = (step.seq, id(step.raw), id(job))
+        if key not in cache:
+            own = [step.run, step.raw.get("shell"), *step.with_.values(), *step.env.values()]
+            for scope in (job.env, self.wf.env):
+                if isinstance(scope, dict):
+                    own.extend(scope.values())
+            strategy = job.raw.get("strategy")
+            if isinstance(strategy, dict):
+                own.extend(_strings_in(strategy.get("matrix"), 2000))
+            cache[key] = (any(agent_flags.appears(t, programs, packages) for t in own if isinstance(t, str)
+                              for programs, packages in readers), step, job)
+        if cache[key][0]:
+            return True
+        return any(agent_flags.appears(t, programs, packages) for t in texts for programs, packages in readers)
 
     def _first_env_writer(self, job: Job) -> int:
         """The index of the job's first step that may set a variable of the `env` context for the steps after it

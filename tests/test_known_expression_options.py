@@ -244,7 +244,17 @@ class TheFirstReviewTest(unittest.TestCase):
 
     def test_a_key_outside_ascii_names_the_agent_for_the_lanes(self):
         from test_known_expressions import lane
-        self.assertEqual(lane(target("${{ matrix.tool }} -p x", extra=matrix("toolſ: [claude]"))), "agent")
+        # `toolſ` is `TOOLS` to .NET's comparison, so `matrix.tools` may be it; `matrix.tool` is not, nor is `ñ` any
+        # ASCII key (the second review: reading every key outside ASCII for every lookup made false agents).
+        self.assertEqual(lane(target("${{ matrix.tools }} -p x", extra=matrix("toolſ: [claude]"))), "agent")
+        self.assertEqual(lane(target("${{ matrix['toolſ'] }} -p x", extra=matrix("tools: [claude]"))), "agent")
+        self.assertEqual(lane(target("${{ matrix.tool }} -p x", extra=matrix("toolſ: [claude]"))), "trusted")
+        self.assertEqual(lane(target("${{ matrix.tool }} -p x", extra=matrix("tool: [echo]\nñ: [claude]"))), "trusted")
+
+    def test_a_key_outside_ascii_that_folds_onto_no_ascii_key(self):
+        # The second review: `ñ` never matches `flags`, so its warned value is no false high.
+        self.assertEqual(gha026(target("claude ${{ matrix.flags }} -p x",
+                                       extra=matrix(f"flags: [--verbose]\nñ: [{SKIP}]"))), [])
 
     def test_exclude_is_read_as_written(self):
         # The known reading does not take `exclude`'s combinations out, so the excluded option would be a false high.
@@ -289,6 +299,29 @@ class ThePlanTest(unittest.TestCase):
         flags = " ".join(f"${{{{ github.event_name == 'e{n}' && '--f{n}' || '' }}}}" for n in range(14))
         plan = env_expr.plan_known("claude " + flags, env_expr.Env([{}, {}, {}], "exact"))
         self.assertFalse(plan.whole)
+
+
+class TheSecondReviewTest(unittest.TestCase):
+    def test_steps_that_name_no_tool_take_no_room(self):
+        # Seventeen steps that name no agent tool, each with a line over 64 rows, used to spend the workflow's room
+        # for readings, so the step that runs claude with a warned row fell back to "cannot tell".
+        rows = ", ".join(f"--v{n}" for n in range(63)) + f", {SKIP}"
+        body = "echo build line 0 for ${{ matrix.f }}\n" + "\n".join(f"echo filler {n}" for n in range(60))
+        echo = "".join(f"          {line}\n" for line in body.split("\n"))
+        prompt = "x" * 250
+        steps = "".join(f"      - run: |\n{echo}" for _n in range(17))
+        steps += f"      - run: claude ${{{{ matrix.f }}}} -p \"{prompt}\"\n        env:\n          ANTHROPIC_API_KEY: k\n"
+        text = ("on: pull_request_target\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {contents: read}\n"
+                + matrix(f"f: [{rows}]") + "    steps:\n" + steps)
+        self.assertEqual(gha026(text), HIGH)
+
+    def test_many_fields_of_one_object(self):
+        # The fields folded onto an ASCII key are indexed once for each object, not once for each lookup.
+        fields = ", ".join(f"k{n}: v{n}" for n in range(4000))
+        run = "\n".join(f"echo ${{{{ matrix.cfg.k{n} }}}}" for n in range(4000)) + "\nclaude -p x"
+        start = time.monotonic()
+        result_of(target(run, extra=matrix(f"cfg: [{{{fields}}}]")))
+        self.assertLess(time.monotonic() - start, 30)
 
 
 class CostTest(unittest.TestCase):
