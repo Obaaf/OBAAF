@@ -2172,8 +2172,11 @@ class WorkflowRules:
     def _untrusted_fields(self, body: str, objects: bool = False) -> frozenset:
         """Every outsider-written field an expression expands, as dotted names. With `objects`, an
         object that contains such a field counts too (a matrix entry or an output can be a whole
-        object, whose fields a script then reads)."""
+        object, whose fields a script then reads). A field the expression reads only to compare or
+        test (`github.head_ref == 'x'`, `startsWith(...)`, `!x`, an operand of `&&` but its last) is
+        not expanded (`expr.value_body`, flagship slice 2d.37)."""
         out = set()
+        body = expr_mod.value_body(body)
         for ref in expr_mod.refs(body):
             if any(expr_mod.reaches(ref.path, pattern, ref.extracted or objects) for pattern in UNTRUSTED_PATHS):
                 out.add(expr_mod.dotted(ref.path))
@@ -2206,7 +2209,7 @@ class WorkflowRules:
         out: set = set()
         for body in expressions(value):
             out |= self._untrusted_fields(body, objects)
-            for path in expr_mod.paths(body):
+            for path in expr_mod.paths(expr_mod.value_body(body)):
                 out |= self._output_held(path)
         return frozenset(out)
 
@@ -2284,11 +2287,12 @@ class WorkflowRules:
         return frozenset().union(*(held for own in taint.values() for held in own.values()))
 
     @staticmethod
-    def _env_refs(value) -> tuple[set, bool]:
-        """Names (lower case) a value reads from the env context, and whether it reads all of it."""
+    def _env_refs(value, expanded: bool = False) -> tuple[set, bool]:
+        """Names (lower case) a value reads from the env context, and whether it reads all of it. With
+        `expanded`, only the names whose text the value can hold (`expr.value_body`, flagship slice 2d.37)."""
         names, everything = set(), False
         for body in expressions(value):
-            for path in expr_mod.paths(body):
+            for path in expr_mod.paths(expr_mod.value_body(body) if expanded else body):
                 if path[0].value.lower() != "env":
                     continue
                 if len(path) > 1 and path[1].kind == expr_mod.NAME:
@@ -2311,11 +2315,11 @@ class WorkflowRules:
         for key, value in entries.items():
             held = set(self._held(key) | self._held(value))
             if matrix and any(path[0].value.lower() == "matrix"
-                              for body in expressions(value) for path in expr_mod.paths(body)):
+                              for body in expressions(value) for path in expr_mod.paths(expr_mod.value_body(body))):
                 held |= matrix
             if held:
                 tainted[key] = frozenset(held)
-            names, everything = self._env_refs(value)
+            names, everything = self._env_refs(value, expanded=True)
             if everything:
                 read_all.append(key)
             for name in names:
@@ -2336,7 +2340,7 @@ class WorkflowRules:
         can read (flagship slice 2d.2d)."""
         held = set(self._held(value, objects=True))
         for body in expressions(value):
-            for path in expr_mod.paths(body):
+            for path in expr_mod.paths(expr_mod.value_body(body)):
                 root = path[0].value.lower() if path[0].kind == expr_mod.NAME else ""
                 if root == "matrix":
                     held |= matrix
@@ -2384,9 +2388,10 @@ class WorkflowRules:
         like any expression. If TITLE is set from an outsider-written field, the script expands that
         field. (`"$TITLE"`, which the shell reads, is the safe form.) Returns every reference that
         reaches such a field, as (how: `through-env`, `through-matrix` or `through-output`, the
-        reference in the script, the fields it reaches)."""
+        reference in the script, the fields it reaches). A reference read only to compare or test is
+        not expanded (`expr.value_body`, flagship slice 2d.37)."""
         out = []
-        for path in expr_mod.paths(body):
+        for path in expr_mod.paths(expr_mod.value_body(body)):
             root = path[0].value.lower()
             if root == "env" and (view["env"] or view["env_whole"]):
                 if len(path) > 1 and path[1].kind == expr_mod.NAME:

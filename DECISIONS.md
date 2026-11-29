@@ -162,6 +162,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-160 | OBAAF-GHA-026 reads the texts D-158 works out: in a step's command lines and the other places a command is read, each `${{ }}` of literals or of the job's matrix written out in the file is worked out, and each reading is read on its own in place of the text where every value of every expression is a text and at most one line varies (at most 64 readings and 64,000 characters), or beside the text as written where one line varies otherwise; a key written with `ı` or `ſ` also counts for the ASCII key .NET folds it onto | Proposed |
 | D-161 | Where strict JSON refuses a text given to `fromJSON`, what the runner's reader (Newtonsoft's `JToken.ReadFrom`) may make of it is read in place of null: the first value, in single or double quotes, with property names without quotes, comments, a comma before `]` or `}`, `NaN`, `Infinity`, `undefined` and Newtonsoft's numbers, the text after it unread; a lone surrogate it makes is an error of the file; not checked on GitHub | Proposed |
 | D-162 | A key of a workflow, a local action file or the egress firewall policy that YAML reads as a number with more digits than Python prints (`? 0xFF...: v`) makes the file an error, as a NUL does (D-156) | Proposed |
+| D-163 | A field an expression reads only to compare or test is not text it expands: a comparison, `!`, `contains`, `startsWith`, `endsWith`, the status functions, every operand of `&&` but its last and `case`'s predicates are put out before OBAAF-GHA-010 and the readers of what an `env`, matrix, input or output value holds (and so OBAAF-GHA-028) read the expression, with GitHub's own precedence; an expression the reader does not take whole is read as written | Proposed |
 
 ---
 
@@ -1704,6 +1705,63 @@ The line is drawn where an agent's name written out would be seen. A value at an
 Proposed by scheduled run `dickcissel`.
 
 **Status.** Proposed 2026-11-28 (slice 2d.27a).
+
+### D-163 A field an expression reads only to compare or test is not text it expands
+
+**Decision.** From slice 2d.37 (#448), run `kea`, under the precedents F-117 and F-372 (F-535). One Opus 5.5 sub-agent that wrote none of it attacked it (`docs/bypass-attempts.md`, "2d.37").
+
+- **The problem.** `expr.refs` gives every context an expression reads. OBAAF-GHA-010 read each as text the expression may expand, and so did the readers of what an `env`, matrix, input or output value holds, which OBAAF-GHA-028 uses. Slice 2d.2d's record in `docs/bypass-attempts.md` and the rule's description stated the cost: an expression that gives only true or false was "still reported, and accepted as the price of failing closed". On a corpus of 1,341 workflow files from 38 public repositories that price was the only false highs these two rules gave:
+  - facebook/react's `(github.event.pull_request.head.repo.full_name != github.repository && '--noVerify') || ''`, a high OBAAF-GHA-010 whose value is `'--noVerify'` or `''`;
+  - electron/electron's `startsWith(github.head_ref, 'roller/')`, handed to a called workflow as a boolean input and read there under `!`, as an operand of `&&` that is not the last, and in a `case` predicate: two high and three medium OBAAF-GHA-028.
+  - zizmor's own test of the same thing (`template-injection/dataflow.yml`, step `ok`, "dangerous context but without dataflow") was a high OBAAF-GHA-010 too.
+- **What the checker does now** (`expr.value_body`).
+  - It lexes and parses the expression with the grammar of GitHub's own implementation (actions/languageservices, `expressions/src/lexer.ts`, `parser.ts`, `evaluator.ts`, `result.ts` and `funcs/case.ts`, read at `8e5973b` on 2026-11-29).
+  - Precedence, lowest first: `||`, `&&`, `==` and `!=`, then `<`, `<=`, `>` and `>=`, then `!`, then index, `.`, call and primary.
+  - It puts out, as `''`, every part whose value can hold no context's text:
+    - a comparison;
+    - `!`;
+    - a call of `contains`, `startsWith` or `endsWith` (in any letter case), or of `success`, `always`, `failure` or `cancelled` with no argument;
+    - every operand of `&&` but the last, since `&&` gives the first falsy operand (null, false, 0, NaN or '') or else the last;
+    - `case`'s predicates, which GitHub requires to be true or false and never gives;
+    - a field of a part that is true or false.
+  - The rest is read as before, by `refs` and the field patterns.
+  - These read the result: `WorkflowRules._untrusted_fields` (with its pattern fallback), `_untrusted_indirectly`, `_held`'s job outputs, and `_env_taint`'s and `_whole_env`'s matrix and `env` references.
+  - So it applies to OBAAF-GHA-010 and to OBAAF-GHA-028, in a script and through an `env`, a matrix, a job's output or a called workflow's input. A caller's value is read in the `format()` the input put-in writes.
+  - An index is read as written (`github.event[github.head_ref == 'x']` keeps `head_ref`).
+- **What it does not take is read as written.** That includes:
+  - a lone `=`, `&` or `|`;
+  - whitespace other than space, tab, CR and LF;
+  - a word that runs into a character GitHub's lexer refuses;
+  - a number or a keyword in a place the lexer reads otherwise;
+  - text after the expression;
+  - nesting past 64.
+
+  Each of these is the wider reading. An unknown function, `success` and the others given an argument, and a `case` of the wrong arity are read as calls whose every argument may give text: a comparison inside such an argument is still put out (`unknownfn(github.event.comment.body == 'x')` is no finding, where the base gave a high), and GitHub refuses each of these expressions.
+- **The finding's facts are unchanged in kind.** The fields are those the rest reaches, and the expressions are written as they are, so an acceptance names the expression as before.
+
+**Reason.** A finding that is always accepted is noise (the brief's first point on the flagship adopter). These are false findings on common shapes, the precedent F-117 names, in the GitHub checker's queue (F-271, F-372).
+
+GitHub's own reader answers what an expression's value is made of, so the class can be fixed rather than accepted. The tests check it against GitHub's semantics:
+- a table;
+- GitHub's own precedence cases;
+- a property test whose evaluator follows `evaluator.ts` for what a value is made of (its comparisons are not GitHub's, which only changes the branch taken). Its text has the parentheses the precedence needs and about one in ten more, and it fails a reader with `&&` and `||` swapped.
+
+The review's differential fuzz found no case where GitHub's value held a context's text that the rewrite had put out. It ran about 365,000 expressions against the compiled reference, each with four sets of context values: about 1.46 million cases, of which about 1.0 million evaluated without error.
+
+**Consequences.**
+- **A gate can go green, or red.**
+  - On the base, a step expanding only such parts had OBAAF-GHA-010 at the job's severity, and a write of an `env` value holding only such parts had OBAAF-GHA-028. Neither is a finding now, so a gate that failed on one can pass.
+  - A step whose other expressions still reach a field keeps its finding with fewer `fields` and `expressions`. A baseline entry that accepted it no longer matches, so the finding counts as new.
+  - A baseline entry that accepted a finding now gone, or one now narrowed, no longer matches a finding. Such entries fail the check at or above `--fail-on`. The review showed it: a v0.2 baseline accepting both base findings passed with `--fail-on medium` on the base, and failed on the head with two entries that no longer match. Remove them.
+  - On the corpus: 5,831 findings became 5,825, the six above. This repository, the first adopter (Expectrail `dfe80e5`) and zizmor's test workflows at v1.32.0 are otherwise byte-identical with `10c7f55` (zizmor's `dataflow.yml` loses its false high).
+- **Stated limits.**
+  - The pattern fallback still reads a field's name inside a string literal as that field: `github.head_ref == 'x' && 'github.event.issue.title'` names the title, where the base named `head_ref`. Both are false, and so is `${{ 'github.event.issue.title' }}` on the base.
+  - The C# runner (actions/runner) was not read. Whether it has `case` with the same layout, and whether it skips more whitespace (`Char.IsWhiteSpace`), are not established.
+    - If `case` exists, a predicate is never what it gives, so nothing changes.
+    - Other whitespace is refused here and read as written, which reports more.
+  - The checkout readers (OBAAF-GHA-002's `pr_code`), the control that a job reads nothing an outsider writes (where a condition counts), and the `secrets` readers still read every reference. They ask what an expression reads, not what it expands.
+
+**Status.** Proposed 2026-11-29 (slice 2d.37).
 
 ### D-162 A key YAML reads as a number too long to print is an error of the file
 

@@ -4,6 +4,32 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### A field read only to compare or test is no longer reported as expanded
+
+Slice 2d.37, #448; decision D-163, proposed. OBAAF-GHA-010 took every context an expression reads as text it may expand. So did the readers of what an `env`, matrix, input or output value holds, which OBAAF-GHA-028 uses. A comparison, `!`, `contains`, `startsWith`, `endsWith` and the status functions give only true or false. `a && b` gives `a` only when `a` is falsy (null, false, 0, NaN or ''), which holds no outsider text.
+
+- **False findings that are gone:**
+  - facebook/react's `(github.event.pull_request.head.repo.full_name != github.repository && '--noVerify') || ''` (a high OBAAF-GHA-010);
+  - electron/electron's `startsWith(github.head_ref, 'roller/')`, handed to a called workflow as a boolean input (OBAAF-GHA-028, two high and three medium);
+  - the step that zizmor's own tests mark as having no dataflow (a high OBAAF-GHA-010).
+- **How it reads now.** The checker reads the expression with GitHub's own grammar and precedence (actions/languageservices), and puts out each part that gives no text:
+  - a comparison;
+  - `!`;
+  - those functions;
+  - every operand of `&&` but its last;
+  - `case`'s predicates.
+
+  An expression it does not read whole is read as before.
+- **A gate can go green, or red.**
+  - It can go green where such a finding was all that failed it.
+  - A step that still expands a field keeps its finding, with fewer `fields` and `expressions`. A baseline entry that accepted it no longer matches, so the finding counts as new.
+  - A baseline entry for a finding that is gone no longer matches either. At or above `--fail-on`, such entries fail the check until they are removed.
+- **Not run on GitHub.** Not checked against the C# runner either.
+
+**Compared with `flagship` `10c7f55`:**
+- On a corpus of 1,341 workflow files from 38 public repositories, only those six findings changed.
+- This repository and the first adopter are byte-identical in text, JSON, SARIF, `--summary` and `--lanes`.
+
 ### A key written as a number too long to print is an error, not a traceback
 
 Slice 2d.36, #425 (the keys slice 2d.29 left open); decision D-162, proposed. A key YAML reads as a number with more digits than Python prints (`? 0xFF...: v`, thousands of hexadecimal digits) ended `obaaf check` in a traceback in a job id and in `env`, `with:` and `outputs` keys. Such a key in a workflow, a local action file or the egress firewall policy now makes the file an error, which names its line, as a NUL character does. Where no reader made text of the key, a check that passed now fails too.
