@@ -144,6 +144,56 @@ class _FromScope:
 FROM_SCOPE = _FromScope()
 
 
+class _MatrixObject:
+    """The `matrix` context itself, not yet indexed, where the job's matrix is written out in the file (flagship
+    slice 2d.32, #434 point 2). Only the lanes' reading of known expressions gives an `Env` a matrix (`Matrix`)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "MATRIX"
+
+
+MATRIX_OBJECT = _MatrixObject()
+
+
+class Matrix:
+    """The values each key of a job's matrix written out in the file may give (flagship slice 2d.32, #434 point 2),
+    read the widest way: every value its list holds and every value an `include` entry gives it, whatever `exclude`
+    takes out, a key `include` alone gives also nothing (null), keys compared without regard to letter case as
+    GitHub's expressions compare an object's keys (not checked on GitHub). `values` is keyed by the key in upper
+    case; a value the checker does not know (an expression, `${{ fromJSON(...) }}` as a key's list) is `UNKNOWN`.
+    `open` is True where a key not listed may still be set (an `include` written as one expression, an entry that
+    is not a mapping, a key that is not text): such a key then gives `UNKNOWN`, not null."""
+
+    __slots__ = ("values", "open", "rows")
+
+    def __init__(self, values: dict, open_: bool, rows: "list | None" = None) -> None:
+        # `rows`: the matrix's combinations, each a `Matrix` of one value for each key it sets, where the checker can
+        # list them (`Job.matrix_table`); None otherwise, and then each key's values are read on their own.
+        self.values, self.open, self.rows = values, open_, rows
+
+    def lookup(self, key: str) -> list:
+        """The values `matrix.KEY` may give: a key in ASCII by its upper case; a key outside ASCII, whose comparison
+        on GitHub is not copied here, every value of every such key. A key the matrix does not list is null, or
+        `UNKNOWN` where the matrix is `open`."""
+        if key.isascii():
+            found = list(self.values.get(key.upper(), ()))
+        else:
+            found = [v for k, vs in self.values.items() if not k.isascii() for v in vs]
+            if found:
+                found.append(None)
+        if not found:
+            return [UNKNOWN] if self.open else [None]
+        return found + ([UNKNOWN] if self.open else [])
+
+    def every(self) -> list:
+        out = [v for vs in self.values.values() for v in vs] + [None]
+        if self.open:
+            out.append(UNKNOWN)
+        return out
+
+
 def env_case(job) -> str:
     """How the runner of `job` compares the names of the `env` context (#387, F-405): `exact` on a known
     GitHub-hosted Linux or macOS runner, `folded` on a known GitHub-hosted Windows runner, `both` where the runner
@@ -180,9 +230,12 @@ class Env:
     the tables hold only the mappings nearer the step than the nearest such scope, and a name they do not settle,
     and the whole `env`, may then be anything (`FROM_SCOPE`)."""
 
-    def __init__(self, scopes: list, case: str, labels: list | None = None) -> None:
-        # `scopes`: the `env` mappings, outermost first (the workflow's, the job's, the step's).
+    def __init__(self, scopes: list, case: str, labels: list | None = None, matrix: "Matrix | None" = None) -> None:
+        # `scopes`: the `env` mappings, outermost first (the workflow's, the job's, the step's). `matrix`: the job's
+        # matrix where the lanes read known expressions (flagship slice 2d.32); None everywhere else, so that
+        # `matrix` stays a context the checker does not know, as before.
         self.case = case
+        self.matrix = matrix
         if labels is None:
             labels = ["the workflow's", "the job's", "the step's own"] if len(scopes) == 3 else \
                 ["the step's own"] * len(scopes)
@@ -349,7 +402,7 @@ def _number_text(value) -> str:
 
 
 def _key(value):
-    if value is UNKNOWN or value is ENV_OBJECT or value is ALL_VALUES or value is FROM_SCOPE:
+    if value is UNKNOWN or value is ENV_OBJECT or value is ALL_VALUES or value is FROM_SCOPE or value is MATRIX_OBJECT:
         return ("special", id(value))
     if isinstance(value, (dict, list)):
         return ("id", id(value))
@@ -387,6 +440,8 @@ def text_of(value, env: Env) -> list:
     checker does not read may give stays `FROM_SCOPE` (flagship slice 2d.19d)."""
     if value is UNKNOWN or value is FROM_SCOPE:
         return [value]
+    if value is MATRIX_OBJECT:
+        return [UNKNOWN]        # `toJSON(matrix)`, `format('{0}', matrix)`: not worked out (flagship slice 2d.32)
     if value is None:
         return [""]
     if isinstance(value, bool):
@@ -529,8 +584,9 @@ class _Reader:
                 values = _unique([v for value in values for v in self.member(value, [name])])
             elif self.peek() == ("op", ".") and self.peek(1) == ("op", "*"):
                 self.pos += 2
-                values = _unique([ALL_VALUES if value is ENV_OBJECT else value if value is UNKNOWN
-                                  or value is FROM_SCOPE else self._star(value) for value in values])
+                values = _unique([ALL_VALUES if value is ENV_OBJECT else UNKNOWN if value is MATRIX_OBJECT
+                                  else value if value is UNKNOWN or value is FROM_SCOPE else self._star(value)
+                                  for value in values])
             elif self.op("["):
                 keys = self.or_(depth + 1)
                 if not self.op("]"):
@@ -574,6 +630,20 @@ class _Reader:
         if value is ALL_VALUES:
             # `env.*[0]`: some value, in an order the checker does not know.
             return self.env.every()
+        if value is MATRIX_OBJECT:
+            # `matrix.KEY`, `matrix['KEY']`: each value the matrix written out gives the key (flagship slice 2d.32);
+            # a key the checker does not know (another context, a number) may be any key.
+            table = self.env.matrix
+            out = []
+            every = False
+            for key in keys:
+                if isinstance(key, str):
+                    out.extend(table.lookup(key))
+                else:
+                    every = True
+            if every:
+                out.extend(table.every())
+            return out
         if isinstance(value, dict):
             out = []
             every = False
@@ -645,6 +715,8 @@ class _Reader:
             self.pos += 1
             if low == "env":
                 return [ENV_OBJECT]
+            if low == "matrix" and self.env.matrix is not None:
+                return [MATRIX_OBJECT]
             if low == "true":
                 return [True]
             if low == "false":
@@ -725,7 +797,7 @@ class _Reader:
                 elif value is ENV_OBJECT or value is ALL_VALUES:
                     raise Unread("passes the whole `env` to fromJSON")
                 else:
-                    out.append(UNKNOWN if value is UNKNOWN else value)
+                    out.append(UNKNOWN if value is UNKNOWN or value is MATRIX_OBJECT else value)
             return _unique(out)
         if name == "join":
             if not args:
@@ -1026,6 +1098,14 @@ def _plan(text: str, env: Env, room: int | None, state: list) -> Plan:
         work.append((start, end, known or [text[start:end]]))
     if not work:
         return Plan([], 0, 0, 1, scoped)
+    return _plan_units(text, work, room, whole_room, state, scoped)
+
+
+def _plan_units(text: str, work: list, room: int, whole_room: int, state: list, scoped: list,
+                what: str = "expressions that read `env`") -> Plan:
+    """The second half of `_plan` (and of `_plan_known`, flagship slice 2d.32): `work`'s expressions, each
+    (start, end, texts), joined into the units of `text` they stand in, with the readings each unit makes
+    counted against the bounds before anything is made. `what` names the expressions in a refusal."""
     units_ = _units(text, [(start, end) for start, end, _texts in work])
     planned: list = []
     size = copies = firsts = 0
@@ -1044,8 +1124,7 @@ def _plan(text: str, env: Env, room: int | None, state: list) -> Plan:
             count *= len(item[2])
         limit = SINGLE_READINGS if len(several) <= 1 else LINE_READINGS
         if count > limit:
-            raise Unread(f"holds expressions that read `env` which together give more than {limit:,} readings of "
-                         "one line")
+            raise Unread(f"holds {what} which together give more than {limit:,} readings of one line")
         most = max(most, count)
         # The readings' length, worked out without making them: each holds the line's text outside its
         # expressions, and each value of an expression is in count / (its number of values) of them.
@@ -1063,8 +1142,7 @@ def _plan(text: str, env: Env, room: int | None, state: list) -> Plan:
         copies += (count - 1) * (outside + 1) + (values - first)
         state[0] = copies + firsts
         if copies > COPIES_TEXT:
-            raise Unread(f"holds expressions that read `env` whose readings come to more than {COPIES_TEXT:,} "
-                         "characters")
+            raise Unread(f"holds {what} whose readings come to more than {COPIES_TEXT:,} characters")
         # What the text made comes to: the first reading's values and the copies (found by the third review:
         # counting every reading's values again gave false errors earlier than D-138 gives them for `$NAME`).
         if copies + firsts > whole_room:
@@ -1102,6 +1180,193 @@ def put_in(text: str, env: Env) -> tuple:
     if not made.units:
         return text, 0, 1
     return build(text, made), made.size, made.readings
+
+
+# --------------------------------------------------------------------------------- known expressions (2d.32)
+# Flagship slice 2d.32 (#434 point 2): the lanes also work out the `${{ }}` expressions whose value the checker knows
+# without `env`: one built from literals alone (`${{ fromJSON('"claude"') }}`, `${{ format('{0}{1}', 'cla', 'ude') }}`)
+# and one that reads the job's matrix written out in the file (`${{ matrix.tool }}`). GitHub works these out before
+# the shell starts as it does those that read `env` (2d.19), so `run: ${{ matrix.tool }} -p x` with `tool: [claude]`
+# runs claude; before this slice such a job was in no agent lane.
+_KNOWN_WHAT = "`${{ }}` expressions the checker works out"
+
+
+def _heads(toks: list) -> set:
+    """The contexts an expression's tokens read, in lower case: each name at the head of a reference (not after
+    `.`, not a function's name, not `true`, `false`, `null`, `NaN` or `Infinity`)."""
+    out = set()
+    for i, (kind, text) in enumerate(toks):
+        if kind != "id" or (i and toks[i - 1] == ("op", ".")):
+            continue
+        if i + 1 < len(toks) and toks[i + 1] == ("op", "("):
+            continue
+        low = text.lower()
+        if low in ("true", "false", "null", "nan", "infinity"):
+            continue
+        out.add(low)
+    return out
+
+
+def adds_known(toks: list, matrix_known: bool) -> bool:
+    """Whether the known reading (`plan_known`) may give an expression a text `plan` does not: it reads the matrix
+    (where the job's matrix is written out), or it holds a literal text and reads no `env` (an expression that reads
+    `env` is `plan`'s)."""
+    heads = _heads(toks)
+    if matrix_known and "matrix" in heads:
+        return True
+    return "env" not in heads and any(kind == "str" for kind, _text in toks)
+
+
+def may_add_known(text: str, matrix_known: bool) -> bool:
+    """A quick test: whether `text` may hold an expression `adds_known` takes (a literal text, or `matrix` where the
+    job's matrix is written out)."""
+    if expr_mod.OPEN not in text:
+        return False
+    return "'" in text or (matrix_known and re.search(r"\bmatrix\b", text, re.I) is not None)
+
+
+def plan_known(text: str, env: Env, room: int | None = None) -> Plan:
+    """`_plan_known`, and where it refuses the text, the characters its work came to (`spent`), as `plan` does."""
+    state = [0]
+    try:
+        return _plan_known(text, env, room, state)
+    except (Unread, NoRoom) as error:
+        error.spent = state[0]
+        raise
+
+
+def _known_texts(values: list, env: Env) -> list:
+    """The texts a known reading puts in for an expression's values: texts only (a true, false or a number names no
+    program, and a comparison or a status function would only multiply a line's readings), with what `text_of` makes
+    of null, an object or an array; not a value of another context or what an unread scope gives."""
+    texts: list = []
+    for value in values:
+        if isinstance(value, (bool, int, float)) or value is UNKNOWN or value is FROM_SCOPE:
+            continue
+        texts.extend(t for t in text_of(value, env) if isinstance(t, str))
+    return _unique(texts)
+
+
+def _plan_known(text: str, env: Env, room: int | None, state: list) -> Plan:
+    """The `Plan` of the known reading of `text` (flagship slice 2d.32): every `${{ }}` the checker can give a text
+    is worked out, with `env` (the step's scopes), the job's matrix (`env.matrix`, where written out) and literals,
+    as `_plan` works out those that read `env`, line by line and within the same bounds (`_known_texts` says which
+    values are put in). A value of another context is not put in; where an expression has no text the checker knows
+    it is read as written. Empty (no units) where no expression adds what `plan` does not (`adds_known`).
+
+    Where the matrix's rows are known (`Matrix.rows`), an expression that reads it is worked out row by row, and the
+    expressions of one line that read it take the values of one row together, as GitHub gives them in one job: a
+    line naming `${{ matrix.build }}` three times over 19 rows has 19 readings, not 19 x 19 x 19. Elsewhere the same
+    expression written twice in a line takes one value in each reading.
+
+    It raises `Unread` where an expression that adds to `plan` is one the reader refuses (a form it does not read,
+    a NUL `fromJSON` makes, more values than it reads) or the readings pass a bound, and `NoRoom` past `room`:
+    the lanes make the step an error of its file then, as for an expression that reads `env`."""
+    room = COPIES_TEXT * 1000 if room is None else room
+    whole_room = room
+    try:
+        found = spans(text)
+    except expr_mod.TooComplex as error:
+        raise Unread(f"has {error}") from None
+    table = env.matrix
+    rows = table.rows if table is not None else None
+    parsed: list = []
+    adds = False
+    for start, end, body in found:
+        try:
+            toks = expr_mod.tokens(body)
+        except RecursionError:
+            raise Unread("is nested too deeply to read") from None
+        added = adds_known(toks, table is not None)
+        adds = adds or added
+        parsed.append((start, end, body, toks, added))
+    if not adds:
+        return Plan([], 0, 0, 1, ())
+    items: list = []        # (start, end, key, per_row or None, texts)
+    for start, end, body, toks, added in parsed:
+        written = text[start:end]
+        try:
+            if rows is not None and "matrix" in _heads(toks):
+                per_row = []
+                try:
+                    for row in rows:
+                        env.matrix = row
+                        per_row.append(tuple(_known_texts(_Reader(toks, env).read(), env)) or (written,))
+                finally:
+                    env.matrix = table
+                if all(texts == (written,) for texts in per_row):
+                    continue
+                known = _unique([t for texts in per_row for t in texts if t is not written])
+                items.append((start, end, None, per_row, None))
+            else:
+                known = _known_texts(_Reader(toks, env).read(), env)
+                if not known:
+                    continue
+                items.append((start, end, " ".join(body.split()), None, known))
+        except (Unread, RecursionError) as error:
+            if not added:
+                continue        # `plan`'s to refuse, where it reads `env`; a value of another context otherwise
+            why = error if isinstance(error, Unread) else "is nested too deeply to read"
+            raise Unread(f"('{_short(written)}') {why}") from None
+        room -= sum(len(t) for t in known)
+        state[0] = whole_room - room
+        if room < 0:
+            raise NoRoom
+    if not items:
+        return Plan([], 0, 0, 1, ())
+    work: list = []
+    made = 0
+    i = 0
+    for u_start, u_end in _units(text, [(start, end) for start, end, *_rest in items]):
+        here = []
+        while i < len(items) and items[i][0] < u_end:
+            here.append(items[i])
+            i += 1
+        if not here:
+            continue
+        by_row = [item for item in here if item[3] is not None]
+        groups: dict = {}
+        for item in here:
+            if item[3] is None:
+                groups.setdefault(item[2], item[4])
+        projections = list(dict.fromkeys(tuple(item[3][r] for item in by_row) for r in range(len(rows)))) \
+            if by_row else [()]
+        row_count = sum(math.prod(len(t) for t in p) for p in projections)
+        count = row_count * math.prod(len(t) for t in groups.values())
+        varying = (row_count > 1) + sum(len(t) > 1 for t in groups.values())
+        limit = SINGLE_READINGS if varying <= 1 else LINE_READINGS
+        if count > limit:
+            raise Unread(f"holds {_KNOWN_WHAT} which together give more than {limit:,} readings of one line")
+        # What the readings come to, at most, before any is made: the line's text outside its expressions and the
+        # longest value of each expression, in each reading.
+        outside = (u_end - u_start) - sum(end - start for start, end, *_rest in here)
+        longest = sum(max(len(t) for texts in item[3] for t in texts) if item[3] is not None else
+                      max(len(t) for t in item[4]) for item in here)
+        made += count * (outside + longest + 1)
+        state[0] = made
+        if made > COPIES_TEXT:
+            raise Unread(f"holds {_KNOWN_WHAT} whose readings come to more than {COPIES_TEXT:,} characters")
+        if made > whole_room:
+            raise NoRoom
+        names = list(groups)
+        readings: list = []
+        for projection in projections:
+            for choice in itertools.product(*projection, *(groups[name] for name in names)):
+                rowed = iter(choice[:len(by_row)])
+                chosen = dict(zip(names, choice[len(by_row):]))
+                pieces = []
+                at = u_start
+                for start, end, key, per_row, _texts in here:
+                    pieces.append(text[at:start])
+                    pieces.append(next(rowed) if per_row is not None else chosen[key])
+                    at = end
+                pieces.append(text[at:u_end])
+                readings.append("".join(pieces))
+        if readings:
+            work.append((u_start, u_end, list(dict.fromkeys(readings))))
+    if not work:
+        return Plan([], 0, 0, 1, ())
+    return _plan_units(text, work, room, whole_room, state, [], _KNOWN_WHAT)
 
 
 def _units(text: str, spans_: list) -> list:
