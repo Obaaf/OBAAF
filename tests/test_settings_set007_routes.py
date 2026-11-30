@@ -27,7 +27,8 @@ Each test fails on the commit before the slice, except those marked as holding b
 import unittest
 
 from test_settings_audit_gaps import SHA, steps
-from test_settings_bypasses import ACTIONS_PERMISSIONS, ADMIN, PR, answer, answered, assess, job, of, requiring, wf
+from test_settings_bypasses import (ACTIONS_PERMISSIONS, ADMIN, PR, answer, answered, assess, job, of, policy, requiring, wf,
+                                    with_policies)
 
 PATHS = "  pull_request:\n    paths: ['src/**']\n"
 IGNORE = "  pull_request:\n    paths-ignore: ['src/**']\n"
@@ -237,7 +238,27 @@ class NeverMessageTest(unittest.TestCase):
     def test_a_job_whose_if_rules_out_every_event(self):
         body = self.MATRIX + "    if: github.event_name == 'push'\n"
         message = one(assess(requiring("lint (a)"), {"n.yml": wf(SCHEDULE, job("lint", body))}), "lint (a)")["message"]
-        self.assertIn("that job runs for none of its workflow's events (its `if:` rules each out), so never on the "
+        self.assertIn("that job runs for none of its workflow's events (its `if:`, or a job it needs, rules each out), "
+                      "so never on the commit of a pull request", message)
+        # The fourth review of 2b.15: a job it needs can rule them out too.
+        jobs = job("a", "    if: github.event_name == 'push'\n") + job("b", "    needs: a\n" + self.MATRIX)
+        message = one(assess(requiring("b (a)"), {"n.yml": wf(SCHEDULE, jobs)}), "b (a)")["message"]
+        self.assertIn("(its `if:`, or a job it needs, rules each out)", message)
+
+    def test_events_an_actions_policy_blocks_are_named_as_blocked(self):
+        # The fourth review of 2b.15: the message named a blocked pull_request as an event that never runs on a pull
+        # request's commit.
+        everywhere = {"workflow_path": {"include": ["~ALL"], "exclude": []},
+                      "repository_name": {"include": ["~ALL"], "exclude": []}}
+        for body, context in (("", "lint"), (self.MATRIX, "lint (a)")):
+            with self.subTest(context=context):
+                entries = with_policies(requiring(context), [policy(7, everywhere, ["schedule"])])
+                message = one(assess(entries, {"n.yml": wf(PR + SCHEDULE, job("lint", body))}), context)["message"]
+                self.assertIn("started only by schedule (an enforced Actions policy blocks pull_request for its "
+                              "workflow), which never runs", message)
+        entries = with_policies(requiring("lint"), [policy(7, everywhere, ["push"])])
+        message = one(assess(entries, {"n.yml": wf(PR, job("lint"))}))["message"]
+        self.assertIn("an enforced Actions policy blocks pull_request for its workflow, so that job never runs on the "
                       "commit of a pull request", message)
         # A plain job skipped by `if:` reports as passed on each event of its file, which the message names.
         message = one(assess(requiring("lint"), {"n.yml": wf(SCHEDULE, job("lint", "    if: github.event_name == "

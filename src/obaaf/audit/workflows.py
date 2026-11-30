@@ -37,7 +37,9 @@ HEAD_COMMIT_EVENTS = ("pull_request",)
 # - workflow_call: "Same as the caller workflow"; a called job reports under its caller's name, not its own.
 # - any other event (deployment and deployment_status: "Commit to be deployed"; release: "Last commit in the tagged
 #   release"; registry_package: "Commit of the published package"; create: "Last commit on the created branch or
-#   tag"; and an event the page does not list): a commit something else names, which may be a pull request's head.
+#   tag"; and an event the checker knows that the page does not list: commit_comment and the project events): a
+#   commit something else names, which may be a pull request's head. An event name GitHub does not use makes the
+#   checker report a problem with its file, whose jobs are then never counted as reporting.
 REVIEW_EVENTS = ("pull_request_review", "pull_request_review_comment")
 DEFAULT_BRANCH_EVENTS = frozenset({
     "branch_protection_rule", "check_run", "check_suite", "delete", "discussion", "discussion_comment", "fork",
