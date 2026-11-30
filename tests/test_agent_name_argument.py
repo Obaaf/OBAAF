@@ -360,6 +360,38 @@ class ThirdReviewTest(Expect):
         ])
 
 
+class FourthReviewTest(Expect):
+    """What the fourth review of slice 2d.44 found, each a case."""
+
+    def test_an_interpreter_s_name_as_an_option_s_value_before_a_path(self):
+        # Blocking 1: each was "cannot tell" on the base and nothing on the fourth head.
+        self.expect([
+            ("docker run --rm -u node -w /workspace img claude $F", "cannot"),
+            ("docker run --rm --user node -w /workspace img claude -p \"$P\" $F", "cannot"),
+            ("docker run --rm --user node --workdir /w img claude $F", "cannot"),
+            ("docker run --rm -u node -v /src:/w img claude $F", "cannot"),
+            ("docker run --rm --user node -v ./src:/src img claude $F", "cannot"),
+            ("docker run --rm --user node ghcr.io/acme/agent:1 claude $F", "cannot"),
+            ("docker run --name python ghcr.io/x/img claude $F", "cannot"),
+            ("podman run --user node -w /work img claude $F", "cannot"),
+            ("docker compose run --rm -u node -w /app app claude $F", "cannot"),
+            ("uv run --frozen python -m evals.run --model qwen -y", "none"),
+            ("docker run img python /app/eval.py --model qwen -y", "none"),
+        ])
+
+    def test_repository_bin_scripts_and_computed_runner_paths(self):
+        self.expect([
+            ("bin/toolbox eval --agent claude $F", "none"),
+            ("./bin/parallel eval --agent claude $F", "none"),
+            ("node_modules/.bin/concurrently claude $F", "cannot"),
+            ('"$HOME/.local/bin/op" run -- claude $F', "cannot"),
+            ("$(npm bin)/cross-env CI=1 claude $F", "cannot"),
+            ("$GITHUB_WORKSPACE/node_modules/.bin/cross-env CI=1 claude $F", "cannot"),
+            ("micromamba run -a eval.py claude $F", "cannot"),
+            (f"ollama launch --config claude -- {D}", "hit"),
+        ])
+
+
 class SharedReaderTest(unittest.TestCase):
     """`workflow._RUNNERS` reads the wrappers' long options, for every rule that uses `_command_positions`."""
 

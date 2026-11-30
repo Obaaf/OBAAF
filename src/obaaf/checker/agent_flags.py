@@ -1036,7 +1036,7 @@ _RUNNER_SWITCHES = {
                      "--no-cache", "--exact", "--no-editable", "--all-packages", "--gui-script", "--no-config"}),
     "conda": frozenset({"--no-capture-output", "--live-stream", "--debug-wrapper-scripts", "-v", "-q"}),
     "mamba": frozenset({"--no-capture-output", "--live-stream", "-v", "-q"}),
-    "micromamba": frozenset({"--no-capture-output", "--live-stream", "-a", "--attach", "--clean-env", "-v", "-q"}),
+    "micromamba": frozenset({"--no-capture-output", "--live-stream", "--clean-env", "-v", "-q"}),
     "xvfb-run": frozenset({"-a", "--auto-servernum"}),
     "npx": frozenset({"-y", "--yes", "-q", "--quiet", "--no-install", "--no"}),
     "docker": frozenset({"--rm", "-i", "-t", "-it", "-ti", "-d", "--init", "--privileged", "--read-only", "-T"}),
@@ -1055,7 +1055,7 @@ def _ollama_launch(rest: list, ctx: "_Context") -> None:
     cannot name is "cannot tell" where the step names one (found by 2d.44's second review)."""
     at = 0
     while at < len(rest) and not rest[at].computed and rest[at].text.startswith("-") and rest[at].text != "--":
-        at += 2 if rest[at].text in ("--model", "--config", "-m") else 1   # Ollama's own options before the tool
+        at += 2 if rest[at].text in ("--model", "-m") else 1   # Ollama's own options before the tool (`--config` is a switch)
     if at >= len(rest):
         return
     target = rest[at]
@@ -1178,7 +1178,7 @@ def _invoked(name: str, words: list, j: int) -> bool:
     if k is None:
         return False
     text = words[k].text
-    return _is_script_file(text) or "/" in text or words[k - 1].text == "run"
+    return _is_script_file(text) or _in_bin_folder(text) or words[k - 1].text == "run"
 
 
 def _interpreter_word(word: Word) -> bool:
@@ -1190,9 +1190,18 @@ def _interpreter_word(word: Word) -> bool:
 def _command_path(text: str) -> bool:
     """Whether a word names a command by its name, an absolute path, the home directory or a package's bin folder
     (`cross-env`, `/usr/bin/node`, `~/.local/bin/op`, `node_modules/.bin/cross-env`, `.venv/bin/dotenv`), and not a
-    file of the repository that bears a command's name (`./toolbox`, `./cmd`; the third review)."""
-    return "/" not in text or text.startswith(("/", "~/")) or "/bin/" in text or text.startswith("bin/") or (
-        "node_modules/.bin/" in text)
+    file of the repository that bears a command's name (`./toolbox`, `./cmd`, `bin/toolbox`; the third and fourth
+    reviews)."""
+    return "/" not in text or text.startswith(("/", "~/")) or _in_bin_folder(text)
+
+
+# The folders a package manager installs commands into, inside a repository or the home directory.
+_BIN_FOLDER_RE = re.compile(r"(^|/)(node_modules/\.bin|\.?venv/bin|vendor/bin|\.local/bin)/[^/]+\Z|^(/|~/|\$\{?HOME\b)")
+
+
+def _in_bin_folder(text: str) -> bool:
+    """Whether a path is under a package manager's bin folder, absolute, or under the home directory."""
+    return bool(_BIN_FOLDER_RE.search(text.strip("\"'")))
 
 
 def _script_at(name0: str, words: list, first: int) -> int | None:
@@ -1344,7 +1353,15 @@ def _read_command(command: Command, ctx: _Context) -> None:
     # Whether the command is known to run a command given among its arguments (flagship slice 2d.44, #264). Where it
     # is not (`ollama run qwen $P`, `python eval.py --agent openhands $A`), the program's name among its arguments is
     # read only for a warned option written after it, and not where it is an option's value.
-    runs_arguments = runner or _runs_arguments(name0, sub, texts, first)
+    runner_name = name0
+    if words[first].computed:
+        # `"$HOME/.local/bin/op" run -- ...`, `$(npm bin)/cross-env ...` (the fourth review): the literal last part of
+        # a path the checker cannot read, where the rest names a bin folder or the home directory.
+        m = re.search(r"/([A-Za-z0-9][A-Za-z0-9._-]*)[\"']?\Z", words[first].shown)
+        if m and (_in_bin_folder(words[first].shown) or re.search(r"\bbin\)?/", words[first].shown)):
+            runner_name = m.group(1)
+    runs_arguments = runner or _runs_arguments(runner_name, sub, texts if runner_name == name0 else [
+        runner_name if n == first else t for n, t in enumerate(texts)], first)
     # The command whose arguments the words are: an interpreter running a script, wherever it stands among a
     # runner's arguments (`uv run python eval.py ...`, `docker run img node eval.js ...`), begins a scope of its own,
     # in which the module after Python's `-m` and the script file itself are the program (`python -m openhands`, `node
@@ -1401,11 +1418,12 @@ def _read_command(command: Command, ctx: _Context) -> None:
                 "npx", "bunx", "pnpx", "env") or _INTERPRETER_RE.fullmatch(name) or _names_package_path(
                 w.text, ctx.packages)) and _start(words, bases, j, ctx, command, runs_input):
             return
-        if j > scope and _INTERPRETER_RE.fullmatch(name) and _interpreter_word(w) and _invoked(name, words, j):
+        if j > scope and _INTERPRETER_RE.fullmatch(name) and _interpreter_word(w) and _not_a_value(
+                words, j, scope, bases[scope]) and _invoked(name, words, j):
             # An interpreter that runs a module or a script file (its own code, if any, was read by `_start`): what
-            # follows is its arguments. An interpreter's name that runs neither is an option's value or a word of
-            # the outer command (`docker run --user node img claude ...`, `kubectl exec pod -c python -- claude ...`;
-            # the second and third reviews).
+            # follows is its arguments. Not the value of the option before it (`docker run --user node -w /w img
+            # claude ...`), and not a name that runs neither (`kubectl run python --image=x -- claude ...`; the second
+            # to fourth reviews).
             scope, runs_arguments = j, False
             module, script = _module_at(name, words, j), _script_at(name, words, j)
         elif j > scope and _is_script_file(w.text) and name not in ctx.programs and _not_a_value(
