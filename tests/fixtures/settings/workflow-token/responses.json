@@ -1,7 +1,7 @@
 {
   "format": "obaaf-api-recording/v0.1",
   "api": "https://api.github.com",
-  "note": "Written by hand from the example responses in GitHub's REST reference (read 2026-11-12) and shaped after the settings behind the incidents in docs/flagship.md. Not recorded from a live repository. How GitHub really answers was seen once, for this repository's own workflow token and for no token, in https://github.com/Obaaf/OBAAF/actions/runs/43129074849: the refusals in the workflow-token recording (HTTP 403, the message, the X-Accepted-GitHub-Permissions values) and the collaborator list being readable are written to match that run. Nothing here that needs administrative access has been seen live.",
+  "note": "Written by hand from the example responses in GitHub's REST reference (read 2026-11-12) and shaped after the settings behind the incidents in docs/flagship.md. Not recorded from a live repository. How GitHub really answers was seen once, for this repository's own workflow token and for no token, in https://github.com/Obaaf/OBAAF/actions/runs/43129074849: the refusals in the workflow-token recording (HTTP 403, the message, the X-Accepted-GitHub-Permissions values) and the collaborator list being readable are written to match that run. Nothing here that needs administrative access has been seen live. The answer to /actions/runners was added on 2026-11-30 (flagship slice 2b.10), modelled on the other refusals here; GitHub gave a workflow's own token the same status, message and accepted permission that day (run 46391544890).",
   "scenario": "The same repository read with a token that has no administrative access, such as a workflow's own token.",
   "responses": [
     {
@@ -575,6 +575,19 @@
           "role_name": "admin"
         }
       ]
+    },
+    {
+      "path": "/repos/example-studio/game/actions/runners?per_page=100",
+      "status": 403,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "x-accepted-github-permissions": "administration=read"
+      },
+      "body": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest",
+        "status": "403"
+      }
     }
   ]
 }

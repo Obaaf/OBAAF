@@ -52,6 +52,9 @@ REASONS = {
     "unexpected": "the answer did not have the shape GitHub documents",
     "withheld": "GitHub left it out of an answer it otherwise gave, or may have",
     "depends": "not requested, because something it depends on was not read",
+    # Only ever in a snapshot read back from a file: a setting added to this list after an earlier version of
+    # obaaf wrote the file (snapshot.ADDED_LATER), which that version did not read.
+    "not_recorded": "this snapshot was taken by a version of obaaf that did not read it",
 }
 OWNER_REPO = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}\Z")
 ROLE_ORDER = ("admin", "maintain", "push", "triage", "pull")
@@ -180,6 +183,24 @@ SETTINGS: tuple[Setting, ...] = (
             "write, maintain or admin access to the repository, by GitHub's reference", False,
             ("/repos/{owner}/{repo}/collaborators",),
             "whether a required approval can be given by anyone other than the author (counts only, no names)"),
+    # Added by flagship slice 2b.10 (#456 item 4). Read from GitHub's REST reference "REST API endpoints for
+    # self-hosted runners" (https://docs.github.com/en/rest/actions/self-hosted-runners, API version 2026-03-10,
+    # read on 2026-11-30): "List self-hosted runners for a repository" needs the "Administration" repository
+    # permission (read), and "Authenticated users must have admin access to the repository"; nothing on the
+    # page says it can be read without a token. Its answer is {"total_count", "runners": [...]}, each runner
+    # with `id`, `name`, `os`, `status`, `busy`, `ephemeral`, `version` and `labels` ({"id", "name", "type"},
+    # the type "read-only" for the labels GitHub gives and "custom" for the others). Runners registered to the
+    # organisation (which reach a repository through a runner group's policy) and GitHub-hosted larger runners
+    # are not in this list, and runners registered just in time for one job are in it only while they exist.
+    # On 2026-11-30 GitHub answered a workflow's own token 403, "Resource not accessible by integration", with
+    # X-Accepted-GitHub-Permissions "administration=read" (the live workflow on slice 2b.10's pull request).
+    Setting("self_hosted_runners", "The repository's own self-hosted runners",
+            '"Administration" repository permission (read)', False, ("/repos/{owner}/{repo}/actions/runners",),
+            "whether a fork's pull request can name a self-hosted runner of the repository, and which of them "
+            "are not ephemeral (names, systems and labels only)",
+            "GitHub shows this list only to an administrator of the repository, or to an app with the "
+            "\"Administration\" permission. An administrator can see it in the repository's settings, under "
+            "Actions, Runners."),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -774,6 +795,16 @@ class _Reader:
             counts[ROLE_NAMES[role]] += 1
         self.settings["collaborators"] = _read({"total": len(seen), "by_role": counts})
 
+    # -- 16. the repository's own self-hosted runners (flagship slice 2b.10)
+    def read_self_hosted_runners(self) -> None:
+        if self._skip_without_token("self_hosted_runners"):
+            return
+        answer = self.client.get_all(f"{self.base}/actions/runners", key="runners")
+        if not answer.ok:
+            self.settings["self_hosted_runners"] = _failed(BY_KEY["self_hosted_runners"], answer)
+            return
+        self.settings["self_hosted_runners"] = _read(_runners(answer.data))
+
     # -- everything
     def run(self) -> None:
         self._guarded("repository", self.read_repository)
@@ -799,6 +830,31 @@ class _Reader:
         self._guarded("fork_pull_requests", self.read_fork_pull_requests)
         self._guarded("actions_policies", self.read_actions_policies)
         self._guarded("collaborators", self.read_collaborators)
+        self._guarded("self_hosted_runners", self.read_self_hosted_runners)
+
+
+def _runners(items: list) -> list[dict]:
+    """The repository's self-hosted runners, by name. Kept: the name, the system, whether the runner is ephemeral
+    and its labels. Left out: the id, the status, whether it is busy and its version, which change from one read
+    to the next and which no rule weighs, so that a drift check is not about them. ``ephemeral`` is null where
+    GitHub did not give it: not known, which no rule reads as ephemeral. Two runners with one name are refused,
+    as two collaborators with one login are: one would hide the other."""
+    runners, seen = [], set()
+    for item in items:
+        item = _obj(item, "a self-hosted runner")
+        name = _text(item, "name", "a self-hosted runner")
+        if name in seen:
+            raise Shape("two self-hosted runners had the same name")
+        seen.add(name)
+        labels = []
+        for label in _array(item, "labels", "a self-hosted runner"):
+            label = _obj(label, "a runner's label")
+            labels.append({"name": _text(label, "name", "a runner's label"),
+                           "type": _text(label, "type", "a runner's label", optional=True)})
+        runners.append({"name": name, "os": _text(item, "os", "a self-hosted runner", optional=True),
+                        "ephemeral": _flag(item, "ephemeral", "a self-hosted runner", optional=True),
+                        "labels": sorted(labels, key=lambda l: (l["name"], l["type"] or ""))})
+    return sorted(runners, key=lambda r: r["name"])
 
 
 def _status_checks(value) -> dict:

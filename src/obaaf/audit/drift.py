@@ -60,7 +60,13 @@ SHAPES: dict[str, tuple] = {
     "fork_pull_requests": ("fields",),
     "actions_policies": ("list", "id", "policy"),
     "collaborators": ("fields",),
+    # Each runner that is not ephemeral is a part, known by its name (flagship slice 2b.10). An ephemeral runner
+    # takes one job and is removed, and a runner registered just in time for a job has a name made for it, so
+    # the ephemeral ones are left out of the comparison (``EPHEMERAL_LEFT_OUT``): a check that compared them
+    # would fail on every run that met one. A runner whose `ephemeral` is not known is compared.
+    "self_hosted_runners": ("list", "name", "self-hosted runner"),
 }
+EPHEMERAL_LEFT_OUT = ("self_hosted_runners",)
 # Inside a part, a list of objects is matched element by element when every element carries these fields
 # and no two share them, so that a change reads as "rules[pull_request].parameters...", not as one rule
 # removed and another added. The first that fits is used; a list that none fits is compared as a multiset.
@@ -240,14 +246,18 @@ def parts(key: str, value, side: str = "") -> dict[str, object]:
         return {name: True for name in value}
     field = shape[1]
     out: dict[str, object] = {}
+    skipped: set[str] = set()
     if not isinstance(value, list):
         raise DriftError(f"{where}: the value is not a list")
     for item in value:
         if not isinstance(item, dict) or not isinstance(item.get(field), (str, int)) or isinstance(item.get(field), bool):
             raise DriftError(f"{where}: an entry has no {field}")
         ident = str(item[field])
-        if ident in out:
+        if ident in out or ident in skipped:
             raise DriftError(f"{where}: two entries have the {field} {quoted(ident)}")
+        if key in EPHEMERAL_LEFT_OUT and item.get("ephemeral") is True:
+            skipped.add(ident)
+            continue
         out[ident] = item
     return out
 
