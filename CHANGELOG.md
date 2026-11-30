@@ -4,6 +4,21 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### `OBAAF-SET-007` reads which commit each event runs on, and counts filters by what they let through
+
+Slice 2b.15, #209 items 5 to 7; decision D-179, proposed. `OBAAF-SET-007` asks whether a required check reports on every pull request.
+
+- **Which commit an event runs on now comes from GitHub's page "Events that trigger workflows"** (read on 2026-11-30). Before, every event but `pull_request`, `pull_request_target`, `push` and `workflow_dispatch` was taken as never running on a pull request's commit.
+  - `deployment`, `deployment_status`, `release`, `registry_package` and `create` run on a commit something else names, which may be a pull request's head commit (a deployment of a preview, for example), and so does any other name the page does not list (`commit_comment`, the `project` events, a misspelling in lower-case letters). A required check reported only from them is "cannot tell" where it was a medium finding that said the job "never runs on the commit of a pull request" (or "cannot tell" already, when a job's token could write checks). Beside a paths filter or activity types, such a job makes the finding "cannot tell".
+  - `pull_request_review` and `pull_request_review_comment` run on the pull request's own commit, only when a review or a comment on the diff is made. A required check reported only through them, one or both, is a medium finding that says so, whatever the tokens (a token that may write checks made it "cannot tell"). Beside a paths filter or activity types it gives "cannot tell".
+  - The events the page gives the default branch's latest commit (`schedule`, `issue_comment`, `workflow_run`, `check_suite`, `status`, `repository_dispatch` and the others), and `merge_group`, still never run on a pull request's commit.
+- **Filtered routes are counted by their filter, not by their file.** Filters are set per event. `pull_request` with `paths` and `push` with `paths-ignore` in one file may cover every pull request between them, and gave a finding; they are now "cannot tell". The same `paths` or `paths-ignore` list, in the same order and with the same `types:` or none, on `pull_request`, `pull_request_target` or `push`, or the same activity types on the two pull request events, in one file or two, misses some pull requests whichever runs: a finding, where two files gave "cannot tell". A filter written with no value, or not as text, is never taken for another.
+- **What `OBAAF-SET-006` already says is not said again.** Where every job that reports the check on every pull request is in a file GitHub may not run, another job of such a file, or a job that never runs on a pull request's commit, no longer makes `OBAAF-SET-007` "cannot tell".
+- Only the events a file itself runs on count. In a file that other workflows call, an event that only a job's `if:` names is not one of them.
+- The message about a job that never runs on a pull request's commit names the events of its file that start it, and says which of them an enforced Actions policy blocks. It no longer names events that only a job's `if:` names, or callers' events (under which a called job reports its caller's name), and it says so when the job's `if:`, or a job it needs, rules out every event, where it named nothing.
+- `OBAAF-SET-008` now counts review and deployment-like jobs among those that report a check name more than once, which is "cannot tell".
+- A gate can change either way: `--fail-on medium` can pass where it failed and fail where it passed, and `--fail-on-cannot-tell` likewise. `obaaf check` is unchanged. This repository's and Expectrail's recorded audit reports are byte-identical.
+
 ### `OBAAF-SET-007` no longer rests a finding on files it could not read
 
 Slice 2b.14, #209 item 4; decision D-178, proposed. `OBAAF-SET-007` reports a required check that the job reporting it gives only on some pull requests (a paths filter, activity types) or on none, so the merge stays blocked.
