@@ -3729,3 +3729,9 @@ Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` wr
 | 3 | `56e25645` | 2 | By a second sub-agent. Got past: a `-v` test given the title (`[[ -v $TITLE ]]`, `[[ -v "$TITLE" ]]`, `test -v`, `[ -v ]`) beside the line, where bash evaluates the index of the title `a[$(echo MARKER_X=1 >> "$GITHUB_ENV")]`; a shell given the title on its input (`bash <<< "$TITLE"`, `bash -s`, `sh`, a here-document), which runs it. Not blocking: `free_ok` searched the whole script once for each line (6,000 lines 14.1 s against 0.36 s); `${#TITLE}` named as a finding that goes, though it was never one; `rules.yaml` did not say a branch's name in `printf` is still reported. `coproc` beside a `%q` line is reported; `%#q` quotes a line feed in bash 5.2.21. |
 
 **Fixed after pass 3**, each a test in `ThirdReviewTest`: a `-v` or `-R` test of a word the checker cannot read, or a shell (`bash`, `sh`, `dash` and others, by name or path) given text on its input, makes no line with a form of its own vouched for; what may run beside the line is read once for the script; the documents are corrected.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 4 | `07aeff60` | 2 | Pass 3's two classes fixed only as spelt: `[[ -n x && -v $TITLE ]]` (the lexer splits at `&&`, so the second command's name is `-v`), and a shell behind `timeout`, `env`, `nice`, `stdbuf`, `setsid` or `exec` given a here-string. The quadratic case is linear (6,000 lines 0.40 s). The documents' corrections are right but claimed more than the code did until these two were fixed. |
+
+**Fixed after pass 4**, each a test in `FourthReviewTest`: `-v` and `-R` before a word the checker cannot read count in any command; a command with a here-string or here-document counts as a shell given text where any of its words names a shell or is one the checker cannot read.

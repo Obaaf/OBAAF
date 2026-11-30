@@ -447,6 +447,27 @@ class ThirdReviewTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 10)
 
 
+class FourthReviewTest(unittest.TestCase):
+    """The fourth review's ways past `07aeff6`, each run in bash 5.2.21: the third review's two classes in other
+    spellings."""
+
+    LINE = 'echo "T=${TITLE//[^a-z]/}" >> "$GITHUB_ENV"'
+
+    def test_a_name_test_after_and_or_or(self):
+        # The lexer splits `[[ ... && ... ]]` at `&&`: the second command's name is `-v`.
+        for other in ("[[ -n x && -v $TITLE ]] || true", "[[ x == x || -v $TITLE ]] || true",
+                      "[[ -n x && ! -R $TITLE ]] || true"):
+            with self.subTest(other=other):
+                assert_kept(self, f"{other}\n{self.LINE}")
+
+    def test_a_shell_behind_a_wrapper(self):
+        for other in ('timeout 5 bash <<< "$TITLE"', 'env bash <<< "$TITLE"', '/usr/bin/env bash <<< "$TITLE"',
+                      'nice bash <<< "$TITLE"', 'stdbuf -o0 bash <<< "$TITLE"', 'setsid sh <<< "$TITLE"',
+                      'exec bash <<< "$TITLE"', '$SHELL <<< "$TITLE"', 'env bash <<EOF\n$TITLE\nEOF'):
+            with self.subTest(other=other):
+                assert_kept(self, f"{other}\n{self.LINE}")
+
+
 def _bash():
     return shutil.which("bash")
 

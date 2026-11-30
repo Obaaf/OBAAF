@@ -984,6 +984,8 @@ def _free_value(value: str) -> bool:
 # the script; the review of 2d.45), read the widest way: also inside quotes. It is searched for once `$((`, `((`, `$(`,
 # `<(` and `>(` are taken out of the text.
 _SUBSHELL_RE = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until|time)\b)[ \t]*\((?!\()", re.M)
+# Programs that run their input as a shell script (flagship slice 2d.45, from its third review).
+_SHELL_PROGRAMS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "busybox", "yash", "posh"})
 # What `_mentions` reads: a word that may be a name (after `-`, an option cluster whose tail may be one, `-vSAFE`), and
 # what after `${NAME` may make the expansion set NAME (`${NAME=...}`, `${NAME:=...}`, any index: `${NAME[0]:=...}`).
 _NAME_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])-?[A-Za-z_][A-Za-z0-9_]*")
@@ -1799,13 +1801,17 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         or any((m := _ASSIGNMENT_RE.match(w.text)) and m.group(2) and not re.fullmatch(r"\[[0-9]*\]", m.group(2))
                for info in infos for w in info[0].words if not w.redirect)
         # The third review: `-v` and `-R` take a word as a variable's name, whose index bash evaluates
-        # (`[[ -v $TITLE ]]` with the title `a[$(...)]`, in `test` and `[` too).
+        # (`[[ -v $TITLE ]]` with the title `a[$(...)]`, in `test` and `[` too), read in any command, since the
+        # lexer splits `[[ x && -v $TITLE ]]` at `&&` (the fourth review).
         or any(w.text in ("-v", "-R") and n + 1 < len(info[0].words) and info[0].words[n + 1].computed
-               for info in infos if info[1] in ("[[", "test", "[") for n, w in enumerate(info[0].words)))
+               for info in infos for n, w in enumerate(info[0].words)))
     # A shell given text on its standard input (`bash <<< "$TITLE"`, `sh <<EOF`) runs it as a script, as `bash -c`
     # does (the third review); and what may run beside the line, read once for the whole script (`line_name`).
+    # A shell named anywhere in the command is read as given its input: behind `env`, `nice`, `timeout`, `exec`,
+    # `stdbuf` or `setsid` it takes the command's here-string too (the fourth review).
     shell_input = free_forms and any(
-        info[1].lstrip("\x01") in ("bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "busybox") and info[0].stdin
+        info[0].stdin and any(not w.redirect and (w.computed or w.text.rsplit("/", 1)[-1] in _SHELL_PROGRAMS)
+                              for w in info[0].words)
         for info in infos)
     concurrent = free_forms and bool(_BACKGROUND_RE.search(script) or re.search(r"[<>]\(", script))
 
