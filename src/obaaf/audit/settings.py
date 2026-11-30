@@ -201,6 +201,23 @@ SETTINGS: tuple[Setting, ...] = (
             "GitHub shows this list only to an administrator of the repository, or to an app with the "
             "\"Administration\" permission. An administrator can see it in the repository's settings, under "
             "Actions, Runners."),
+    # Added by flagship slice 2d.47 (#470 item 1, the checker's half of #456 item 4). "List GitHub-hosted runners
+    # for an organization" (https://docs.github.com/en/rest/actions/hosted-runners). This session could not read
+    # that page (a web fetch of docs.github.com needs a permission no one is there to give); what is written here
+    # rests on two readings of it posted on issue #470 on 2026-11-30: the endpoint needs the organisation's
+    # "Administration" permission (read), there is no repository-level endpoint, and each runner has a `name` and a
+    # `runner_group_id` and no labels. The answer is taken to be {"total_count", "runners": [...]}, as GitHub's other
+    # runner lists are; an answer of another shape is recorded as not read, never as an empty list. Only the name
+    # and the platform are kept: the public IP addresses, sizes, status and activity are left out of a file meant
+    # to be committed, and no rule weighs them. Larger runners shared from an enterprise, if any, are not taken to
+    # be in this list.
+    Setting("hosted_runners", "The organisation's GitHub-hosted larger runners",
+            '"Administration" organization permission (read)', False, ("/orgs/{org}/actions/hosted-runners",),
+            "which runner labels name a GitHub-hosted larger runner, which takes each job on a new virtual machine "
+            "(names and platforms only)",
+            "GitHub shows this list only to an owner of the organisation, or to an app with the organisation's "
+            "\"Administration\" permission. An owner can see the larger runners in the organisation's settings, "
+            "under Actions, Runners."),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -805,6 +822,20 @@ class _Reader:
             return
         self.settings["self_hosted_runners"] = _read(_runners(answer.data))
 
+    # -- 17. the organisation's GitHub-hosted larger runners (flagship slice 2d.47)
+    def read_hosted_runners(self) -> None:
+        if self.repository["owner_type"] == "User":
+            self.settings["hosted_runners"] = _not_applicable("the repository belongs to a user, not an organisation")
+            return
+        if self._skip_without_token("hosted_runners"):
+            return
+        answer = self.client.get_all(f"/orgs/{_segment(self.repository['owner'])}/actions/hosted-runners",
+                                     key="runners")
+        if not answer.ok:
+            self.settings["hosted_runners"] = _failed(BY_KEY["hosted_runners"], answer)
+            return
+        self.settings["hosted_runners"] = _read(_hosted_runners(answer.data))
+
     # -- everything
     def run(self) -> None:
         self._guarded("repository", self.read_repository)
@@ -831,6 +862,7 @@ class _Reader:
         self._guarded("actions_policies", self.read_actions_policies)
         self._guarded("collaborators", self.read_collaborators)
         self._guarded("self_hosted_runners", self.read_self_hosted_runners)
+        self._guarded("hosted_runners", self.read_hosted_runners)
 
 
 def _runners(items: list) -> list[dict]:
@@ -854,6 +886,21 @@ def _runners(items: list) -> list[dict]:
         runners.append({"name": name, "os": _text(item, "os", "a self-hosted runner", optional=True),
                         "ephemeral": _flag(item, "ephemeral", "a self-hosted runner", optional=True),
                         "labels": sorted(labels, key=lambda l: (l["name"], l["type"] or ""))})
+    return sorted(runners, key=lambda r: r["name"])
+
+
+def _hosted_runners(items: list) -> list[dict]:
+    """The organisation's GitHub-hosted larger runners, by name: the name and the platform (null where GitHub did
+    not give it). A job names a larger runner by a label GitHub gives it, its name (the readings on #470), so two
+    with one name are refused: which of them a label names would not be known."""
+    runners, seen = [], set()
+    for item in items:
+        item = _obj(item, "a GitHub-hosted runner")
+        name = _text(item, "name", "a GitHub-hosted runner")
+        if name in seen:
+            raise Shape("two GitHub-hosted runners had the same name")
+        seen.add(name)
+        runners.append({"name": name, "platform": _text(item, "platform", "a GitHub-hosted runner", optional=True)})
     return sorted(runners, key=lambda r: r["name"])
 
 

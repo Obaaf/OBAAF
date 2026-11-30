@@ -52,7 +52,7 @@ PUBLIC_PATHS = [
 ]
 NEEDS_A_TOKEN = ["branch_protection", "environment_secrets", "repository_secrets", "organization_secrets",
                  "actions_permissions", "workflow_permissions", "fork_pull_requests", "actions_policies",
-                 "collaborators", "self_hosted_runners"]
+                 "collaborators", "self_hosted_runners", "hosted_runners"]
 
 
 def recording(name: str) -> list[dict]:
@@ -206,7 +206,7 @@ class ReadWithoutATokenTest(unittest.TestCase):
 
     def test_the_report_names_every_unread_setting_before_anything_it_read(self):
         text = report.to_text(self.snap)
-        self.assertLess(text.index("NOT READ: 11 of 16"), text.index("READ: 5 of 16"))
+        self.assertLess(text.index("NOT READ: 12 of 17"), text.index("READ: 5 of 17"))
         for key in NEEDS_A_TOKEN + ["ruleset_bypass_actors"]:
             self.assertIn(audit.BY_KEY[key].title, text)
         self.assertIn("No rule was applied to it", text)
@@ -341,7 +341,7 @@ class ReadWithAnAdministratorsTokenTest(unittest.TestCase):
 
     def test_every_request_carries_the_token_and_nothing_else_is_asked(self):
         self.assertEqual(self.transport.missing, [])
-        self.assertEqual(len(self.transport.seen), 23)
+        self.assertEqual(len(self.transport.seen), 24)
         for _, headers in self.transport.seen:
             self.assertEqual(headers["Authorization"], f"Bearer {TOKEN}")
 
@@ -1319,13 +1319,13 @@ class CommandLineTest(unittest.TestCase):
     def test_without_a_token_it_reports_and_exits_zero(self):
         code, out, err, transport = cli(recording("public-no-token"), "--repo", REPO)
         self.assertEqual((code, transport.missing), (0, []))
-        self.assertIn("NOT READ: 11 of 16", out)
+        self.assertIn("NOT READ: 12 of 17", out)
         self.assertNotIn("Using the token", err)
 
     def test_fail_on_unread(self):
         code, _, err, _ = cli(recording("public-no-token"), "--repo", REPO, "--fail-on-unread")
         self.assertEqual(code, 1)
-        self.assertIn("11 setting(s) were not read in full", err)
+        self.assertIn("12 setting(s) were not read in full", err)
         self.assertIn("ruleset_bypass_actors", err)
         code, _, err, _ = cli(recording("admin-token"), "--repo", REPO, "--fail-on-unread", env={"GH_TOKEN": TOKEN})
         self.assertEqual(code, 1)  # one ruleset's bypass list was not established
@@ -1336,7 +1336,7 @@ class CommandLineTest(unittest.TestCase):
         code, out, err, _ = cli(entries, "--repo", REPO)
         self.assertEqual(code, 1)
         self.assertIn("Nothing was audited", err)
-        self.assertIn("NOT READ: 16 of 16", out)
+        self.assertIn("NOT READ: 17 of 17", out)
 
     def test_the_token_comes_from_the_environment_and_is_never_printed(self):
         with TempDir() as tmp:
@@ -1397,7 +1397,7 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(json.loads(out)["format"], "obaaf-settings-audit/v0.1")
             code, out, _, _ = cli(recording("public-no-token"), "--repo", REPO, "-o", tmp / "sub" / "report.txt")
             self.assertEqual((code, out), (0, ""))
-            self.assertIn("NOT READ: 11 of 16", (tmp / "sub" / "report.txt").read_text())
+            self.assertIn("NOT READ: 12 of 17", (tmp / "sub" / "report.txt").read_text())
 
     def test_output_that_cannot_be_written_is_a_failure_with_a_message(self):
         with TempDir() as tmp:
@@ -1424,8 +1424,8 @@ class CommandLineTest(unittest.TestCase):
             self.assertIn("Nothing was asked of GitHub now", out)
             self.assertEqual(out.splitlines()[2:-1], live_out.splitlines()[2:-1])
             # Only a run that was just made can say what was sent. For a file it is what the file lists.
-            self.assertTrue(live_out.endswith("that do not apply. 23 requests sent, all GET.\n"))
-            self.assertTrue(out.endswith("that do not apply. The snapshot lists 23 requests.\n"))
+            self.assertTrue(live_out.endswith("that do not apply. 24 requests sent, all GET.\n"))
+            self.assertTrue(out.endswith("that do not apply. The snapshot lists 24 requests.\n"))
             code, _, err, _ = cli([], "--from-snapshot", tmp / "s.json", "--fail-on-unread")
             self.assertEqual(code, 1)
             code, _, err, _ = cli([], "--from-snapshot", tmp / "s.json", "--repo", "someone/else")
@@ -2046,7 +2046,7 @@ class DocumentedSettingsTest(unittest.TestCase):
         # wrote is still read; `snapshot.load` records it as not read there (flagship slice 2b.10).
         self.assertEqual(schema["properties"]["settings"]["required"],
                          [s.key for s in audit.SETTINGS if s.key not in snapshot_mod.ADDED_LATER])
-        self.assertEqual(snapshot_mod.ADDED_LATER, ("self_hosted_runners",))
+        self.assertEqual(snapshot_mod.ADDED_LATER, ("self_hosted_runners", "hosted_runners"))
         self.assertEqual(list(schema["properties"]["settings"]["properties"]), [s.key for s in audit.SETTINGS])
 
 

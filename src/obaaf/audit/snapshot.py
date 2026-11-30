@@ -19,12 +19,13 @@ MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024
 MAX_DEPTH = 40
 # The only settings that can fail to exist for a repository. Any other marked "not applicable" is a file
 # saying that something was looked at when it was not.
-MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets")
+MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets", "hosted_runners")
 # Settings added to the list after the format's first version, each with the slice that added it. A file an
 # earlier version wrote has no entry for one of them, and is still read: ``load`` records the setting as not read
 # (``not_recorded``), so that nothing built on the file can take "not in the file" for "nothing there". Any other
 # setting must be present. The reader always writes every setting.
-ADDED_LATER = ("self_hosted_runners",)   # flagship slice 2b.10
+ADDED_LATER = ("self_hosted_runners",   # flagship slice 2b.10
+               "hosted_runners")        # flagship slice 2d.47
 
 
 class SnapshotError(ValueError):

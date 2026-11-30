@@ -65,6 +65,9 @@ SHAPES: dict[str, tuple] = {
     # the ephemeral ones are left out of the comparison (``EPHEMERAL_LEFT_OUT``): a check that compared them
     # would fail on every run that met one. A runner whose `ephemeral` is not known is compared.
     "self_hosted_runners": ("list", "name", "self-hosted runner"),
+    # Each of the organisation's larger runners is a part, known by its name (flagship slice 2d.47): a runner added,
+    # removed or moved to another platform is drift.
+    "hosted_runners": ("list", "name", "larger runner"),
 }
 EPHEMERAL_LEFT_OUT = ("self_hosted_runners",)
 # Inside a part, a list of objects is matched element by element when every element carries these fields

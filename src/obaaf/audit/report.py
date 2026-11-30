@@ -279,6 +279,12 @@ def _describe(key: str, value, settings: dict, whole: bool = True) -> list[str]:
                 f"{kinds[r['ephemeral']]}): labels " + (_list([l["name"] for l in r["labels"]], 12) if r["labels"]
                                                         else "none")
                 for r in value]
+    if key == "hosted_runners":
+        if not value:
+            return ["the organisation lists none (larger runners shared from an enterprise are not taken to be in this "
+                    "list)" if whole else "no larger runner was read"]
+        return [f"{quoted(r['name'])} ({_token(r['platform'], 30) if r['platform'] else 'platform not given'})"
+                for r in value]
     if key == "collaborators":
         roles = ", ".join(f"{plain(n, 20)} {role}" for role, n in value["by_role"].items()
                           if n and role in ("admin", "maintain", "write", "triage", "read"))

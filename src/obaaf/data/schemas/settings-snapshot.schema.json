@@ -57,7 +57,8 @@
         "fork_pull_requests": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/fork_pull_requests"}}},
         "actions_policies": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/policy"}}}},
         "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}},
-        "self_hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner"}}}}
+        "self_hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner"}}}},
+        "hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/hosted_runner"}}}}
       }
     },
     "requests": {
@@ -370,6 +371,16 @@
             "properties": {"name": {"type": "string"}, "type": {"$ref": "#/$defs/text_or_null"}}
           }
         }
+      }
+    },
+    "hosted_runner": {
+      "description": "A GitHub-hosted larger runner of the repository's organisation (since flagship slice 2d.47). platform is null where GitHub did not give it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "platform"],
+      "properties": {
+        "name": {"type": "string"},
+        "platform": {"$ref": "#/$defs/text_or_null"}
       }
     },
     "problem": {
