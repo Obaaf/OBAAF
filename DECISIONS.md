@@ -177,6 +177,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-175 | OBAAF-SET-014 runs when the workflow files were not read (a registered runner, and a private repository that sends fork pull requests secrets or a write token, are findings whatever the files say); a runner list read only in part gives "at least" and speaks of the runners read; a snapshot file that names one thing twice is refused when it is read; drift keeps ephemeral runners out; it amends D-173 | Proposed |
 | D-176 | Under the requirement that actions be pinned to a commit, the settings audit takes no container image (`docker://` in any letter case) and no reference pinned only once space round it is trimmed to pass or to be refused: its file may not run and OBAAF-SET-015 is "cannot tell"; a reference not pinned once trimmed is refused; a `uses` with space round it, or another form the checker cannot place, makes its file one GitHub may not run under any setting | Proposed |
 | D-177 | When GitHub's answer for the Actions permissions does not say whether pinning is required, OBAAF-SET-006 to 008 take a file with an action not pinned, or a container image, as running and name it, and the files that call it, in what they assumed (not "cannot tell"); a step whose `uses` is empty or null makes its file one GitHub may not run; OBAAF-SET-011 lists a `uses` the checker cannot place once; a `uses` of only space or with a line break round it is said in words | Proposed |
+| D-178 | OBAAF-SET-007 gives "cannot tell", not a finding, where a workflow file could not be read; a finding on a requirement that names no app stands and says it holds only if nothing else reports the check | Proposed |
 
 ---
 
@@ -2366,3 +2367,20 @@ Proposed by scheduled run `oriole`.
 Proposed by scheduled run `jacamar`.
 
 **Status.** Proposed 2026-11-30 (slice 2b.13).
+
+### D-178 OBAAF-SET-007, files it could not read, and requirements that name no app
+
+**Decision.** From slice 2b.14 (#209 item 4), run `jacamar`. Where OBAAF-SET-007's deciding route would give a finding (a paths filter, activity types, or a trigger that never runs on a pull request's commit where no job's token may write checks) and no rival route makes it "cannot tell" already:
+
+- **A workflow file the audit could not read** makes the answer "cannot tell", naming up to three such files. A job there may report the check on a route with no filter, and `_api_reporters` does not see its token.
+- **A requirement that names no app** (every requirement of that name is from any app) leaves the finding standing, with a sentence saying it holds only if no other app, and no commit status, reports the check on those pull requests.
+
+**Reason.** The first is what OBAAF-SET-006 already does with unread files, and #209 item 4 found SET-007 weighing them as absent; the rule's separate "cannot tell" about unread files did not stop a finding about the check from standing beside it. The second is a judgment of what is likely. OBAAF-SET-006 says "cannot tell" for a requirement from any app that no job reports, since an outside service is then the likely source. Here a job of the files does report the check, so GitHub Actions is most likely its source, and a paths filter on the required check is one of the incidents the brief names. "Cannot tell" would hide that incident on every branch whose requirement was set without a source, which is common for classic protection. The finding says what it rests on, as a finding on a `$/` call says it holds only if GitHub runs such a call.
+
+**Limits.** Whether another app or a commit status reports the check is not read. A file the audit could not read may hold nothing relevant, so the "cannot tell" can be wider than needed; making the file readable settles it. #209 items 5 to 7 are not done.
+
+**Consequence.** `obaaf audit` (in no release): with a workflow file it could not read, an OBAAF-SET-007 finding becomes "cannot tell", so `--fail-on medium` can pass where it failed; `--fail-on-cannot-tell` already failed there. With a requirement from any app, the finding's message is longer. `obaaf check` is unchanged; this repository's and Expectrail's recorded audit reports are byte-identical.
+
+Proposed by scheduled run `jacamar`.
+
+**Status.** Proposed 2026-11-30 (slice 2b.14).

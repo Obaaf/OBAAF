@@ -4,6 +4,14 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### `OBAAF-SET-007` no longer rests a finding on files it could not read
+
+Slice 2b.14, #209 item 4; decision D-178, proposed. `OBAAF-SET-007` reports a required check that the job reporting it gives only on some pull requests (a paths filter, activity types) or on none, so the merge stays blocked.
+
+- **A workflow file the audit could not read** (not YAML, not UTF-8, too large) may hold a job that reports the check on the other pull requests, or a token that may write checks. Where such a file exists, the finding is now "cannot tell", naming up to three of the files, as `OBAAF-SET-006` already weighs them. A gate at `--fail-on medium` can pass where it failed, and `--fail-on-cannot-tell` fails as before, since the rule already said "cannot tell" about the unread files.
+- **A requirement that names no app** (`integration_id: null`, or a classic `contexts` entry) is met by a check or commit status of that name from any app. The finding stands, because a job of the files reports the check and GitHub Actions is most likely its source, and its message now says that it holds only if nothing else reports the check on those pull requests.
+- `obaaf check` is unchanged. This repository's and Expectrail's recorded audit reports are byte-identical.
+
 ### The settings audit says what it assumed when GitHub does not say whether pinning is required
 
 Slice 2b.13, #475 items 1 to 4; decision D-177, proposed. Four things the reviews of slice 2b.12 found.
