@@ -3710,7 +3710,7 @@ Over the passes the reviewer also ran a 1,102-script sweep of 15 spellings behin
 
 ## 2d.45: an outsider's text made into text with no line break before it is written
 
-Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` write to GITHUB_ENV whose outsider text goes only through a form that cannot give a line break (`${TITLE//[^a-zA-Z0-9._-]/}`, `${TITLE:+yes}`, `${#TITLE}`, bash's `printf %q`, or a variable set once from such forms), on the terms of 2d.41. One Opus 5.5 sub-agent that wrote none of it reviewed it in passes, running each way past in bash 5.2.21 with a temporary GITHUB_ENV and the checker on a workflow file, with only marker text (`MARKER_X=1`) as the second line.
+Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` write to GITHUB_ENV whose outsider text goes only through a form that cannot give a line break (`${TITLE//[^a-zA-Z0-9._-]/}`, `${TITLE:+yes}`, bash's `printf %q`, or a variable set once from such forms), on the terms of 2d.41. One Opus 5.5 sub-agent that wrote none of it reviewed it in passes, running each way past in bash 5.2.21 with a temporary GITHUB_ENV and the checker on a workflow file, with only marker text (`MARKER_X=1`) as the second line.
 
 | Pass | Head | Blocking | Found |
 | --- | --- | --- | --- |
@@ -3723,3 +3723,9 @@ Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` wr
 | 2 | `e5cc5e2e` | 4 | The first pass's eight kept. Got past: an index the mention reader could not read to its end before `:=` (`: "${SAFE[${#X[0]}]:=$TITLE}"`; D-167's reader the same with `${HEAD_REF[a[0]]:=$TITLE}`); assignments bash does not run while the lexer shows them at the top (`local` outside a function, a `case` arm with the pattern `fi)`, an assignment inside a here-document whose body bash continues after `x\`); compound commands on both sides of a pipeline (`{ ...; } \| { ...; }`, loops, `if`, subshells), whose long lines interleaved in 55 to 98 of 100 runs; `: $(( TITLE ))` beside the line, which ran the title's `a[$(...)]`. No finding added in 8,000 random scripts. The pass stopped before its write-up; the run reran its probes (`probe2_*.py`) for the bytes above. |
 
 **Fixed after pass 2**, each a test in `SecondReviewTest`: any index after `${NAME` is a mention (also in D-167's reader); `local` defines nothing; a free name needs a script whose openers and closers pair, with no subshell and no continued line beside a here-document; a line with a form of its own needs a script with no pipeline, no subshell (the lexer keeps neither `(` nor a `|` after `)`) and no arithmetic that names a variable.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 3 | `56e25645` | 2 | By a second sub-agent. Got past: a `-v` test given the title (`[[ -v $TITLE ]]`, `[[ -v "$TITLE" ]]`, `test -v`, `[ -v ]`) beside the line, where bash evaluates the index of the title `a[$(echo MARKER_X=1 >> "$GITHUB_ENV")]`; a shell given the title on its input (`bash <<< "$TITLE"`, `bash -s`, `sh`, a here-document), which runs it. Not blocking: `free_ok` searched the whole script once for each line (6,000 lines 14.1 s against 0.36 s); `${#TITLE}` named as a finding that goes, though it was never one; `rules.yaml` did not say a branch's name in `printf` is still reported. `coproc` beside a `%q` line is reported; `%#q` quotes a line feed in bash 5.2.21. |
+
+**Fixed after pass 3**, each a test in `ThirdReviewTest`: a `-v` or `-R` test of a word the checker cannot read, or a shell (`bash`, `sh`, `dash` and others, by name or path) given text on its input, makes no line with a form of its own vouched for; what may run beside the line is read once for the script; the documents are corrected.

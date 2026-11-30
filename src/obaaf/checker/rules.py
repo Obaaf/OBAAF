@@ -1797,7 +1797,17 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         arithmetic_commands or herestring_arithmetic or _loud_arithmetic(joined, numbers) or _loud_braces(joined)
         or "[[" in joined and any(w.text in _ARITHMETIC_TESTS for info in infos for w in info[0].words)
         or any((m := _ASSIGNMENT_RE.match(w.text)) and m.group(2) and not re.fullmatch(r"\[[0-9]*\]", m.group(2))
-               for info in infos for w in info[0].words if not w.redirect))
+               for info in infos for w in info[0].words if not w.redirect)
+        # The third review: `-v` and `-R` take a word as a variable's name, whose index bash evaluates
+        # (`[[ -v $TITLE ]]` with the title `a[$(...)]`, in `test` and `[` too).
+        or any(w.text in ("-v", "-R") and n + 1 < len(info[0].words) and info[0].words[n + 1].computed
+               for info in infos if info[1] in ("[[", "test", "[") for n, w in enumerate(info[0].words)))
+    # A shell given text on its standard input (`bash <<< "$TITLE"`, `sh <<EOF`) runs it as a script, as `bash -c`
+    # does (the third review); and what may run beside the line, read once for the whole script (`line_name`).
+    shell_input = free_forms and any(
+        info[1].lstrip("\x01") in ("bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "busybox") and info[0].stdin
+        for info in infos)
+    concurrent = free_forms and bool(_BACKGROUND_RE.search(script) or re.search(r"[<>]\(", script))
 
     def runs(command, parts) -> bool:
         return _runs_code(command, parts, numbers) or herestring_arithmetic and any(
@@ -2089,9 +2099,8 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         # same time (bash writes a line longer than 4,096 bytes in pieces, between which a write running beside it
         # may put its own; `{ ...; } | { ...; }` too), and with no arithmetic that names a variable (`: $(( TITLE ))`
         # runs `a[$(...)]` from the text, which the line would no longer stand for).
-        free_ok = free_forms and not (any(w.unquoted for w in words) or pipelines or subshell
-                                      or _BACKGROUND_RE.search(script)
-                                      or re.search(r"[<>]\(", script) or arithmetic_anywhere)
+        free_ok = free_forms and not (any(w.unquoted for w in words) or pipelines or subshell or concurrent
+                                      or arithmetic_anywhere or shell_input)
         for part in pieces[1::2]:
             if free_ok and (part == _QUOTED_PIECE or _free_form(part)):
                 continue

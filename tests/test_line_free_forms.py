@@ -418,6 +418,35 @@ class SecondReviewTest(unittest.TestCase):
         self.assertEqual(severities(workflow(f"{line}\nN=$((1 + 1))")), [])
 
 
+class ThirdReviewTest(unittest.TestCase):
+    """The third review's ways past `56e2564`, each run in bash 5.2.21 with the title shown, where bash wrote a line
+    `MARKER_X=1` and the checker gave no finding."""
+
+    LINE = 'echo "T=${TITLE//[^a-z]/}" >> "$GITHUB_ENV"'
+
+    def test_a_test_that_takes_the_text_for_a_name(self):
+        # Title `a[$(echo MARKER_X=1 >> "$GITHUB_ENV")]`: bash evaluates the index of the name `-v` is given.
+        for other in ("[[ -v $TITLE ]] || true", '[[ -v "$TITLE" ]] || true', 'test -v "$TITLE" || true',
+                      '[ -v "$TITLE" ] || true', '[[ -R $TITLE ]] || true'):
+            with self.subTest(other=other):
+                assert_kept(self, f"{other}\n{self.LINE}")
+        assert_kept(self, 'SAFE="${TITLE//[^a-z]/}"\n[[ -v "$TITLE" ]] || true\nprintf "SAFE=%q\\n" "$SAFE" >> "$GITHUB_ENV"')
+        self.assertEqual(severities(workflow(f"[[ -v GITHUB_SHA ]]\n{self.LINE}")), [])
+
+    def test_a_shell_given_the_text_on_its_input(self):
+        # Title `echo MARKER_X=1 >> "$GITHUB_ENV"`, run by the shell as its script.
+        for other in ('bash <<< "$TITLE"', 'bash -s <<< "$TITLE"', 'sh <<< "$TITLE"', 'bash <<EOF\n$TITLE\nEOF',
+                      '/bin/bash <<< "$TITLE"'):
+            with self.subTest(other=other):
+                assert_kept(self, f"{other}\n{self.LINE}")
+
+    def test_many_lines_cost_little(self):
+        script = "\n".join(f'echo "Q{n}=${{TITLE:+x}}" >> "$GITHUB_ENV"' for n in range(3000))
+        start = time.monotonic()
+        self.assertEqual(reader(script).state, "set")
+        self.assertLess(time.monotonic() - start, 10)
+
+
 def _bash():
     return shutil.which("bash")
 
