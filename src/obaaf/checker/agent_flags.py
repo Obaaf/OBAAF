@@ -834,6 +834,13 @@ def _read_program_args(words: list, ctx: _Context) -> None:
             if not ctx.weak:
                 for flag in ctx.flags:
                     ctx.reading.cannot_tell(flag, w.shown)
+            elif "=" in w.shown:
+                # Read weakly (2d.44), a warned option that takes a value, written out before `=` with a value the
+                # checker cannot read, is still "cannot tell" (`--permission-mode=$MODE`; the second review).
+                head = w.shown.split("=", 1)[0]
+                for flag in _table(ctx.flags)[0].get(head.casefold(), ()):
+                    if _takes_value(flag):
+                        ctx.reading.cannot_tell(flag, w.shown)
             known.append("\x00")                        # a word whose text is not known
             continue
         if w.brace:
@@ -1009,7 +1016,7 @@ _ARGUMENT_RUNNERS = frozenset({
     "watchexec", "entr", "nodemon", "concurrently", "npm-run-all", "npm-run-all2", "run-p", "run-s", "hyperfine",
     # found by 2d.44's review: development containers, sessions and sandboxes, and packages named otherwise
     "devcontainer", "@devcontainers/cli", "dbus-run-session", "gtimeout", "nsjail", "distrobox", "toolbox", "pkgx",
-    "dotenv-cli", "@dotenvx/dotenvx",
+    "dotenv-cli", "@dotenvx/dotenvx", "flatpak-spawn",
 })
 # Subcommands of a command on the data list above that run a command named among their arguments (`conda run -n e
 # claude ...`, `poetry run claude ...`, `gem exec ...`); `npm`, `pnpm`, `yarn` and `bun` give theirs to a package
@@ -1017,14 +1024,39 @@ _ARGUMENT_RUNNERS = frozenset({
 # script or program, as `python eval.py` does, and are read as any other command.
 _SUBCOMMAND_RUNS = {"conda": ("run",), "mamba": ("run",), "poetry": ("run",), "pipenv": ("run",), "hatch": ("run",),
                     "pdm": ("run",), "uv": ("run",), "gem": ("exec",)}
+# A script file by its extension (`eval.py`, `./run.sh`, `bench.ts`): what follows it is the script's arguments.
+_SCRIPT_FILE_RE = re.compile(r"[^/\s]\.(py|js|mjs|cjs|ts|mts|cts|sh|bash|zsh|rb|pl|php)\Z")
 # Ollama's subcommands that take a model's name and run no program (its `--help`): `qwen` and `gemini` there are models.
 _OLLAMA_DATA = frozenset({"pull", "push", "run", "create", "show", "cp", "rm", "list", "ls", "ps", "stop", "serve"})
 # An option before the program's name whose value is a command line (`--exec claude`, `--entrypoint claude`).
 _COMMAND_OPTION_RE = re.compile(r"--?(exec|execute|command|cmd|entrypoint|run|shell|wrapper)|-c")
 
 
+def _ollama_launch(rest: list, ctx: "_Context") -> None:
+    """`ollama launch TOOL [its options] -- WORDS`: Ollama starts the tool (`claude`, `codex`, `opencode`, `cline` ...)
+    with the words after `--`, which "are passed directly to Claude Code" (docs.ollama.com/integrations/claude-code,
+    read on 2026-11-30); its own options before `--` are Ollama's (`--model`, `--yes`, `--config`). A tool the checker
+    cannot name is "cannot tell" where the step names one (found by 2d.44's second review)."""
+    if not rest:
+        return
+    target = rest[0]
+    if target.computed:
+        ctx.cannot_tell("ollama launch " + target.shown)
+        return
+    if _base(target.text) not in ctx.programs:
+        return
+    if ctx.started is not None:
+        ctx.started.append(True)
+    after = next((k for k, w in enumerate(rest) if k and w.text == "--" and not w.computed), None)
+    if after is not None:
+        _read_program_args(rest[after + 1:], ctx)
+
+
 def _runs_arguments(name0: str, sub: str, texts: list, first: int) -> bool:
-    """Whether the command at `first` is known to run a command given among its arguments (flagship slice 2d.44)."""
+    """Whether the command at `first` is known to run a command given among its arguments (flagship slice 2d.44): by
+    its name or an absolute path, not a file of the repository that bears one's name (`./toolbox`)."""
+    if "/" in texts[first] and not texts[first].startswith("/"):
+        return False
     if name0 in _ARGUMENT_RUNNERS:
         return True
     if sub in _SUBCOMMAND_RUNS.get(name0, ()):
@@ -1055,14 +1087,13 @@ def _runner_target(name0: str, sub: str, texts: list, first: int) -> str | None:
 
 
 def _runner_names(word: str) -> set:
-    """The names a package runner's target goes by: the package without its version, and its base name
-    (`cross-env@7` is `cross-env`, `@dotenvx/dotenvx@1` is `@dotenvx/dotenvx` and `dotenvx`; found by 2d.44's review)."""
+    """The name a package runner's target goes by: the package without its version (`cross-env@7` is `cross-env`,
+    `@dotenvx/dotenvx@1` is `@dotenvx/dotenvx`; found by 2d.44's review). A scoped package goes by its full name only,
+    so that `@acme/toolbox` is not `toolbox` (the second review)."""
     if word.startswith("@") and "/" in word:
         scope, rest = word.split("/", 1)
-        package = scope + "/" + _VERSION_SUFFIX_RE.sub("", rest)
-    else:
-        package = _VERSION_SUFFIX_RE.sub("", word)
-    return {package, _base(package)}
+        return {scope + "/" + _VERSION_SUFFIX_RE.sub("", rest)}
+    return {_VERSION_SUFFIX_RE.sub("", word)}
 
 
 def _option_word(word: Word) -> bool:
@@ -1242,6 +1273,9 @@ def _read_command(command: Command, ctx: _Context) -> None:
             return
     if name0 == "ollama" and sub in _OLLAMA_DATA:
         return                      # a model's name, not a program (`ollama pull qwen --insecure`; 2d.44's review)
+    if name0 == "ollama" and sub == "launch":
+        _ollama_launch(_arguments(words[first + 2:]), ctx)
+        return
     # uv takes its global options before and between its subcommand's words (`uv -q tool run`), so a `run`
     # among its next words is enough (found by 2d.5c2b's second review).
     uv_runs = name0 == "uv" and "run" in texts[first + 1:first + 12]
@@ -1303,11 +1337,17 @@ def _read_command(command: Command, ctx: _Context) -> None:
                 "npx", "bunx", "pnpx", "env") or _INTERPRETER_RE.fullmatch(name) or _names_package_path(
                 w.text, ctx.packages)) and _start(words, bases, j, ctx, command, runs_input):
             return
-        if j > scope and _INTERPRETER_RE.fullmatch(name) and _interpreter_word(w):
-            # An interpreter that runs a script or a module (its own code, if any, was read by `_start`): what follows
-            # is its arguments.
-            scope, runs_arguments = j, False
-            module, script = _module_at(name, words, j), _script_at(name, words, j)
+        if j > scope and not (j - 1 > scope and _option_word(words[j - 1])):
+            if _INTERPRETER_RE.fullmatch(name) and _interpreter_word(w):
+                # An interpreter that runs a script or a module (its own code, if any, was read by `_start`): what
+                # follows is its arguments. Not an option's value (`docker run --user node img claude ...`, found by
+                # the second review).
+                scope, runs_arguments = j, False
+                module, script = _module_at(name, words, j), _script_at(name, words, j)
+            elif _SCRIPT_FILE_RE.search(w.text) and name not in ctx.programs:
+                # A script file a runner runs (`uv run eval.py ...`, `ssh host ./eval.sh ...`): what follows is its
+                # arguments (the second review).
+                scope, runs_arguments, module, script = j, False, None, None
         if (" " in w.text or "\n" in w.text) and mentions(w.text, ctx.programs, ctx.packages):
             _read_nested(w.text, ctx, prose=True)
 

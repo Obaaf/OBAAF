@@ -780,8 +780,9 @@ _RUNNERS = {
     "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-t", "--class", "--classdata", "--pid", "--pgid", "--uid"},
     "nohup": set(), "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
-    "xargs": {"-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E", "--max-args", "--replace", "--delimiter", "--max-procs",
-              "--max-lines", "--arg-file", "--eof", "--max-chars", "--process-slot-var"},
+    # GNU xargs takes `--replace`, `--max-lines` and `--eof` with an attached value only (`--replace=X`).
+    "xargs": {"-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E", "--max-args", "--delimiter", "--max-procs",
+              "--arg-file", "--max-chars", "--process-slot-var"},
     "time": {"-f", "-o", "--format", "--output"}, "command": set(), "builtin": set(), "exec": {"-a"}, "chronic": set(), "unbuffer": set(),
     "runuser": {"-u", "-g", "-G", "--user", "--group", "--supp-group", "-w", "--whitelist-environment"},
     "setsid": set(), "flock": {"-w", "-E", "--timeout", "--wait", "--conflict-exit-code"},

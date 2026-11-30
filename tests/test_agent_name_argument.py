@@ -263,6 +263,85 @@ class FirstReviewTest(Expect):
         ])
 
 
+class SecondReviewTest(Expect):
+    """What the second review of slice 2d.44 found, each a case."""
+
+    def test_an_interpreter_s_name_as_an_option_s_value_starts_nothing(self):
+        # Blocking 1: each real run was "cannot tell" on the base and nothing on the second head.
+        self.expect([
+            ("docker run --rm --user node img claude $F", "cannot"),
+            ("docker run --rm -u node -v $PWD:/w img claude -p \"$P\" $F", "cannot"),
+            ("podman run --user node img claude $F", "cannot"),
+            ("docker compose exec -u node app claude $F", "cannot"),
+            ("kubectl exec -it pod -c node -- claude $F", "cannot"),
+            ("kubectl exec pod -c python -- claude $F", "cannot"),
+            ("ssh -l node host claude $F", "cannot"),
+            ("docker run --name python img claude $F", "cannot"),
+            # And the false findings it brought back are gone again.
+            ("python bench.py --language python --model qwen -y", "none"),
+            ("python eval.py --interpreter python3 --agent openhands --headless", "none"),
+            ("python bench.py --lang python --agent claude $F", "none"),
+            ("./run_eval.sh --runtime node --agent claude $F", "none"),
+            ("./bench --lang ruby --model gemini -y", "none"),
+            ("./x --executor perl --agent openhands $X", "none"),
+        ])
+
+    def test_a_script_file_a_runner_runs(self):
+        # Blocking 2, for a target written as a script file.
+        self.expect([
+            ("uv run eval.py --model qwen -y", "none"),
+            ("ssh host ./eval.sh --model qwen -y", "none"),
+            ("docker run img ./eval.sh --agent claude $F", "none"),
+            ("npx cross-env CI=1 tsx eval.ts --agent claude $F", "none"),
+            ("docker run --env-file ./x.sh img claude $F", "cannot"),
+            ("uv run ./node_modules/.bin/claude $F", "cannot"),
+        ])
+
+    def test_the_equals_form_and_a_runner_s_name_as_a_file_of_the_repository(self):
+        self.expect([
+            ("mywrap claude --permission-mode=$MODE", "cannot"),
+            ("mywrap gemini --approval-mode=$M", "cannot"),
+            ("./toolbox eval --agent claude $F", "none"),
+            ("npx @foo/toolbox eval --agent claude $F", "none"),
+            ("toolbox run claude $F", "cannot"),
+            ("flatpak-spawn --host claude $F", "cannot"),
+            ("xargs -P 4 --max-lines claude -p x $F < list", "cannot"),
+        ])
+
+    def test_ollama_launch_passes_the_words_after_two_dashes_to_the_tool(self):
+        # docs.ollama.com/integrations/claude-code (read on 2026-11-30): "Arguments after `--` are passed directly to
+        # Claude Code."
+        self.expect([
+            (f"ollama launch claude --model gemma4:cloud --yes -- -p x {D}", "hit"),
+            ("ollama launch claude --model qwen3.5 -- -p x $F", "cannot"),
+            ("ollama launch claude --model qwen3.5", "none"),
+            # A tool the checker cannot name is "cannot tell" only where the step names one, as for any command.
+            ("ollama launch $TOOL -- -p x", "none"),
+            ("ollama launch $TOOL -- -p x; claude --version", "cannot"),
+        ])
+
+
+class SharedReaderTest(unittest.TestCase):
+    """`workflow._RUNNERS` reads the wrappers' long options, for every rule that uses `_command_positions`."""
+
+    def test_a_checkout_behind_a_wrapper_with_a_long_option_is_reported(self):
+        from obaaf.checker.workflow import _command_positions
+        for words, at in [("sudo --user runner git fetch x", 3), ("flock --timeout 60 /tmp/l git checkout x", 4),
+                          ("runuser --user b -- git checkout x", 4), ("ionice --class 3 git fetch x", 3),
+                          ("stdbuf --output L git fetch x", 3), ("xargs --replace git fetch x", 2),
+                          ("xargs --max-procs 4 git fetch x", 3)]:
+            with self.subTest(words=words):
+                self.assertEqual(max(_command_positions(words.split())), at)
+        text = ("on: pull_request_target\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - run: sudo --user runner git fetch origin pull/${{ github.event.number }}/head:pr\n")
+        with TempDir() as tmp:
+            root = tmp / "repo"
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "w.yml").write_text(text, encoding="utf-8")
+            rules = {f.rule for f in checker.check(root).findings}
+        self.assertIn("OBAAF-GHA-002", rules)
+
+
 class RunsProgramTest(unittest.TestCase):
     """`runs_program` (D-164) follows the same reading: a value that names the tool only as another command's
     option's value does not count as the step naming it."""
