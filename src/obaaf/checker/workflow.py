@@ -772,12 +772,21 @@ _COMMAND_STARTS = frozenset({"|", "|&", "(", ")", "{", "!", "then", "do", "else"
 # Commands that run the command after them, with the options of theirs that take a value as the next word;
 # for `timeout`, the duration is a word of its own too (`sudo -u runner git ...`, `timeout 300 git ...`).
 _RUNNERS = {
-    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T"}, "doas": {"-u", "-C"},
+    # The long forms of each option that takes a value, from each tool's manual (flagship slice 2d.44, from its review:
+    # `sudo --user runner claude ...` took `runner` for the command).
+    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T", "--user", "--group", "--close-from",
+             "--host", "--prompt", "--role", "--type", "--other-user", "--chdir", "--chroot", "--command-timeout"},
+    "doas": {"-u", "-C"},
     "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
-    "nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-t"}, "nohup": set(), "stdbuf": {"-i", "-o", "-e"},
-    "xargs": {"-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E", "--max-args", "--replace", "--delimiter"},
+    "nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-t", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+    "nohup": set(), "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    # GNU xargs takes `--replace`, `--max-lines` and `--eof` with an attached value only (`--replace=X`).
+    "xargs": {"-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E", "--max-args", "--delimiter", "--max-procs",
+              "--arg-file", "--max-chars", "--process-slot-var"},
     "time": {"-f", "-o", "--format", "--output"}, "command": set(), "builtin": set(), "exec": {"-a"}, "chronic": set(), "unbuffer": set(),
-    "runuser": {"-u", "-g"}, "setsid": set(), "flock": {"-w", "-E"}, "retry": {"-t", "--times", "-d", "--delay"},
+    "runuser": {"-u", "-g", "-G", "--user", "--group", "--supp-group", "-w", "--whitelist-environment"},
+    "setsid": set(), "flock": {"-w", "-E", "--timeout", "--wait", "--conflict-exit-code"},
+    "retry": {"-t", "--times", "-d", "--delay"},
 }
 # Runners whose first word after their options is theirs, not the command's: a duration or a count
 # (`timeout 300`, `retry 3`), or a lock file (`flock /tmp/x.lock`).
