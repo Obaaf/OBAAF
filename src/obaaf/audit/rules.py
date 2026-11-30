@@ -63,6 +63,10 @@ class Rule:
     description: str
     fix: str
     files: bool = True       # whether it reads the workflow files at all
+    # Whether it still runs when the workflow files were not read, and says itself what that leaves unknown
+    # (flagship slice 2b.11, #470 item 3): OBAAF-SET-014, for which a runner registered to the repository, or what a
+    # private repository sends to fork pull requests, is a finding whatever the files say.
+    runs_without_files: bool = False
     # Why a finding of this rule matters, in one sentence of at most 160 characters (WHY_MAX), as for the
     # rules of `obaaf check` (flagship slice 3.2c, from #202). It must hold for every kind of finding the rule
     # gives, with "may" where a kind does not show the consequence; it is required, so a rule cannot be
@@ -259,6 +263,7 @@ RULES: tuple[Rule, ...] = (
          "self-hosted runner and remove the self-hosted runners registered to the repository (moving the jobs "
          "alone is not enough: a fork's workflow can still name a runner that is there). In a private "
          "repository, do not send secrets or write tokens to fork pull requests.",
+         runs_without_files=True,
          why="Code in a fork's pull request may run on the repository's self-hosted runner, which may keep state, "
              "or with its secrets or a write token."),
     Rule("OBAAF-SET-015", "Pinning actions to a commit: the setting and the workflows disagree", "medium",
@@ -2863,8 +2868,10 @@ def rule_014(run: _Run) -> None:
                    + ("(whose need approval first)" if public else "(and what it is sent)") + " is not known",
                    "fork_pull_requests")
         return
+    files_read = run.usage["read"]
     if public:
-        run.compared = "the approval rule for fork pull requests, and the runners the jobs name"
+        run.compared = ("the approval rule for fork pull requests, and the runners the jobs name" if files_read else
+                        "the approval rule for fork pull requests (the workflow files were not read)")
         policy = value["approval_policy"]
         if policy == "all_external_contributors":
             return
@@ -2878,7 +2885,6 @@ def rule_014(run: _Run) -> None:
         # A runner the list names is there even when the list was read only in part; an empty list says "none"
         # only when it was read in full.
         registered = runners if runners is not None and (whole or runners) else None
-        partly = "" if whole else " The list of the repository's runners was read only in part."
         if hosted_here:
             file, job = hosted_here[0]
             run.finding("fork pull requests on self-hosted runners", "high",
@@ -2887,19 +2893,24 @@ def rule_014(run: _Run) -> None:
                         f"workflows run is required only for {_q(policy)}. Anyone else can run their code on that "
                         "machine by opening a pull request: a fork's pull request runs its own copy of the "
                         "workflow files and can name the runner, whatever the jobs here say."
-                        + _registered_text(registered) + (partly if registered else ""))
+                        + _registered_text(registered, whole))
             return
+        # Without the workflow files a registered runner is still a finding: a fork's workflow names it, not
+        # these files (#470 item 3). Read only in part, the list shows at least what it names (#470 item 4).
+        names_none = ("No job here names one" if files_read else
+                      "The workflow files were not read, so whether a job here names one is not known")
         if registered:
             run.finding("fork pull requests on self-hosted runners", "high",
-                        f"{_do(len(registered), 'self-hosted runner', 'is', 'are')} registered to the repository, "
-                        f"and approval before a fork's workflows run is required only for {_q(policy)}. No job "
-                        "here names one, and that does not matter: a fork's pull request runs its own copy of the "
+                        ("" if whole else "At least ")
+                        + f"{_do(len(registered), 'self-hosted runner', 'is', 'are')} registered to the repository, "
+                        f"and approval before a fork's workflows run is required only for {_q(policy)}. "
+                        f"{names_none}, and that does not matter: a fork's pull request runs its own copy of the "
                         "workflow files and can name a runner's labels, so anyone else can run their code on it "
-                        "by opening a pull request." + _registered_text(registered) + partly)
+                        "by opening a pull request." + _registered_text(registered, whole))
             return
         stranger = (f"Approval before a fork's workflows run is required only for {_q(policy)}. A fork's pull "
                     "request runs its own copy of the workflow files, so it can ask for any runner label, and if "
-                    "the repository has a self-hosted runner, strangers' code can run there. No job here names one")
+                    f"the repository has a self-hosted runner, strangers' code can run there. {names_none}")
         if registered is not None:
             elsewhere = ("" if repository["owner_type"] == "User" else
                          "a runner of the organisation that a runner group lets this repository use, ")
@@ -2926,20 +2937,30 @@ def rule_014(run: _Run) -> None:
                     "whatever the jobs here do.")
 
 
-def _registered_text(registered) -> str:
+def _registered_text(registered, whole: bool = True) -> str:
     """What the list of the repository's own runners adds to a finding of OBAAF-SET-014: which of them are not
-    ephemeral, and so may keep what one job leaves for the next. Nothing when the list was not read in full."""
+    ephemeral, and so may keep what one job leaves for the next. Nothing when the list was not read at all. When it
+    was read only in part, every sentence is about the runners read, and says so (#470 item 4): a runner the list
+    did not show may be another."""
     if not registered:
         return "" if registered is None else " None is registered to the repository itself."
     kept = [r for r in registered if r["ephemeral"] is not True]
+    unknown = [r for r in kept if r["ephemeral"] is None]
+    unsaid = (" (GitHub did not say whether " + ("it is" if len(unknown) == 1 else f"{len(unknown)} of them are")
+              + " ephemeral)" if unknown else "")
+    if not whole:
+        lead = " The list of the repository's runners was read only in part. "
+        if not kept:
+            return (lead + f"Of those read, the {_n(len(registered), 'runner')} "
+                    f"{'is' if len(registered) == 1 else 'are'} ephemeral and take one job each; a runner not read "
+                    "may not be.")
+        return (lead + "Of those read, these are not known to be ephemeral, so able to keep what one job leaves for "
+                f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
     if not kept:
         return (f" The {_n(len(registered), 'runner')} registered to the repository "
                 f"{'is' if len(registered) == 1 else 'are'} ephemeral: each takes one job.")
-    unknown = [r for r in kept if r["ephemeral"] is None]
     return (f" Registered to the repository and not known to be ephemeral, so able to keep what one job leaves for "
-            f"the next: {_names([_q(r['name'], 60) for r in kept])}"
-            + (" (GitHub did not say whether " + ("it is" if len(unknown) == 1 else f"{len(unknown)} of them are")
-               + " ephemeral)" if unknown else "") + ".")
+            f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
 
 
 def rule_015(run: _Run) -> None:
@@ -3010,7 +3031,7 @@ def evaluate(snapshot: dict, usage: dict) -> dict:
         if not repository_read:
             run.cannot_tell("the repository", "The repository itself was not read, so no setting was.",
                             ["repository"])
-        elif rule.files and not usage["read"]:
+        elif rule.files and not usage["read"] and not rule.runs_without_files:
             run.cannot_tell("the workflow files",
                             f"The workflow files were not read ({plain(usage['reason'], 200)}), and this rule "
                             f"compares settings with {rule.compares}.")

@@ -111,7 +111,27 @@ def problems(snapshot: object) -> list[str]:
         found.append(f"{where}: does not match the snapshot format ({plain(err.validator, 30)})")
         if len(found) == 20:
             break
+    if not found:
+        found = [f"settings/{key}/value: {why}" for key, why in sorted(repeated(snapshot).items())]
     return found
+
+
+def repeated(snapshot: dict) -> dict[str, str]:
+    """The settings whose value names one thing twice (two runners with one name, a ruleset id given twice), each
+    with why; ``snapshot`` must already match the schema. The reader refuses such an answer from GitHub and drift
+    refuses such a file, so a file read for the rules must be refused too (flagship slice 2b.11, #470 item 3): a
+    reviewer reads one entry, and a rule would count two."""
+    from obaaf.audit.drift import SHAPES, DriftError, parts  # imported here: drift is not needed to write a file
+
+    out: dict[str, str] = {}
+    for key, entry in snapshot["settings"].items():
+        if entry.get("status") not in ("read", "partial") or SHAPES[key][0] not in ("list", "names"):
+            continue
+        try:
+            parts(key, entry["value"])
+        except DriftError as exc:
+            out[key] = str(exc)
+    return out
 
 
 def _validator():
@@ -140,6 +160,10 @@ def settle(snapshot: dict) -> dict:
         snapshot["settings"][key] = {
             "status": "unread", "reason_code": "unexpected", "needs": BY_KEY[key].needs,
             "reason": f"the answer held a value outside what the snapshot format allows: {where}"}
+    for key, why in sorted(repeated(snapshot).items()):
+        snapshot["settings"][key] = {
+            "status": "unread", "reason_code": "unexpected", "needs": BY_KEY[key].needs,
+            "reason": f"the answer named one thing twice: {why}"}
     found = problems(snapshot)
     if found:
         raise ReaderFault("the reader built a snapshot that is not in the snapshot format: " + "; ".join(found[:3]))

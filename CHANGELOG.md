@@ -4,6 +4,16 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The settings audit's runner limits: `OBAAF-SET-014` without the workflow files, lists read in part, and files that name one thing twice
+
+Slice 2b.11, #470 items 3 and 4; decision D-175, proposed. Slice 2b.10 (D-173) stated three limits; this lifts two and says why the third stays.
+
+- **`OBAAF-SET-014` runs when the workflow files were not read.** It was "cannot tell" there, like every rule that compares settings with the files, though a fork's pull request runs its own copy of them: a runner registered to the repository, or a private repository sending fork pull requests secrets or a write token, is a finding whatever they say. Now both are high without the files, and the message says that whether a job here names a self-hosted runner is not known. The other eleven rules that compare with the files are unchanged. The report's line about unread files is worked out from the rules and now names eleven rules and `OBAAF-SET-014`.
+- **A runner list read only in part** gives a finding that begins "At least", and its sentences about which runners are ephemeral are about the runners read. A list read in full gives the same text as before.
+- **A snapshot file that names one thing twice is refused** when it is read (exit 2): two runners or two larger runners with one name, a ruleset id, an environment or a secret's name given twice. The reader refuses such an answer from GitHub (or, where it did not check, records the setting as not read), and drift refused such a file; `--from-snapshot` and `obaaf check --settings` read it. With `--settings`, an environment listed twice made OBAAF-GHA-005's environment control "cannot tell"; now the file is refused.
+- **Not changed: drift and ephemeral runners.** A part made of the ephemeral runners present, or their labels, would change with whatever jobs were running at the moment of each read, so a drift check on it would fail at random. Ephemeral runners stay out of drift; `OBAAF-SET-014` reports registered runners, ephemeral or not, on every run.
+- Same output, byte for byte, on this repository and on the recorded Expectrail snapshot with the workflow files read (text, JSON, exit status). With no workflow files, only the unread-files line and `OBAAF-SET-014`'s "cannot tell" text change on those snapshots.
+
 ### `obaaf check --settings` clears OBAAF-GHA-013 for a larger runner, and confirms it for a registered one
 
 Slice 2d.47, #470 item 1 (the checker's half of #456 item 4); decision D-174, proposed. A pull-request or agent job on labels that are not GitHub's standard ones (`runs-on: ubuntu-24.04-16core`) got a medium OBAAF-GHA-013 finding an adopter could only accept, even when the label is one of the organisation's own GitHub-hosted larger runners.

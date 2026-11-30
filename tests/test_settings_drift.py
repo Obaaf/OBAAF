@@ -637,7 +637,9 @@ class CommittedFileTest(unittest.TestCase):
         doubled["settings"]["environments"]["value"].append(copy.deepcopy(env(doubled, "release")))
         code, _, err = self.run_files(snap, doubled)
         self.assertEqual(code, 2)
-        self.assertIn("the snapshot", err)
+        # Since slice 2b.11 the file is refused when it is read, before drift compares it, as it is for the rules.
+        self.assertIn("not a usable settings snapshot", err)
+        self.assertIn('two entries have the name "release"', err)
         self.assertIn("live.json", err)
         self.assertNotIn("expected snapshot", err)
 
