@@ -4,6 +4,14 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### An agent's name among another command's arguments no longer makes an evaluation script a finding
+
+Slice 2d.44, #264; decision D-170, proposed. OBAAF-GHA-026 read an agent program's name wherever it stood among the arguments of a command not on its data list, so every evaluation script that named a tool was a finding: `ollama run qwen $PROMPT`, `python eval.py --agent openhands $ARGS` and `python bench.py --model gemini $EXTRA` were medium "cannot tell", and `python eval.py --model qwen -y` and `python eval.py --agent openhands --headless` high.
+
+- **Now:** among the arguments of a command not known to run them (an unknown command or repository script, an interpreter running a script file, `npm run`, `go run`), the name is read only for a warned option written after it (`./run-agent.sh claude --dangerously-skip-permissions` stays high), and not where it is the value of the option before it. A heredoc or a pipe into a script file is its input, not code (`git diff | python review.py --provider claude` is no longer "cannot tell").
+- **Read as before:** runners the checker lists (`ssh`, `tmux`, `docker run`, `kubectl exec`, `cross-env`, `xvfb-run`, `strace`, `op run`, `aws-vault exec`, `nix develop -c`, `mise exec`, `conda run`, `poetry run` and others), an option named for a command (`--exec`, `--command`, `-c`), `python -m`, and a quoted command line given to any command.
+- **A gate can go green.** A baseline entry for such a finding no longer matches. No longer reported, and stated in D-170: an unknown wrapper given the name and words the checker cannot read (`mywrap claude $F`), and the name as an option's value (`python harness.py --tool claude --dangerously-skip-permissions`).
+
 ### OBAAF-GHA-028 reads tracing, traps and aliases as bash runs them, and a redirected group's commands that run code
 
 Slice 2d.43, #461; decision D-169, proposed. OBAAF-GHA-028 vouches for nothing in a script that turns tracing on, sets a trap or defines an alias (D-154), because tracing prints every command's expanded words to stderr. It read those in the raw text only, so a quote inside the name or the option got past it, and a group redirected to GITHUB_ENV that sent stderr there could carry an outsider's text, line break and all.
