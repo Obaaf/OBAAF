@@ -20,6 +20,11 @@ MAX_DEPTH = 40
 # The only settings that can fail to exist for a repository. Any other marked "not applicable" is a file
 # saying that something was looked at when it was not.
 MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets")
+# Settings added to the list after the format's first version, each with the slice that added it. A file an
+# earlier version wrote has no entry for one of them, and is still read: ``load`` records the setting as not read
+# (``not_recorded``), so that nothing built on the file can take "not in the file" for "nothing there". Any other
+# setting must be present. The reader always writes every setting.
+ADDED_LATER = ("self_hosted_runners",)   # flagship slice 2b.10
 
 
 class SnapshotError(ValueError):
@@ -89,12 +94,12 @@ def problems(snapshot: object) -> list[str]:
     if isinstance(settings, dict):
         # Every setting this version knows must be present. A missing entry would read as "nothing to
         # report", which is exactly what a snapshot must never let "not read" turn into.
-        missing = [key for key in known if key not in settings]
+        missing = [key for key in known if key not in settings and key not in ADDED_LATER]
         extra = sorted(plain(key, 40) for key in settings if key not in known)
         if missing or extra:
             return (["no entry for: " + ", ".join(missing)] if missing else []) + (
                 ["entries this version does not know: " + ", ".join(extra[:10])] if extra else [])
-        wrong = [key for key in known if isinstance(settings[key], dict)
+        wrong = [key for key in known if isinstance(settings.get(key), dict)
                  and settings[key].get("status") == "not_applicable" and key not in MAY_NOT_APPLY]
         if wrong:
             return ["marked as not applicable, which these settings cannot be: " + ", ".join(wrong)]
@@ -159,4 +164,18 @@ def load(path: str | Path) -> dict:
     found = problems(data)
     if found:
         raise SnapshotError("the file is not a usable settings snapshot: " + "; ".join(found[:5]))
+    return with_added_settings(data)
+
+
+def with_added_settings(data: dict) -> dict:
+    """``data`` with every setting of :data:`ADDED_LATER` it lacks recorded as not read, in the order of
+    :data:`SETTINGS`. The file was written by a version that did not read it."""
+    if all(key in data["settings"] for key in ADDED_LATER):
+        return data
+    from obaaf.audit.settings import REASONS
+
+    settings = data["settings"]
+    data["settings"] = {s.key: settings[s.key] if s.key in settings else {
+        "status": "unread", "reason_code": "not_recorded", "reason": REASONS["not_recorded"], "needs": s.needs}
+        for s in SETTINGS}
     return data

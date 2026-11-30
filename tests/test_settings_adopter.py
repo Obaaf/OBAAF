@@ -73,6 +73,11 @@ class TheRecordIsGitHubsAnswersTest(unittest.TestCase):
         for env in envs["value"]:
             self.assertIsNone(env.pop(settings_mod.CUSTOM_RULES))
         again["settings"]["environments"] = {"status": "read", "value": envs["value"]}
+        # Since slice 2b.10 the reader also lists the repository's own self-hosted runners, which needs a token:
+        # it is not asked for here (no request is added), and it is the one setting the committed file predates,
+        # which `snapshot.load` records as not read. Both are taken out, after saying so, and the rest compared.
+        self.assertEqual(again["settings"].pop("self_hosted_runners")["reason_code"], "no_token")
+        self.assertEqual(snap["settings"].pop("self_hosted_runners")["reason_code"], "not_recorded")
         self.assertEqual(again["settings"], snap["settings"])
         self.assertEqual(again["branches"], snap["branches"])
         self.assertEqual([r for r in again["requests"] if r not in custom], snap["requests"])
@@ -92,6 +97,11 @@ class WhatThePageSaysTest(unittest.TestCase):
 
     def page_block(self) -> str:
         return self.page.split("```text\nREAD: 5 of 15\n")[1].split("```")[0]
+
+    # Since slice 2b.10 the audit knows 16 settings, and a report made from this snapshot says "of 16" where the
+    # record says "of 15". The setting added, the repository's own self-hosted runners, is not read in it, so
+    # the lines under READ are the same.
+    NOW_READ = "READ: 5 of 16\n"
 
     def test_the_read_block_is_the_reports_own_but_for_the_quotes_added_since(self):
         # The block is the report as the development version printed it on 2026-11-13, and the page keeps it
@@ -113,7 +123,7 @@ class WhatThePageSaysTest(unittest.TestCase):
         predates = "; custom deployment protection rules: not read (this snapshot predates them)"
         usage = workflows.not_read("not part of this test")
         text = report.to_text(self.snap, assessment=rules.evaluate(self.snap, usage), usage=usage)
-        now = text.split("READ: 5 of 15\n")[1].split("\n\n")[0]
+        now = text.split(self.NOW_READ)[1].split("\n\n")[0]
         self.assertEqual(now.count(predates), 3)
         self.assertEqual(self.page_block().rstrip("\n"),
                          "\n".join(as_then(line.replace(predates, "")) for line in now.splitlines()))
@@ -122,13 +132,18 @@ class WhatThePageSaysTest(unittest.TestCase):
         # The current report quotes the names the block prints bare; the page must say so (issue #125).
         usage = workflows.not_read("not part of this test")
         text = report.to_text(self.snap, assessment=rules.evaluate(self.snap, usage), usage=usage)
-        now = text.split("READ: 5 of 15\n")[1].split("\n\n")[0]
+        now = text.split(self.NOW_READ)[1].split("\n\n")[0]
         self.assertNotEqual(now.rstrip("\n"), self.page_block().rstrip("\n"))
         self.assertIn('required_status_checks ("test", "obaaf-audit",', now)
         self.assertIn("Since slice 2b.8 the report prints each name in such a list in double quotes", self.page)
 
     def test_the_unread_settings_are_the_ten_the_page_names(self):
+        # Since slice 2b.10 an eleventh, the repository's own self-hosted runners, is not in the snapshot, which
+        # predates it; the record names the ten it had then.
         unread = report.unread_keys(self.snap)
+        self.assertEqual(unread[-1], "self_hosted_runners")
+        self.assertEqual(self.snap["settings"]["self_hosted_runners"]["reason_code"], "not_recorded")
+        unread = unread[:-1]
         self.assertEqual(sorted(unread), sorted([
             "ruleset_bypass_actors", "branch_protection", "environment_secrets", "repository_secrets",
             "organization_secrets", "actions_permissions", "workflow_permissions", "fork_pull_requests",
@@ -143,7 +158,7 @@ class WhatThePageSaysTest(unittest.TestCase):
         for title in (titles[k] for k in unread):
             usage = workflows.not_read("not part of this test")
             self.assertIn(title, report.to_text(self.snap, assessment=rules.evaluate(self.snap, usage), usage=usage)
-                          .split("NOT READ: 10 of 15.")[1].split("READ: 5 of 15")[0])
+                          .split("NOT READ: 11 of 16.")[1].split("READ: 5 of 16")[0])
         self.assertIn("**10 of the 15 settings were not read**", self.page)
 
     def test_the_rules_that_read_settings_only_answer_as_the_page_says(self):

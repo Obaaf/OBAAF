@@ -270,6 +270,15 @@ def _describe(key: str, value, settings: dict, whole: bool = True) -> list[str]:
                 f"{_workflow_paths(p['conditions'])}: "
                 + ("; ".join(_policy_rule_text(r) for r in p["rules"]) or "no rules")
                 for p in value]
+    if key == "self_hosted_runners":
+        if not value:
+            return ["none is registered to the repository (runners of the organisation and larger runners are not "
+                    "in this list, and runners registered for one job may not be)" if whole else "no runner was read"]
+        kinds = {True: "ephemeral", False: "not ephemeral", None: "not said whether ephemeral"}
+        return [f"{quoted(r['name'])} ({_token(r['os'], 20) if r['os'] else 'system not given'}, "
+                f"{kinds[r['ephemeral']]}): labels " + (_list([l["name"] for l in r["labels"]], 12) if r["labels"]
+                                                        else "none")
+                for r in value]
     if key == "collaborators":
         roles = ", ".join(f"{plain(n, 20)} {role}" for role, n in value["by_role"].items()
                           if n and role in ("admin", "maintain", "write", "triage", "read"))

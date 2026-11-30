@@ -1,7 +1,7 @@
 {
   "format": "obaaf-api-recording/v0.1",
   "api": "https://api.github.com",
-  "note": "Written by hand from the example responses in GitHub's REST reference (read 2026-11-12) and shaped after the settings behind the incidents in docs/flagship.md. Not recorded from a live repository. How GitHub really answers was seen once, for this repository's own workflow token and for no token, in https://github.com/Obaaf/OBAAF/actions/runs/43129074849: the refusals in the workflow-token recording (HTTP 403, the message, the X-Accepted-GitHub-Permissions values) and the collaborator list being readable are written to match that run. Nothing here that needs administrative access has been seen live.",
+  "note": "Written by hand from the example responses in GitHub's REST reference (read 2026-11-12) and shaped after the settings behind the incidents in docs/flagship.md. Not recorded from a live repository. How GitHub really answers was seen once, for this repository's own workflow token and for no token, in https://github.com/Obaaf/OBAAF/actions/runs/43129074849: the refusals in the workflow-token recording (HTTP 403, the message, the X-Accepted-GitHub-Permissions values) and the collaborator list being readable are written to match that run. Nothing here that needs administrative access has been seen live. The answer to /actions/runners was added on 2026-11-30 (flagship slice 2b.10), written by hand in the shape of the example response in GitHub's reference \"REST API endpoints for self-hosted runners\" read that day, with no runner.",
   "scenario": "The same repository read with an administrator's token. A ruleset can be bypassed by organisation administrators, a model key is stored both in an environment and as a repository secret, one account holds every role, and an Actions policy allows two events for one workflow.",
   "responses": [
     {
@@ -637,6 +637,17 @@
           "role_name": "admin"
         }
       ]
+    },
+    {
+      "path": "/repos/example-studio/game/actions/runners?per_page=100",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "body": {
+        "total_count": 0,
+        "runners": []
+      }
     }
   ]
 }
