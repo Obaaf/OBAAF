@@ -2341,6 +2341,7 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
     # so `'acne'` and a bracket left open at a line's end (`$x = (`) were "cannot tell" for Continue's `cn`.
     mentioned = ctx.mentioned or af.names(text, ctx.programs, ctx.packages)
     runs = ctx.runs
+    written = _written_files(lines, family)
     for line in lines:
         if family == "cmd" and re.match(r"\s*@?\s*(?::|rem(?:$|[\s.:/\\]))", line, re.I):
             # A label (`:name`, `::`) or a `rem` line runs nothing, `&` and what follows included (2d.27a, from its
@@ -2358,7 +2359,7 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
         for w in words + [(";", "op")]:
             if w[1] == "op":
                 _shell_command(segment, ctx, family, aliases, mentioned, maybe, piped=piped,
-                               before=previous if piped else None)
+                               before=previous if piped else None, written=written)
                 piped, previous = w[0] == "|", segment
                 head = [x for x in segment if x[0] != "@"]
                 if family == "cmd" and w[0] == "(" and (literal or head and head[0][0].lstrip("@").lower() != "if"):
@@ -2433,7 +2434,8 @@ def _used_names(raw: str, ps: bool) -> set:
 
 
 def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, mentioned: bool,
-                   maybe: set = frozenset(), piped: bool = False, before: list | None = None) -> None:
+                   maybe: set = frozenset(), piped: bool = False, before: list | None = None,
+                   written: set = frozenset()) -> None:
     ps = family == "pwsh"
     i = 0
     runner_target = False       # the program is a package runner's target (`npx @anthropic-ai/claude-code ...`)
@@ -2498,8 +2500,13 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             try:
                 if len(rest) == 1 and rest[0][1] in ("double", "single"):
                     read_shell_lines(rest[0][0], ctx, "pwsh")
-                elif rest and all(k != "group" for _w, k in rest):
+                elif rest and all(k != "group" for _w, k in rest) and low in _PS_EXPRESSIONS:
                     _shell_command(rest, ctx, "pwsh", aliases, mentioned, maybe)
+                elif rest and all(k != "group" for _w, k in rest):
+                    # PowerShell's `-Command` joins the values of the words after it with spaces and reads the result as a
+                    # script (`pwsh -Command "& "C:\Program Files\..." --print x`, whose first word is `& C:\Program`;
+                    # flagship slice 2d.46, from the generated cases of `test_shell_lanes`).
+                    read_shell_lines(" ".join(w for w, _k in rest), ctx, "pwsh")
             finally:
                 ctx.depth -= 1
             if not ps or low not in _PS_EXPRESSIONS:
@@ -2568,7 +2575,7 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             # `Start-Process`, `iex` and `Invoke-Expression` have readings of their own above, which the lanes share
             # (2d.27a): `iex` runs one string as code and refuses more words, so `iex '& ' claude.exe --print x` runs
             # nothing (found by the generated cases of `test_shell_lanes`).
-            _other_command(words, i, ctx, family, mentioned, piped, before)
+            _other_command(words, i, ctx, family, mentioned, piped, before, written)
         return
     args = _command_args(rest, family)
     _ran(ctx, runs, args)
@@ -2614,7 +2621,7 @@ def _command_args(rest: list, family: str, quoted_shown: bool = False) -> list:
 
 
 def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned: bool, piped: bool,
-                   before: list | None = None) -> None:
+                   before: list | None = None, written: set = frozenset()) -> None:
     """A PowerShell or cmd command whose own word names a command that is not the program (`python eval.py ...`,
     `docker run img claude ...`, `wsl claude ...`, `uvx openhands ...`): its words are read as bash's reader reads a
     command's (`agent_flags._read_command`, flagship slice 2d.46, #466), so that a runner the checker knows reads the
@@ -2652,14 +2659,27 @@ def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned
     # What the command before a pipe writes, where it is known (`'echo hi' | bash`, `Write-Output 'uname -a' | wsl bash`):
     # bash's reader reads a shell's or an interpreter's code from it, as from `echo` in bash (from the review).
     literal = _literal_words(before, family) if piped and before else None
-    written = af.Command(words=[af.Word(text="echo", shown="echo")] + [af.Word(text=t, shown=t) for t in literal]) if (
+    known = af.Command(words=[af.Word(text="echo", shown="echo")] + [af.Word(text=t, shown=t) for t in literal]) if (
         literal is not None) else None
-    command = af.Command(words=head + _command_args(words[i + 1:], family, quoted_shown=True), piped=piped,
-                         before=written)
+    if raw.replace("\\", "/").rsplit("/", 1)[-1] in written:
+        # A file the script writes, run by it (`Set-Content run.ps1 '...'; ./run.ps1`, `echo ... > run.cmd & call
+        # run.cmd`): its text is not read here, as bash's reader has it (from the second review).
+        if mentioned:
+            for flag in ctx.flags:
+                if flag["id"] not in ctx.reading.hits:
+                    ctx.reading.cannot_tell(flag, raw + ", a file written in the step")
+        return
+    args = _command_args(words[i + 1:], family, quoted_shown=True)
+    for w in args:
+        if not w.computed and "\\" in w.text:
+            w.text = w.text.replace("\\", "/")    # a folder's separator, as bash's reader writes one
+        if not w.computed and af.path_fragment(w.text, ctx.programs, ctx.packages):
+            w.text = "./"                           # the end of a path left in pieces, no program's name
+    command = af.Command(words=head + args, piped=piped, before=known)
     # A context of its own, as `_read_shell_args` has: the reading is shared, the program list is copied (bash's reader
     # adds an alias's name to it), "cannot tell" follows whether the script names the tool, and the lanes' `runs` are
     # not given what bash's reader finds.
-    sub = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(), ctx.reading,
+    sub = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(written), ctx.reading,
                       depth=ctx.depth + 1, loose=True, started=ctx.started)
     af._read_command(command, sub, script_head=_script_file(raw) or af._base(raw) in _BASH_ONLY)
 
@@ -2674,6 +2694,50 @@ _PS_DATA_COMMANDS = frozenset({
     "add-content", "get-content", "gc", "select-string", "sls", "get-command", "gcm", "get-help", "test-path", "irm",
     "iwr",
     "join-path", "split-path", "resolve-path"})
+
+
+# PowerShell's commands that write a file, and the parameters that name it.
+_PS_WRITERS = frozenset({"set-content", "add-content", "out-file", "new-item", "tee-object", "sc", "ac", "ni",
+                         "copy-item", "cp", "copy", "move-item", "mv", "move"})
+_PS_PATH_PARAMETERS = ("-path", "-filepath", "-literalpath", "-pspath", "-destination")
+
+
+def _written_files(lines: list, family: str) -> set:
+    """The files a PowerShell or cmd script writes, by their last part (`run.ps1`): a redirection's target (`> run.cmd`,
+    `>> x`), and in PowerShell the path given to `Set-Content`, `Add-Content`, `Out-File`, `New-Item`, `Tee-Object`,
+    `Copy-Item` or `Move-Item` (its `-Path`, `-FilePath`, `-LiteralPath` or `-Destination`, else its first word that
+    is no parameter; for a copy or a move, its last word)."""
+    out: set = set()
+
+    def add(word: str) -> None:
+        name = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if name:
+            out.add(name)
+    for line in lines:
+        words = _ps_words(line, family)
+        for n, (raw, kind) in enumerate(words):
+            if kind == "redirect" and ">" in raw and not re.search(r"&[0-9]$", raw) and n + 1 < len(words):
+                add(words[n + 1][0])
+        if family != "pwsh":
+            continue
+        segment: list = []
+        for w in words + [(";", "op")]:
+            if w[1] != "op":
+                segment.append(w)
+                continue
+            plain = [x for x in segment if x[1] != "redirect"]
+            if plain and af._base(plain[0][0]) in _PS_WRITERS:
+                rest = plain[1:]
+                named = next((rest[k + 1][0] for k in range(len(rest) - 1) if rest[k][0].lower().split(":")[0] in (
+                    _PS_PATH_PARAMETERS)), None)
+                positional = [x[0] for x in rest if not x[0].startswith("-")]
+                if named is not None:
+                    add(named)
+                elif positional:
+                    add(positional[-1] if af._base(plain[0][0]) in ("copy-item", "cp", "copy", "move-item", "mv",
+                                                                       "move") else positional[0])
+            segment = []
+    return out
 
 
 # A PowerShell cmdlet's or function's name, `Verb-Noun` (`Invoke-RestMethod`, `Write-Log`).

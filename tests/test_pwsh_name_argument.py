@@ -423,6 +423,68 @@ class FirstReviewTest(Expect):
         ], PWSH_PLACES)
 
 
+class SecondReviewTest(Expect):
+    """What the second review of slice 2d.46 found, each a case: ways past its second version (the base was high)."""
+
+    def test_start_process_with_its_program_as_a_parameter(self):
+        self.expect([
+            (f"Start-Process -FilePath \"wsl\" -ArgumentList \"claude {D}\" -Wait -NoNewWindow", "hit"),
+            (f"Start-Process -FilePath wsl.exe -ArgumentList \"-e claude {D}\"", "hit"),
+            (f"Start-Process wsl -ArgumentList 'claude {D}'", "hit"),
+            (f"saps wsl -Args 'claude {D}'", "hit"),
+            ("Start-Process -FilePath \"uvx\" -ArgumentList \"openhands --headless\"", "hit"),
+            ("Start-Process -FilePath \"python\" -ArgumentList \"-m openhands --headless\"", "hit"),
+            ("Start-Process -FilePath \"py\" -ArgumentList \"-m openhands --headless\"", "hit"),
+            ("Start-Process -FilePath python '-m openhands --headless'", "hit"),
+            (f"Start-Process -FilePath \"bash\" -ArgumentList \"-c 'claude {D}'\"", "hit"),
+            (f"$p = Start-Process -FilePath wsl -ArgumentList \"claude {D}\" -PassThru", "hit"),
+            (f"Start-Process -WorkingDirectory C:\\w -FilePath wsl -ArgumentList \"claude {D}\"", "hit"),
+        ], PWSH_PLACES)
+
+    def test_a_windows_path_to_an_interpreter_where_only_the_widest_reading_looks(self):
+        self.expect([
+            ("[void](C:\\Python312\\python.exe -m openhands --headless)", "hit"),
+            ("Write-Host (C:\\Python312\\python.exe -m openhands --headless)", "hit"),
+            ("Write-Output \"r: $(.venv\\Scripts\\python.exe -m openhands --headless)\"", "hit"),
+            ("[string]$o = .venv\\Scripts\\python.exe -m openhands --headless", "hit"),
+            ("if (C:\\Python312\\python.exe -m openhands --headless) { }", "hit"),
+            ("Start-Process C:\\Python312\\python.exe -ArgumentList '-m openhands --headless'", "hit"),
+            ("Start-Process -FilePath .venv\\Scripts\\python.exe -ArgumentList '-m openhands --headless'", "hit"),
+        ], PWSH_PLACES)
+        # Stated in D-172: a quoted path with a space in it, where only the widest reading looks (inside a group), is two
+        # words once the quotes are out, so the interpreter is not named and `-m openhands` is an option's value. The
+        # base was high here, by the reading that made #466's cases high.
+        self.expect([("[void](& 'C:\\Program Files\\Python312\\python.exe' -m openhands --headless)", "none"),
+                     ("& 'C:\\Program Files\\Python312\\python.exe' -m openhands --headless", "hit")], PWSH_PLACES)
+        self.expect([
+            ("for /f %%i in ('C:\\Python312\\python.exe -m openhands --headless') do echo %%i", "hit"),
+            ("for /f %%i in ('.venv\\Scripts\\python -m openhands --headless') do echo %%i", "hit"),
+        ], CMD_PLACES)
+
+    def test_a_script_the_step_writes_and_runs(self):
+        # As bash has `echo '...' > run.sh; bash run.sh`: "cannot tell", the written text not read.
+        self.expect([
+            (f"Set-Content run.ps1 'claude {D}'; ./run.ps1", "cannot"),
+            (f"Set-Content -Path run.sh -Value 'claude {D}'; bash run.sh", "cannot"),
+            (f"Write-Output 'claude {D}' > run.sh; bash ./run.sh", "cannot"),
+            (f"Add-Content run.cmd \"claude {D}\"; .\\run.cmd", "cannot"),
+            (f"New-Item -Path run.ps1 -Value 'claude {D}'; & ./run.ps1", "cannot"),
+            (f"Set-Content run.ps1 'claude {D}'; pwsh -File run.ps1", "cannot"),
+            ("Set-Content notes.txt 'claude is great'; ./build.ps1", "none"),
+        ], PWSH_PLACES)
+        self.expect([
+            (f"echo claude {D} > run.cmd & call run.cmd", "cannot"),
+            (f"(echo claude {D}) > run.cmd & run.cmd", "cannot"),
+        ], CMD_PLACES)
+
+    def test_more_pipes_into_a_reader_of_code(self):
+        self.expect([
+            (f"echo 'claude {D}' | & pwsh -Command -", "hit"),
+            (f"echo 'claude {D}' | ForEach-Object {{ iex $_ }}", "hit"),
+            (f"echo 'claude {D}' | ssh host", "hit"),
+        ], PWSH_PLACES)
+
+
 class TheWindowsPythonLauncherTest(Expect):
     """`py` is the Python launcher for Windows: its `-m` runs a module, as Python's own does (D-170)."""
 

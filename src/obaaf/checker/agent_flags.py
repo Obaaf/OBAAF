@@ -1198,7 +1198,8 @@ def _command_path(text: str) -> bool:
     (`cross-env`, `/usr/bin/node`, `~/.local/bin/op`, `node_modules/.bin/cross-env`, `.venv/bin/dotenv`), and not a
     file of the repository that bears a command's name (`./toolbox`, `./cmd`, `bin/toolbox`; the third and fourth
     reviews)."""
-    return "/" not in text or text.startswith(("/", "~/")) or _in_bin_folder(text)
+    return "/" not in text or text.startswith(("/", "~/")) or _in_bin_folder(text) or bool(
+        re.match(r"[A-Za-z]:/", text))       # a Windows drive's path (`C:/Python312/python.exe`; flagship slice 2d.46)
 
 
 # The folders a package manager installs commands into, inside a repository or the home directory.
@@ -2003,7 +2004,12 @@ def _read_widest(text: str, programs: list, packages: list, flags: list, reading
     command; a command that starts with the program has its words matched as known text. `anywhere`: the
     program anywhere in a command (code in another language). `shell`: with `anywhere`, PowerShell or cmd, where
     the program found after a command's first word is read as D-170 reads it in bash (`_shell_widest`)."""
-    plain = re.sub(r"[\[\],]", " ", re.sub(r"[\"'\\]", "", _strip_data(text).replace("$'", "'")))
+    stripped = _strip_data(text).replace("$'", "'")
+    # In PowerShell and cmd a backslash is a folder's separator, not an escape (`[void](C:\\Python312\\python.exe -m
+    # openhands ...)`; flagship slice 2d.46, from its second review); `_shell_widest` reads a path left in pieces by a
+    # space in it (`C:\\Program Files\\...` once its quotes are out) as no program's name.
+    plain = re.sub(r"[\[\],]", " ", re.sub(r"[\"']", "", stripped.replace("\\", "/")) if shell else re.sub(
+        r"[\"'\\]", "", stripped))
     code_pipe = shell and bool(_CODE_PIPE_RE.search(plain))
     for segment in command_segments(plain):
         words = segment.split()
@@ -2028,7 +2034,8 @@ def _read_widest(text: str, programs: list, packages: list, flags: list, reading
 
 # A pipe into a reader of code in PowerShell or cmd (`echo 'claude ...' | iex`, `| pwsh -`, `| cmd`, `| bash`): the
 # output of a data command before it may be code there.
-_CODE_PIPE_RE = re.compile(r"\|\s*(?:iex|invoke-expression|pwsh|powershell|cmd|bash|sh|wsl)(?:\.exe)?(?![\w-])", re.I)
+_CODE_PIPE_RE = re.compile(r"\|\s*[&.]?\s*(?:iex|invoke-expression|pwsh|powershell|cmd|bash|sh|zsh|wsl|ssh)(?:\.exe)?(?![\w-])"
+                           r"|(?:iex|invoke-expression)\s+\$(?:_|psitem)\b", re.I)   # `| ForEach-Object { iex $_ }`
 # Words a PowerShell or cmd command line is gathered past before its command's own word: the call and dot operators,
 # cmd's `call` and its `@`, and PowerShell's `return` and `exit`, which take a pipeline (`return claude ...`; bash's
 # reader has them on its data list).
@@ -2054,6 +2061,14 @@ def _shell_widest(words: list, programs: list, packages: list, flags: list, read
     k = 0
     while k < len(words) and words[k].casefold() in _SHELL_PREFIX:
         k += 1
+    # A PowerShell assignment before the command (`$p = Start-Process ...`, `$a, $b = ...`, `$x ??= ...`).
+    j = k
+    while j < len(words) and re.fullmatch(r"(?:string|int|bool|object|array|void)?\$[\w:]+,?", words[j], re.I):
+        j += 1
+    if j > k and j < len(words) and re.fullmatch(r"(?:\?\?|[-+*/%])?=", words[j]):
+        k = j + 1
+    elif j > k and j < len(words) + 1 and re.fullmatch(r"\$[\w:]+(?:\?\?|[-+*/%])?=", words[j - 1]):
+        k = j
     if k >= len(words):
         return
     head = _base(words[k])
@@ -2064,12 +2079,87 @@ def _shell_widest(words: list, programs: list, packages: list, flags: list, read
         head = _base(words[k])
     elif head in agent_code._PS_DATA_COMMANDS or head == "throw":
         return
+    rest = words[k:]
+    if head in ("start-process", "saps"):
+        # `Start-Process [-FilePath] PROGRAM [-ArgumentList] WORDS`: the program runs with the words, so they are read as
+        # its command line; the cmdlet's own parameters and switches are left out (from the second review: bash's
+        # reader took the program for `-FilePath`'s value).
+        rest = _start_process_words(words[k + 1:])
+        if not rest:
+            return
+        head = _base(rest[0])
+    rest = rest[:1] + ["./" if path_fragment(w, programs, packages) else w for w in rest[1:]]
+    if len(rest) > 2 and _base(rest[0]) in _SHELLS | {"pwsh", "powershell", "cmd"} and re.fullmatch(
+            r"[-/][A-Za-z]*[cC](?:ommand)?", rest[1]):
+        # `Start-Process bash -ArgumentList "-c 'claude ...'"`: the words after `-c` are one command line once the
+        # quotes are out (from the second review).
+        rest = rest[:2] + [" ".join(rest[2:])]
     probe = Reading()
     ctx = _Context(list(programs), list(packages), flags, {}, False, set(), probe, depth=depth + 1, loose=True)
-    _read_command(Command(words=[Word(text=w, shown=w) for w in words[k:]]), ctx,
-                  script_head=agent_code._script_file(words[k]) or head in agent_code._BASH_ONLY)
+    _read_command(Command(words=[Word(text=w, shown=w) for w in rest]), ctx,
+                  script_head=agent_code._script_file(rest[0]) or head in agent_code._BASH_ONLY)
     for hit in probe.hits.values():
         reading.hit(*hit)
+
+
+def path_fragment(word: str, programs: list, packages: list) -> bool:
+    """Whether a word of a PowerShell or cmd command, given as an argument, is a program's name only as the end of a
+    path left in pieces (flagship slice 2d.46): relative, with a folder, not begun with `./` or `../`, not under a
+    drive, a variable or a bin folder (`Files/Anthropic/Claude.exe` of `& C:\\Program Files\\Anthropic\\Claude.exe`
+    once its quotes are out, which PowerShell runs as `C:\\Program` given `Files\\...`). Such a word is not read as the
+    program among another command's arguments."""
+    w = word.replace("\\", "/")
+    return "/" in w and not (w.startswith(("./", "../", "/", "~/", "$", "%", "@")) or re.match(r"[A-Za-z]:/", w) or (
+        _in_bin_folder(w))) and (_base(w) in programs or _is_package(w, packages))
+
+
+# `Start-Process`'s parameters (PowerShell 7's and 5.1's): the one whose value is the program, the one whose value is its
+# words, the switches, and the others, which take a value. A start of a name is the parameter it begins (three letters
+# or more, `-F` and `-A` alone as PowerShell takes them).
+_START_PROGRAM = "-filepath"
+_START_PROGRAM_ALIASES = ("-path", "-pspath", "-f")
+_START_WORDS = "-argumentlist"
+_START_WORDS_ALIASES = ("-args", "-arguments", "-a")
+_START_SWITCHES = ("-wait", "-nonewwindow", "-passthru", "-usenewenvironment", "-loaduserprofile", "-whatif",
+                   "-confirm")
+_START_VALUED = ("-workingdirectory", "-windowstyle", "-verb", "-credential", "-redirectstandardoutput",
+                 "-redirectstandarderror", "-redirectstandardinput", "-environment")
+
+
+def _start_parameter(name: str, full: str, aliases: tuple = ()) -> bool:
+    return name in aliases or (len(name) > 3 and full.startswith(name))
+
+
+def _start_process_words(words: list) -> list:
+    """The program `Start-Process` runs and the words it is given, from the cmdlet's own words with quotes taken out
+    (`-FilePath wsl -ArgumentList claude ...` and `wsl claude ...` are both `wsl claude ...`): the cmdlet's own
+    parameters are left out with their values, and its switches alone; after the program, any other word is one of
+    the program's words."""
+    out: list = []
+    n = 0
+    while n < len(words):
+        w = words[n]
+        low = w.casefold()
+        name, colon, value = low.partition(":")
+        if low.startswith("-") and len(low) > 1:
+            if _start_parameter(name, _START_PROGRAM, _START_PROGRAM_ALIASES) or _start_parameter(
+                    name, _START_WORDS, _START_WORDS_ALIASES):
+                if colon and value:
+                    out.append(w.split(":", 1)[1])
+                n += 1
+                continue
+            if any(_start_parameter(name, sw) or name == sw for sw in _START_SWITCHES):
+                n += 1
+                continue
+            if any(_start_parameter(name, v) for v in _START_VALUED):
+                n += 1 if colon else 2
+                continue
+            if not out:
+                n += 1              # a parameter the checker does not know, before the program: taken for a switch
+                continue
+        out.append(w)
+        n += 1
+    return out
 
 
 def _shell_language(language: str) -> bool:
