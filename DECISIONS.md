@@ -175,6 +175,7 @@ Every design decision in OBAAF, with its reason and the evidence behind it (NFR7
 | D-173 | The settings audit reads the repository's own self-hosted runners (`/repos/{owner}/{repo}/actions/runners`, as `self_hosted_runners`), and OBAAF-SET-014 uses them: a registered runner is a finding whether or not a job names one; the control for OBAAF-GHA-013's `other-labels` is the settings read, not a declaration in `.github/obaaf.yml` | Proposed |
 | D-174 | `obaaf check --settings` uses the snapshot's runners for OBAAF-GHA-013's `other-labels`: a control, `larger-runner`, verified when every label set the job may run on is a GitHub standard label or exactly the name of one of the organisation's GitHub-hosted larger runners the snapshot lists (read from `GET /orgs/{org}/actions/hosted-runners`, the new setting `hosted_runners`) with no runner registered to the repository carrying it, not met for a label that names none, cannot tell otherwise; labels a registered runner not known to be ephemeral carries make the finding high (`registered`); nothing changes without `--settings`; it builds on D-173 | Proposed |
 | D-175 | OBAAF-SET-014 runs when the workflow files were not read (a registered runner, and a private repository that sends fork pull requests secrets or a write token, are findings whatever the files say); a runner list read only in part gives "at least" and speaks of the runners read; a snapshot file that names one thing twice is refused when it is read; drift keeps ephemeral runners out; it amends D-173 | Proposed |
+| D-176 | Under the requirement that actions be pinned to a commit, the settings audit takes no container image (`docker://` in any letter case) and no reference pinned only once space round it is trimmed to pass or to be refused: its file may not run and OBAAF-SET-015 is "cannot tell"; a reference not pinned once trimmed is refused; a `uses` with space round it, or another form the checker cannot place, makes its file one GitHub may not run under any setting | Proposed |
 
 ---
 
@@ -2324,3 +2325,22 @@ Proposed by scheduled run `hoatzin`.
 Proposed by scheduled run `oriole`.
 
 **Status.** Proposed 2026-11-30 (slice 2b.11).
+
+### D-176 The pinning requirement: images and references with space round them are not guessed
+
+**Decision.** From slice 2b.12 (#209 items 1 to 3), run `oriole`. Whether GitHub's requirement that actions be pinned to a full commit covers a container image, whether GitHub reads `Docker://` in another letter case as an image, and whether it trims space or a line break round a `uses` value were not established, and this session could not read GitHub's pages. Each fails closed, as F-200 did for 2b.7's guesses.
+
+- **The reader** (`audit/workflows._actions`) places a reference with the space round it trimmed. `docker://` in any letter case is an image, as the checker reads it; an image is never an unpinned action and never a pass. A reference not pinned once trimmed is an unpinned action (`unpinned`); one pinned only once trimmed, and every image, is recorded as `pin_unsure`.
+- **Under the requirement** (`sha_pinning_required: true`), a file with an unpinned action is refused as before; otherwise a file with a `pin_unsure` reference is one GitHub may not run, saying why, and OBAAF-SET-015 says "cannot tell" for it (a file already refused for an unpinned action gets only that finding).
+- **Under any setting**, a `uses` (a step's or a job's) with space or a line break at its start or end, or in another form `respelled_reference` cannot place, makes its file one GitHub may not run (`may_refuse`), as the checker reports such a value as an error of the file.
+- **Without the requirement**, images are read as before; `Docker://` is now an image there too.
+
+**Reason.** The audit's job here is to say whether GitHub runs a workflow file, because a check that never reports is the incident the brief names (a trigger blocked at startup, pull requests unscanned for hours). A guess either way is wrong somewhere: taking an image to pass hides a file GitHub may refuse, and taking `Docker://` or a padded pin to be refused reports a definite finding that may be false. A reference not pinned once trimmed is refused in both readings, so it stays definite.
+
+**Limits.** None of the three facts was read from GitHub, so an image under the requirement now gives "cannot tell" where GitHub may well run the file. #209 items 4 to 7 (unread files and other apps in OBAAF-SET-007, rivals in a file GitHub may not run, two filtered routes in one file, events classed as never running) are not done.
+
+**Consequence.** `obaaf audit` (in no release) can say "cannot tell" where it gave no finding: under the requirement, for a file that uses a container image; under any setting, for a file with a `uses` written with space round it. It can stop failing where it failed: `Docker://` or a padded pin under the requirement is "cannot tell" for OBAAF-SET-015, not a definite medium. Without the requirement, `Docker://` beside pinned actions now lets OBAAF-SET-015's low finding be given. `obaaf check` is unchanged.
+
+Proposed by scheduled run `oriole`.
+
+**Status.** Proposed 2026-11-30 (slice 2b.12).

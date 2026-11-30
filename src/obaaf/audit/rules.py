@@ -912,6 +912,11 @@ def _stops(run: _Run):
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
                                f"{_names([_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
                                "them, and it is not read")
+            elif value.get("sha_pinning_required") is True and _images(file):
+                # Whether the requirement covers a container image was not established (#209 items 1 and 3).
+                maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
+                               f"{_names([_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
+                               "covers a container image, or a reference with space round it, was not established")
             elif value.get("allowed_actions") == "local_only" and remote:
                 # GitHub's own words for this value, by the second review of slice 2d.2g, are "Allow OWNER actions
                 # and reusable workflows": which owner's actions that lets through is not matched here.
@@ -2965,13 +2970,21 @@ def _registered_text(registered, whole: bool = True) -> str:
             f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
 
 
+def _images(file: dict) -> list[str]:
+    """The references of a file of which whether the pinning requirement refuses them is not established: container
+    images in any letter case, and references pinned only once the space round them is trimmed (slice 2b.12)."""
+    return sorted({a for job in file["jobs"] for a in job.get("pin_unsure", ())})
+
+
 def rule_015(run: _Run) -> None:
     using = [(f, j) for f, j in run.jobs() if j["actions"]]
     unpinned = [(f, j) for f, j in using if j["unpinned"]]
-    if not using:
+    value, _ = run.got("actions_permissions")
+    required = value is not None and value["sha_pinning_required"] is True
+    imaging = [file for file in run.files() if _images(file)] if required else []
+    if not using and not imaging:
         run.idle = "no job uses an action from another repository"
         return
-    value, _ = run.got("actions_permissions")
     if value is None or value["sha_pinning_required"] is None:
         what = (f"{_do(len(unpinned), 'job', 'uses', 'use')} an action that is not pinned to a full commit, and whether "
                 "the repository requires pinning is not known" if unpinned else
@@ -2987,6 +3000,16 @@ def rule_015(run: _Run) -> None:
         by_file: dict = {}
         for file, job in unpinned:
             by_file.setdefault(file["path"], set()).update(job["unpinned"])
+        for file in imaging:
+            if file["path"] in by_file:
+                continue        # refused for an action that is not pinned, whatever becomes of its images
+            path = file["path"]
+            run.cannot_tell(f"workflow {plain(path, 120)}",
+                            f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
+                            f"uses {_names([_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
+                            "a container image (or reads `docker://` in another letter case as one), and whether "
+                            "GitHub trims space or a line break round a reference, were not established, so whether "
+                            "GitHub refuses the workflow is not known.")
         for path, actions in sorted(by_file.items()):
             if run.usage.get("actions_lock"):
                 # GitHub's lockfile may pin a tag (its changelog of 2026-10-28, as the review of slice 2d.2g

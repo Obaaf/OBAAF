@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The settings audit does not guess what the pinning requirement does with images and padded references
+
+Slice 2b.12, #209 items 1 to 3; decision D-176, proposed. Under the repository's requirement that actions be pinned to a full commit, `obaaf audit` took a `docker://` image in lower case to pass and `Docker://` in another letter case, or a `uses` with space round it, to be refused. What GitHub does with any of them was not established.
+
+- **Under the requirement, an image is neither a pass nor a refusal.** `docker://` in any letter case, with a digest or not, makes its file one GitHub may not run, and `OBAAF-SET-015` says "cannot tell" for it. A required check reported only by such a file is "cannot tell" for `OBAAF-SET-006` to `008` where it was counted as reported. `Docker://alpine` no longer gives a definite medium.
+- **A reference with space or a line break round it** is read trimmed. If it is not pinned once trimmed, it is refused under the requirement whether GitHub trims it or refuses the value, and stays a finding. If it is pinned once trimmed (`"<sha>\n"` from a block scalar), it is "cannot tell" where it was a definite medium. Whatever the settings, such a value, or another form `obaaf check` reports as an error of the file (`respelled_reference`), makes its file one GitHub may not run. A local action written `' ./x'` is no longer an unpinned action.
+- **Without the requirement** images are read as before. `Docker://` is now an image there, so it no longer keeps `OBAAF-SET-015`'s low finding ("every action is pinned and pinning is not required") from being given.
+- `obaaf check` is unchanged. This repository's and Expectrail's recorded audit reports are byte-identical.
+
 ### The settings audit's runner limits: `OBAAF-SET-014` without the workflow files, lists read in part, and files that name one thing twice
 
 Slice 2b.11, #470 items 3 and 4; decision D-175, proposed. Slice 2b.10 (D-173) stated three limits; this lifts two and says why the third stays.

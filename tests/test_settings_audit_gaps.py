@@ -363,13 +363,14 @@ class SelectedActionsTest(unittest.TestCase):
         _, maybe, _, _ = rules._stops(rules._Run(rules.RULES[0], snap, usage))
         self.assertIn("holds a !, which may block, so nothing is matched", maybe[W + "ci.yml"])
 
-    def test_images_under_the_pinning_requirement_read_as_before(self):
-        # Holds before and after. The fourth review of 2b.7: taking `Docker://` for an image made a file GitHub may
-        # refuse one that runs, so for pinning only `docker://` in lower case is left out, as before (#209).
+    def test_images_under_the_pinning_requirement_fail_closed(self):
+        # The fourth review of 2b.7: taking `Docker://` for an image made a file GitHub may refuse one that runs,
+        # so it was left as an unpinned action, a definite refusal, and `docker://` as passing (#209 items 1 and 3).
+        # Since slice 2b.12 neither is guessed: whether the requirement covers an image was not established.
         pinning = answer(ADMIN, ACTIONS_PERMISSIONS, {"enabled": True, "allowed_actions": "all",
                                                       "sha_pinning_required": True})
-        self.assertEqual(self.check(pinning, "Docker://alpine:3.20"), "finding medium")
-        self.assertEqual(self.check(pinning, "docker://alpine:3.20"), "no-finding")
+        self.assertEqual(self.check(pinning, "Docker://alpine:3.20"), "cannot-tell")
+        self.assertEqual(self.check(pinning, "docker://alpine:3.20"), "cannot-tell")
 
     def test_a_job_whose_uses_is_empty(self):
         # The third review of 2b.7: `lint: {uses: ''}` was read as a job that reports `lint`.

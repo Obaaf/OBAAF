@@ -173,37 +173,67 @@ def _permissions(job: wf_mod.Job) -> dict:
             "writes_checks": "write" in (found.level("checks"), found.level("statuses"))}
 
 
-def _actions(job: wf_mod.Job) -> tuple[int, list[str], list[str], list[str]]:
+def _actions(job: wf_mod.Job) -> tuple[int, list[str], list[str], list[str], list[str]]:
     """How many of the job's steps use an action from another repository, which of those are not pinned to
-    a full commit, every such reference as written (for the list of selected actions, issue #182), and the
-    local actions and container images its steps use, as written (slice 2b.7: their own steps, and whether
-    the list covers an image, are not read). Local actions, images written `docker://` in lower case and the
-    reusable workflow a job calls are left out of the first two (`Docker://` is not, as before slice 2b.7:
-    issue #209); what GitHub's own pinning requirement makes of those was not established."""
-    used, loose, remote, other = 0, [], [], []
+    a full commit, every such reference as written (for the list of selected actions, issue #182), the local
+    actions and container images its steps use, as written (slice 2b.7: their own steps, and whether the list
+    covers an image, are not read), and the references, as written, of which GitHub's requirement that actions be
+    pinned to a commit may or may not refuse the file (flagship slice 2b.12, #209 items 1 to 3).
+
+    A reference is placed as written with space round it trimmed: GitHub either trims it or refuses it (the file
+    then may not run, `_respelled`, #209 item 2). So one that is not pinned once trimmed is refused under the
+    requirement either way, and one that is pinned once trimmed but written with space round it may or may not
+    be. `docker://` in any letter case is an image, as the checker reads it (slice 2d.2f); whether GitHub reads
+    `Docker://` as an image, and whether its pinning requirement covers images at all, written in lower case or
+    not, with a digest or not, were not established (#209 items 1 and 3): an image is never taken to pass the
+    requirement or to fail it. The reusable workflow a job calls is left out of all but the third."""
+    used, loose, remote, other, images = 0, [], [], [], []
     for step in job.steps:
         uses = step.uses
+        read = uses.strip() if uses else uses
         # `./path` and `$/path` are actions in this repository (flagship slice 2d.2g: `$/` was taken for a
         # remote action that is not pinned).
-        # `docker://` in any letter case is an image, as the checker reads it (slice 2d.2f; the review of 2b.7).
-        local_or_image = bool(uses) and (wf_mod.is_local_reference(uses) or uses.lower().startswith("docker://"))
-        if local_or_image:
+        image = bool(read) and read.lower().startswith("docker://")
+        if read and (wf_mod.is_local_reference(read) or image):
             other.append(uses)
-        elif "uses" in step.raw and not uses:
+            if image:
+                images.append(uses)
+            continue
+        if "uses" in step.raw and not uses:
             other.append("''")      # an empty `uses`, which names nothing the setting can be matched against
-        # For pinning, only `docker://` in lower case is left out, as before slice 2b.7: whether GitHub reads
-        # `Docker://` as an image, and whether its pinning requirement covers images, were not read (the fourth
-        # review of 2b.7: leaving `Docker://` out made a file GitHub may refuse one that runs).
-        if not uses or wf_mod.is_local_reference(uses) or uses.startswith("docker://"):
+        if not read:
             continue
         used += 1
         remote.append(uses)
-        ref = uses.split("@", 1)[1] if "@" in uses else ""
+        ref = read.split("@", 1)[1] if "@" in read else ""
         # A pin is 40 lower-case hex digits and nothing else, as the checker reads one (slice 2d.2f): a
         # 64-digit ref can only be a tag or a branch, and the old pattern's `$` took a trailing line break.
         if not wf_mod.COMMIT_SHA_RE.fullmatch(ref):
             loose.append(uses)
-    return used, sorted(set(loose)), sorted(set(remote)), sorted(set(other))
+        elif read != uses:
+            images.append(uses)     # pinned once trimmed; whether GitHub trims it was not established
+    return used, sorted(set(loose)), sorted(set(remote)), sorted(set(other)), sorted(set(images))
+
+
+def _respelled(workflow) -> list[str]:
+    """Why GitHub may refuse the file because of how a `uses` is written (flagship slice 2b.12, #209 item 2): with
+    space or a line break at its start, and the other forms the checker cannot place (`respelled_reference`,
+    flagship slice 2d.15), which the checker reports as an error of the file. Whether GitHub trims such a value
+    or refuses the file was not established, so the file may not run, whatever the settings."""
+    doubts = []
+    for job in workflow.jobs.values():
+        for where, uses in ([(f"the job {wf_mod.one_line(repr(str(job.id)), 80)}", job.reusable)]
+                            + [(f"step {n} of the job {wf_mod.one_line(repr(str(job.id)), 80)}", step.uses)
+                               for n, step in enumerate(job.steps, 1)]):
+            why = wf_mod.respelled_reference(uses) if isinstance(uses, str) else None
+            if not why and isinstance(uses, str) and uses != uses.rstrip():
+                # Read past by the checker, whose question is which action it is; here it is whether GitHub runs
+                # the file (a block scalar's last line break is one).
+                why = "space or a line break at its end"
+            if why:
+                doubts.append(f"{where} has uses written as {wf_mod.one_line(repr(uses), 120)}, with {why}, and "
+                              "whether GitHub reads it or refuses the file is not established")
+    return doubts
 
 
 def _runner(job: wf_mod.Job) -> str:
@@ -310,7 +340,7 @@ def _job(job: wf_mod.Job) -> dict:
     given = wf_mod.secret_names(job.raw.get("with")) if job.reusable else set()
     handed = (wf_mod.secret_names(passed) | given) if job.reusable else set()
     keys, odd = _passed_by_name(passed) if job.reusable else ({}, False)
-    used, loose, remote, unread_actions = _actions(job)
+    used, loose, remote, unread_actions, images = _actions(job)
     return {
         "id": job.id, "line": job.line, "check": _check_name(job),
         "environment": _environment(job),
@@ -340,6 +370,9 @@ def _job(job: wf_mod.Job) -> dict:
         "remote_actions": remote,
         # Local actions and container images, whose steps or coverage by a list of allowed actions are not read.
         "unread_actions": unread_actions,
+        # Container images, in any letter case, and references pinned only once the space round them is trimmed:
+        # whether the pinning requirement refuses them is not established (flagship slice 2b.12).
+        "pin_unsure": images,
     }
 
 
@@ -366,7 +399,7 @@ def _file(path: str, text: str) -> dict:
     return {"path": path, "error": None, "problems": problems, "doubt": doubt,
             # Why GitHub may refuse the file, which it otherwise reads as the audit does (slice 2b.7): its jobs
             # are never counted as reporting a check, but what their triggers say still counts.
-            "may_refuse": _odd_job_ids(workflow),
+            "may_refuse": _odd_job_ids(workflow) + _respelled(workflow),
             # The secrets it declares for its callers, and whether each is required (slice 2b.9).
             "call_secrets": call_secrets,
             "triggers": triggers, "jobs": [_job(job) for job in workflow.jobs.values()]}
