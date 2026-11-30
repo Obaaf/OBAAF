@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        reader: ['be3b52eb45a4402d395cda68f8274bdac711a1de', '10cf18ee177be34bca28014ff7408919e47a8354']
+        reader: ['10cf18ee177be34bca28014ff7408919e47a8354', '159116a297f4d07daf8d6dd6f92be7d38ea8873a']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: dbd146a46ee5e14d9264bba63827a4d596d2d923
+          ref: 9d784d523940fd3f609af8059c4eff267cb69cb0
           path: target
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -32,16 +32,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api /repos/Obaaf/OBAAF/actions/artifacts/15385133246/zip > "$RUNNER_TEMP/settings-471.zip"
+          gh api /repos/Obaaf/OBAAF/actions/artifacts/15395582844/zip > "$RUNNER_TEMP/settings-473.zip"
           cd "$RUNNER_TEMP"
-          echo '54a2f8648b9be7ef6f19394a0a06015f82bd41aff6bca881133f738e4ecdd904  settings-471.zip' | sha256sum --check
+          echo '5c023c901d09f6070b6a943fc40c99dd1771bc7b9c01211786fce9b7b47abe8d  settings-473.zip' | sha256sum --check
           python - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
-          with ZipFile("settings-471.zip") as archive:
+          with ZipFile("settings-473.zip") as archive:
               info = archive.getinfo("with-token.json")
               assert 0 < info.file_size <= 20_000_000
-              Path("settings-471.json").write_bytes(archive.read(info))
+              Path("settings-473.json").write_bytes(archive.read(info))
           PY
       - name: Check the committed and published snapshots with the installed CLI
         env:
@@ -51,7 +51,7 @@ jobs:
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/obaaf-snapshot.XXXXXX")"
           if git -C "$TMPDIR" rev-parse --git-dir >/dev/null 2>&1; then exit 1; fi
           test "$(git -C reader rev-parse HEAD)" = "$READER"
-          test "$(git -C target rev-parse HEAD)" = dbd146a46ee5e14d9264bba63827a4d596d2d923
+          test "$(git -C target rev-parse HEAD)" = 9d784d523940fd3f609af8059c4eff267cb69cb0
           python -m pip install --constraint reader/actions/setup-obaaf/constraints.txt ./reader
           cd target
           python - <<'PY'
@@ -62,28 +62,31 @@ jobs:
 
           snapshot = Path(".github/obaaf-settings.json")
           old = snapshot.read_bytes()
-          new = (Path(os.environ["RUNNER_TEMP"]) / "settings-471.json").read_bytes()
-          without_inventory = json.loads(new)
-          inventory = without_inventory["settings"].pop("hosted_runners")
-          assert inventory["status"] == "unread" and inventory["reason_code"] == "not_found"
-          assert "hosted_runners" not in json.loads(old)["settings"]
+          new = (Path(os.environ["RUNNER_TEMP"]) / "settings-473.json").read_bytes()
+          diagnostic = json.loads(old)
+          environments = diagnostic["settings"]["environments"]
+          assert environments["status"] == "read" and environments["value"]
+          environments["value"].append(environments["value"][0])
           try:
               for label, contents in (("committed", old), ("published", new),
-                                      ("published minus runner entry", json.dumps(without_inventory).encode())):
+                                      ("doubled environment", json.dumps(diagnostic).encode())):
                   snapshot.write_bytes(contents)
                   for command, option in (("audit", "--from-snapshot"), ("check", "--settings")):
                       result = subprocess.run(
                           ["obaaf", command, ".", option, str(snapshot), "--fail-on", "never"],
                           text=True, capture_output=True,
                       )
-                      rejected = os.environ["READER"] == "be3b52eb45a4402d395cda68f8274bdac711a1de" and label == "published"
                       print(label, command, "exit", result.returncode, flush=True)
-                      if rejected:
-                          assert result.returncode == 2
-                          assert "hosted_runners" in result.stderr + result.stdout or "additionalProperties" in result.stderr + result.stdout
-                          print("The reader rejected an unrecognized property in the snapshot.")
-                      else:
+                      if label != "doubled environment":
                           assert result.returncode == 0, result.stderr[:500]
+                      elif os.environ["READER"] == "159116a297f4d07daf8d6dd6f92be7d38ea8873a":
+                          diagnostic_text = (result.stderr + result.stdout).lower()
+                          assert result.returncode == 2, result.returncode
+                          assert "environment" in diagnostic_text and any(
+                              word in diagnostic_text for word in ("twice", "repeated", "duplicate")
+                          ), result.stderr[:500]
+                      else:
+                          assert result.returncode in (0, 2), result.stderr[:500]
           finally:
               snapshot.write_bytes(old)
           PY
