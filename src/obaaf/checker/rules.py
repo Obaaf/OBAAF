@@ -927,9 +927,10 @@ _FREE_TEXT = r"[A-Za-z0-9_.,:@+=/%-]*"
 _FREE_FORM_RE = re.compile(
     r"\$\{(?:#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?::?\+" + _FREE_TEXT
     + r"|//\[[!^](?P<set>[^\[\]/]*(?:\[:[a-z]+:\][^\[\]/]*)*)\](?:/" + _FREE_TEXT + r")?))\}\Z")
-# The classes of a bracket expression that hold no line feed in any locale (`space` and `cntrl` hold one).
-_FREE_CLASSES = frozenset({"alnum", "alpha", "digit", "lower", "upper", "xdigit", "punct", "graph", "print", "word",
-                           "blank"})
+# The classes of a bracket expression that hold no line feed in any locale (`space` and `cntrl` hold one), and no
+# backslash, which an `echo` that reads escapes (`shopt -s xpg_echo`, macOS's `sh`) makes a line feed or a `\c` that
+# leaves the line open, and no `*`, `?` or `[` (`punct`, `graph` and `print` hold all of them; the review of 2d.45).
+_FREE_CLASSES = frozenset({"alnum", "alpha", "digit", "lower", "upper", "xdigit", "word", "blank"})
 _FREE_SET_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.,:@+=% -")
 # A `%q` directive of bash's `printf` in the pieces `_runner_file_writes` reads of a line: no text `_MARKED_RE` gives.
 _QUOTED_PIECE = "\x03%q"
@@ -977,6 +978,40 @@ def _free_value(value: str) -> bool:
     pieces = _MARKED_RE.split(value)
     return not any(mark in piece for piece in pieces[0::2] for mark in ("\n", "\r", "\\", "\x00", "\x02", "\x03")) \
         and all(_free_form(part) for part in pieces[1::2])
+
+
+# A subshell's `(` where a command begins (the lexer keeps no mark of it, so a command inside reads as one at the top of
+# the script; the review of 2d.45), read the widest way: also inside quotes, and `((` aside.
+_SUBSHELL_RE = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until|time)\b)[ \t]*\((?!\()", re.M)
+# What `_mentions` reads: a word that may be a name (after `-`, an option cluster whose tail may be one, `-vSAFE`), and
+# what after `${NAME` makes the expansion set NAME (`${NAME=...}`, `${NAME:=...}`, `${NAME[0]:=...}`).
+_NAME_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])-?[A-Za-z_][A-Za-z0-9_]*")
+_EXPANSION_HEAD_RE = re.compile(r"\$(\{)?([A-Za-z_][A-Za-z0-9_]*)")
+_SETS_AFTER_RE = re.compile(r"\s*(?:\[[^\]]*\])?\s*:?=")
+
+
+def _mentions(text: str, names: frozenset, longest: int) -> collections.Counter:
+    """How often each of `names` stands in `text` as a word bash may read as that name (flagship slice 2d.45): outside
+    an expansion that only reads it (`$NAME`, `${NAME}`, `${NAME:0:9}`, but not `${NAME=...}` or `${NAME:=...}`,
+    which set it), with an option cluster's tail counted (`-vNAME`) and lines bash joins joined. Linear in `text`:
+    each word is looked up once, with at most `longest` characters of an option cluster's tails."""
+    text = text.replace("\\\n", "")
+
+    def keep(match) -> str:
+        if match.group(2) in names and not (match.group(1) and _SETS_AFTER_RE.match(text, match.end())):
+            return "$" + (match.group(1) or "")     # the name read, and only read: not a mention
+        return match.group(0)
+    counts: collections.Counter = collections.Counter()
+    for match in _NAME_TOKEN_RE.finditer(_EXPANSION_HEAD_RE.sub(keep, text)):
+        word = match.group(0)
+        if word[0] != "-":
+            if word in names:
+                counts[word] += 1
+            continue
+        for start in range(max(1, len(word) - longest), len(word)):
+            if word[start:] in names:
+                counts[word[start:]] += 1
+    return counts
 
 
 # A directive of bash's `printf` format: flags, a width, a precision and its conversion (`*` is not read).
@@ -1855,12 +1890,17 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         # set by any of these too; a name's other mentions are counted there.
         touch_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + "|".join(
             sorted(map(re.escape, single_line), key=len, reverse=True)) + r")(?![A-Za-z0-9_])") if single_line else None
-        expansion_re = re.compile(r"\$\{?(?:" + "|".join(sorted(map(re.escape, single_line), key=len, reverse=True))
-                                  + r")(?![A-Za-z0-9_])") if single_line else None
+        # Flagship slice 2d.45, from its review: an expansion that sets the name (`${HEAD_REF:=...}` in a redirection's
+        # target, which `_command_parts` does not read for its defaults) stays a mention.
+        spelled_line = "|".join(sorted(map(re.escape, single_line), key=len, reverse=True))
+        expansion_re = re.compile(r"\$(?:\{(?:" + spelled_line + r")(?![A-Za-z0-9_])(?!\s*(?:\[[^\]]*\])?\s*:?=)|(?:"
+                                  + spelled_line + r")(?![A-Za-z0-9_]))") if single_line else None
         for command, name, _p, _s, _o in infos:
             if name == "echo":
                 continue
-            texts = [w.shown for w in command.words] + [text for _kind, text, _literal in command.stdin]
+            # The words as bash makes them too (flagship slice 2d.45, from its review: `printf -vHEAD''_REF`).
+            texts = [w.shown for w in command.words] + [w.text for w in command.words] + [
+                text for _kind, text, _literal in command.stdin]
             for text in texts if touch_re is not None else ():
                 touched.update(touch_re.findall(expansion_re.sub("", text)))
             args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
@@ -1882,10 +1922,13 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # Flagship slice 2d.45 (D-171): names the script sets once, by a plain assignment (or `export`, `readonly`,
     # `declare`, `typeset` or `local` with no option) whose every part is literal text with no line break or
     # backslash or an expansion `_free_form` takes, that bash does not set itself, that the step's `env` does not set
-    # in any letter case, and that no command names but in that assignment and as an expansion: their text holds no
-    # line break whatever the outsider wrote, wherever the assignment stands (before it runs, such a name is unset).
+    # in any letter case, and that nothing in the script names but that assignment, a line's own `NAME=` and an
+    # expansion that only reads it (`_mentions`, counted in the lexer's words and in the script's raw text, which
+    # must agree). `line_name` takes such a name only after its assignment has run (`free_ready`): before it, the
+    # name holds whatever the step was started with, which an earlier remote action can set.
     free_names: set = set()
-    if free_forms and not opaque:
+    defined_at: dict = {}           # a free name: the index of the command that sets it
+    if free_forms and not opaque and not _SUBSHELL_RE.search(script.replace("\\\n", "")):
         defined: dict = {}          # a name: (its command's index, its word's index), or None where it is not free
         for k, (command, name, _p, _s, _o) in enumerate(infos):
             at = _command_name(command.words)[1]
@@ -1909,33 +1952,56 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
                     not value and command.ended_by == "(") and _free_value(value)
                 target = match.group(1)
                 defined[target] = (k, j) if free and target not in defined else None
+        defined_at.update({target: place[0] for target, place in defined.items() if place is not None})
         env_names = {str(name).lower() for name in (*held, *clean)}
         free_names = {target for target, place in defined.items()
                       if place is not None and len(assigned.get(target, ())) == 1 and target not in set_otherwise
                       and target.lower() not in env_names and not _RUNNER_VALUES_RE.match(target)
                       and target not in _SHELL_SET_NAMES and not target.startswith(_SHELL_SET_PREFIXES)}
         if free_names:
-            spelled = "|".join(sorted(map(re.escape, free_names), key=len, reverse=True))
-            mention_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + spelled + r")(?![A-Za-z0-9_])")
-            free_expansion_re = re.compile(r"\$\{?(?:" + spelled + r")(?![A-Za-z0-9_])")
-            mentioned: set = set()
+            names = frozenset(free_names)
+            longest = max(map(len, names))
+            # The lexer's words and here-documents hold each mention the script's raw text holds, or the lexer read
+            # some of it otherwise than bash (a quote in a comment inside `$( )`; the review of 2d.45).
+            raw = _mentions(script, names, longest)
+            places = {defined[n] for n in names}
+            seen: collections.Counter = collections.Counter()
+            mentioned: collections.Counter = collections.Counter()
             for k, (command, name, _p, _s, _o) in enumerate(infos):
-                # A line's own `NAME=` (`echo "SAFE=$SAFE"`, `printf 'SAFE=%s\\n'`) is no mention; any other is,
-                # arithmetic (`$((SAFE=1))`, `[[ SAFE=1 -eq 1 ]]`, `A[SAFE=1]=x`) and `printf -vSAFE` included.
-                texts = [((k, j), re.sub(r"\A[\"']?[A-Za-z_][A-Za-z0-9_]*=", "", w.shown) if name in ("echo", "printf")
-                          else w.shown) for j, w in enumerate(command.words)] + [
-                    (None, text) for _kind, text, _literal in command.stdin]
-                for place, text in texts:
-                    for found in mention_re.findall(free_expansion_re.sub("", text)):
-                        if defined.get(found) != place:
-                            mentioned.add(found)
-            free_names -= mentioned
+                for j, word in enumerate(command.words):
+                    seen.update(_mentions(word.shown, names, longest))
+                    for text in (word.shown, word.text):
+                        # A line's own `NAME=` (`echo "SAFE=$SAFE"`, `printf 'SAFE=%s\\n'`) and the assignment's own
+                        # name are no mention; any other is (`$((SAFE=1))`, `[[ SAFE=1 -eq 1 ]]`, `A[SAFE=1]=x`,
+                        # `printf -vS''AFE`, `: > "${SAFE=$TITLE}"`, a second name in the assignment's own word).
+                        if name in ("echo", "printf") or (k, j) in places:
+                            text = re.sub(r"\A[\"']?[A-Za-z_][A-Za-z0-9_]*=", "", text, count=1)
+                        mentioned.update(_mentions(text, names, longest))
+                for _kind, text, _literal in command.stdin:
+                    found = _mentions(text, names, longest)
+                    seen.update(found)
+                    mentioned.update(found)
+            free_names = {n for n in free_names if not mentioned[n] and raw[n] == seen[n]}
+
+    def free_ready(name: str, k: int) -> bool:
+        """Whether free name `name`'s assignment has run, with nothing else between, when command `k` runs: it comes
+        before `k`, at the top of the script (no `if`, loop, group or subshell round it), as a command of its own
+        (not a prefix of another command's, which sets the name for that command only), and neither in a pipeline
+        nor in the background nor after `&&` or `||` (the review of 2d.45)."""
+        place = defined_at.get(name)
+        if place is None or place >= k or ctx.get(place, (1, None))[0] != 0:
+            return False
+        command, command_name = infos[place][0], infos[place][1]
+        before = infos[place - 1][0] if place else None
+        return (command_name == "" or command_name in _DECLARERS) and not command.piped \
+            and command.ended_by not in ("|", "|&", "&") \
+            and not (before is not None and before.ended_by in ("&&", "||", "|", "|&", "&"))
 
     def printf_line(k: int) -> list | None:
         """Flagship slice 2d.45 (D-171): the text command `k` prints, in `echo_line`'s pieces, where it is bash's
         builtin `printf` (the caller says the step's shell is bash) given `--` or nothing before a literal format of
         one line that ends with `\\n` or a line feed, with no other backslash or line break, whose directives are
-        `%%`, `%s` with no precision and `%q`, each with at most flags and a width, and with no more arguments than
+        `%%`, `%s` with flags and a width and `%q` with flags, a width and a precision, and with no more arguments than
         directives (bash reuses the format for the rest); else None. A `%s` puts its argument's text in; a `%q`
         stands as `_QUOTED_PIECE`, since bash quotes its argument as one line (`$'a\\nb'`), and its argument may
         hold only expansions `_LINE_PART_RE` or `_free_form` takes, which run no code. Each argument is one quoted
@@ -1992,19 +2058,30 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         not set, or (`free_forms`) a `%q`, an expansion `_free_form` takes, or a name of `free_names` read whole or in
         part; else None."""
         pieces = echo_line(k)
-        if pieces is None and bash and free_forms:
+        from_printf = pieces is None
+        if from_printf and bash and free_forms:
             pieces = printf_line(k)
         if pieces is None or every or source or path_in_env or not (single_line or free_forms) or setter_computed:
             return None
+        command = infos[k][0]
+        words = [w for w in command.words if not w.redirect]
+        # Flagship slice 2d.45, from its review: where the line holds a form of its own, it is read only quoted (an
+        # unquoted result is split and globbed against the files a pull request adds, whose names may hold a line
+        # feed), not in a pipeline, and in a script that runs nothing at the same time (bash writes a line longer
+        # than 4,096 bytes in pieces, between which a write running beside it may put its own).
+        free_ok = free_forms and not (any(w.unquoted for w in words) or command.piped
+                                      or command.ended_by in ("|", "|&", "&") or _BACKGROUND_RE.search(script)
+                                      or re.search(r"[<>]\(", script))
         for part in pieces[1::2]:
-            if free_forms and (part == _QUOTED_PIECE or _free_form(part)):
+            if free_ok and (part == _QUOTED_PIECE or _free_form(part)):
                 continue
             match = _LINE_PART_RE.match(part)
             held_name = match and (match.group("plain") or match.group("name"))
-            if held_name and held_name in free_names:
+            if free_ok and held_name and held_name in free_names and free_ready(held_name, k):
                 continue
-            if not held_name or held_name not in single_line or held_name in assigned or held_name in set_otherwise \
-                    or held_name in touched:
+            # A name of `single_line`'s only in an `echo`, as D-167 reads it: `printf` is reported as before there.
+            if from_printf or not held_name or held_name not in single_line or held_name in assigned \
+                    or held_name in set_otherwise or held_name in touched:
                 return None
         match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", pieces[0])
         return match.group(1) if match else None

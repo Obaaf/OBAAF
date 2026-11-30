@@ -15,6 +15,7 @@ import random
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 from helpers import TempDir
@@ -72,9 +73,7 @@ SHAPES = [
     'echo "SAFE_TITLE=${TITLE//[^a-zA-Z0-9 ._-]/}" >> $GITHUB_ENV',
     'echo "SLUG=${TITLE//[![:alnum:]]/-}" >> "$GITHUB_ENV"',
     'echo "SLUG=${TITLE//[^[:alnum:][:blank:]_-]}" >> "${GITHUB_ENV}"',
-    'echo "PRINTABLE=${TITLE//[^[:print:]]/}" >> "$GITHUB_ENV"',
     'echo "TITLE_LENGTH=${#TITLE}" >> "$GITHUB_ENV"',
-    'echo SAFE_TITLE=${TITLE//[^a-z]/} >> "$GITHUB_ENV"',
     "printf 'TITLE_QUOTED=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\"",
     'printf "TITLE_QUOTED=%q\\n" "$TITLE" >> "$GITHUB_ENV"',
     "printf -- 'TITLE_QUOTED=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\"",
@@ -153,11 +152,11 @@ class TheExpansionTest(unittest.TestCase):
                 assert_kept(self, script)
 
     def test_the_set_reader(self):
-        for body in ("a-z", "a-zA-Z0-9._-", "-a-z", "[:alnum:]", "[:alnum:][:blank:]_-", "[:print:]", "0-9a-f",
+        for body in ("a-z", "a-zA-Z0-9._-", "-a-z", "[:alnum:]", "[:alnum:][:blank:]_-", "0-9a-f",
                      "[:word:]", "a", " "):
             with self.subTest(body=body):
                 self.assertTrue(rules._free_set(body))
-        for body in ("", "[:space:]", "[:cntrl:]", "a-Z", "z-a", " -~", "!-~", "a-z-0", "a/b", "[:alpha", "*", "?",
+        for body in ("", "[:space:]", "[:cntrl:]", "[:print:]", "[:graph:]", "[:punct:]", "a-Z", "z-a", " -~", "!-~", "a-z-0", "a/b", "[:alpha", "*", "?",
                      "\\n", "a\nb", "é", "[:nope:]", "--z", "a--"):
             with self.subTest(body=body):
                 self.assertFalse(rules._free_set(body))
@@ -280,11 +279,100 @@ class TheVariableTest(unittest.TestCase):
                 assert_kept(self, script)
 
     def test_a_name_the_steps_env_sets(self):
-        # Before the assignment runs, `SAFE` holds the `env` value, an outsider's text.
-        script = 'echo "SAFE=$SAFE" >> "$GITHUB_ENV"\nSAFE="${TITLE//[^a-z]/}"'
+        script = 'SAFE="${TITLE//[^a-z]/}"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"'
         self.assertEqual(severities(workflow(script, env=f"TITLE: {TITLE}\nSAFE: {TITLE}")), ["high"])
         self.assertEqual(severities(workflow(script, env=f"TITLE: {TITLE}\nsafe: {TITLE}")), ["high"])
         self.assertEqual(severities(workflow(script)), [])
+
+    def test_the_assignment_must_have_run(self):
+        # Before it runs, the name holds what the step was started with, which an earlier remote action can set.
+        set_line, write = 'SAFE="${TITLE//[^a-z]/}"', 'echo "SAFE=$SAFE" >> "$GITHUB_ENV"'
+        for script in (write + "\n" + set_line, f"if true; then\n  {set_line}\nfi\n{write}",
+                       f"( {set_line} )\n{write}", f"true && {set_line}\n{write}", f"false || {set_line}\n{write}",
+                       f"{set_line} | cat\n{write}", f"{set_line} true\n{write}".replace('" true', '" true'),
+                       f"for i in 1; do {set_line}; done\n{write}", f"{{ {set_line}; }}\n{write}"):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+        self.assertEqual(severities(workflow(f"{set_line} || exit 1\n{write}")), [])
+        self.assertEqual(severities(workflow(f"set -e\n{set_line}\n{write}")), [])
+
+
+class FirstReviewTest(unittest.TestCase):
+    """The first review's ways past `02e0a99`, each run in bash 5.2.21 with a temporary GITHUB_ENV, where bash wrote a
+    second line `MARKER_X=1` and the checker gave no finding. Each is fixed by class."""
+
+    def test_an_unquoted_result_is_globbed(self):
+        # `[:print:]`, `[:punct:]` and `[:graph:]` keep `*?[`, and an unquoted result is globbed against the files a
+        # pull request adds, whose names may hold a line feed. Those classes are out, and a line that holds a form
+        # of its own is read only quoted.
+        for script in ('echo PRINTABLE=${TITLE//[^[:print:]]/} >> "$GITHUB_ENV"',
+                       'echo P=${TITLE//[^[:punct:]]/} >> "$GITHUB_ENV"', 'echo P=${TITLE//[^[:graph:]]/} >> "$GITHUB_ENV"',
+                       'echo P=${TITLE//[^a-z]/} >> "$GITHUB_ENV"', 'echo P=${TITLE:+yes} >> "$GITHUB_ENV"',
+                       'SAFE="*${TITLE:+x}"\necho PRINTABLE=$SAFE >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_writes_running_at_the_same_time(self):
+        # bash writes a line longer than 4,096 bytes in pieces; a write running beside it puts its own between them.
+        for script in ("printf 'NOTES=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\" &\n"
+                       "printf 'COPY1=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\" &\nwait",
+                       "sleep 1 &\nprintf 'NOTES=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\"",
+                       "printf 'A=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\" | printf 'B=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\"",
+                       'tee >(cat) < /dev/null\necho "S=${TITLE//[^a-z]/}" >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_an_echo_that_reads_escapes(self):
+        # `shopt -s xpg_echo` (and macOS's `sh`, bash 3.2 in its POSIX mode) reads `\n` and `\c` in what `echo` prints:
+        # no class that keeps a backslash is read.
+        script = 'shopt -s xpg_echo\necho "X=${TITLE//[^[:print:]]/}" >> "$GITHUB_ENV"'
+        assert_kept(self, script)
+        self.assertNotEqual(severities(workflow('echo "X=${TITLE//[^[:print:]]/}" >> "$GITHUB_ENV"', shell="sh",
+                                                runs_on="macos-latest")), [])
+
+    def test_a_default_that_sets_the_name_where_the_reader_does_not_look(self):
+        for script in ('SAFE="${TITLE//[^a-z]/}"\nL=l\n: > "/dev/nul${L#${SAFE:=$TITLE}}"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"',
+                       'SAFE="${TITLE//[^a-z]/}"\nZERO=0\n: $(( ${ZERO#${SAFE:=$TITLE}} ))\necho "SAFE=$SAFE" >> "$GITHUB_ENV"',
+                       'SAFE="${TITLE//[^a-z]/}"\n: > "/dev/nul${L#${SAFE[0]:=$TITLE}}"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_a_setter_given_the_name_in_quotes(self):
+        for script in ('SAFE="${TITLE//[^a-z]/}"\nprintf -vS\'\'AFE \'%s\' "$TITLE"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"',
+                       'SAFE="${TITLE//[^a-z]/}"\nprintf -vS\\AFE \'%s\' "$TITLE"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"',
+                       'SAFE="${TITLE//[^a-z]/}"\nread -r "S"AFE <<< "$TITLE"\necho "SAFE=$SAFE" >> "$GITHUB_ENV"'):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_the_same_gap_in_d167(self):
+        # D-167's scan read the words as written only: `printf -vHEAD''_REF` set the branch's variable unseen.
+        env = f"TITLE: {TITLE}\nHEAD_REF: ${{{{ github.head_ref }}}}"
+        script = 'printf -vHEAD\'\'_REF \'%s\' "$TITLE"\necho "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"'
+        self.assertEqual(severities(workflow(script, env=env)), ["high"])
+        self.assertEqual(severities(workflow('echo "BRANCH=$HEAD_REF" >> "$GITHUB_ENV"', env=env)), [])
+
+    def test_a_read_before_the_assignment(self):
+        assert_kept(self, 'echo "PR_NOTES=$PR_NOTES" >> "$GITHUB_ENV"\nPR_NOTES="${TITLE//[^a-z]/}"')
+
+    def test_a_quote_in_a_comment_inside_a_substitution(self):
+        # The lexer reads the `'` of `it's` as a quote and pulls the next lines into the substitution; bash runs them.
+        script = ('SAFE="${TITLE//[^a-z]/}"\n: $( : # it\'s\n) "${SAFE:=$TITLE}" $( : # \'\n)\n'
+                  'echo "SAFE=$SAFE" >> "$GITHUB_ENV"')
+        assert_kept(self, script)
+        script = 'SAFE="${TITLE//[^a-z]/}"\n: $( : # it\'s\n)\nread -r SAFE <<< "$TITLE"\n: $( : # \'\n)\n' \
+                 'echo "SAFE=$SAFE" >> "$GITHUB_ENV"'
+        assert_kept(self, script)
+        # A mention in a comment is read too: the raw text and the lexer's words must agree.
+        assert_kept(self, 'SAFE="${TITLE//[^a-z]/}"  # SAFE\necho "SAFE=$SAFE" >> "$GITHUB_ENV"')
+
+    def test_many_names_cost_little(self):
+        names = [f"SAFE_{'x' * 60}_{n}" for n in range(3000)]
+        script = "\n".join(f'{name}="${{TITLE//[^a-z]/}}"' for name in names) + \
+            "\n" + "\n".join(f'echo "{name}=${name}" >> "$GITHUB_ENV"' for name in names[:200])
+        start = time.monotonic()
+        found = reader(script)
+        self.assertEqual(found.state, "set")
+        self.assertLess(time.monotonic() - start, 20)
 
 
 def _bash():
