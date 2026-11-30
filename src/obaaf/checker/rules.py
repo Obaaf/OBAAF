@@ -916,6 +916,73 @@ _LINE_PART_RE = re.compile(
     r"\$(?:(?P<plain>[A-Za-z_][A-Za-z0-9_]*)|\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:"
     r"|(?:##?|%%?)" + _PATTERN + r"|//?" + _PATTERN_NO_SLASH + r"(?:/[A-Za-z0-9_.@+=,/:-]*)?"
     r"|,,?|\^\^?|:[0-9]+(?::[0-9]+)?)\})\Z")
+# Flagship slice 2d.45 (#424, D-171): expansions whose result cannot hold a line break whatever the variable holds,
+# so the text an outsider writes goes through them as text with none: `${#NAME}` (a length), `${NAME:+word}` and
+# `${NAME+word}` (the word or nothing), and `${NAME//[^SET]}` or `${NAME//[!SET]/word}` (every character but those
+# of SET taken out or replaced), with a literal word of `_FREE_TEXT` (no `&`, which bash 5.2 makes the matched
+# text; no `~`, no quote, no space; no `*`, `?` or `[`, which an unquoted result would glob against file names an
+# outsider's pull request can write). SET is read by `_free_set`; it holds no `/`, at which bash ends the pattern
+# whatever the brackets (`${X//[^a/b]/}` takes out only `[^a`, a pattern with an open bracket).
+_FREE_TEXT = r"[A-Za-z0-9_.,:@+=/%-]*"
+_FREE_FORM_RE = re.compile(
+    r"\$\{(?:#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?::?\+" + _FREE_TEXT
+    + r"|//\[[!^](?P<set>[^\[\]/]*(?:\[:[a-z]+:\][^\[\]/]*)*)\](?:/" + _FREE_TEXT + r")?))\}\Z")
+# The classes of a bracket expression that hold no line feed in any locale (`space` and `cntrl` hold one).
+_FREE_CLASSES = frozenset({"alnum", "alpha", "digit", "lower", "upper", "xdigit", "punct", "graph", "print", "word",
+                           "blank"})
+_FREE_SET_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.,:@+=% -")
+# A `%q` directive of bash's `printf` in the pieces `_runner_file_writes` reads of a line: no text `_MARKED_RE` gives.
+_QUOTED_PIECE = "\x03%q"
+
+
+def _free_set(body: str) -> bool:
+    """Whether a bracket expression's set (`a-zA-Z0-9._-` of `[^a-zA-Z0-9._-]`) holds no line feed, in any locale and
+    whether or not bash reads ranges in ASCII order (`globasciiranges`): it is not empty, and each of its items is a
+    class of `_FREE_CLASSES`, a range from a letter to a letter of the same case or a digit to a digit, or one of
+    `_FREE_SET_CHARS` (`-` only first or last, where bash reads it as itself)."""
+    if not body:
+        return False                    # `[^]...`: bash reads the `]` as part of the set, so the bracket is open
+    i = 0
+    while i < len(body):
+        if body.startswith("[:", i):
+            end = body.find(":]", i + 2)
+            if end < 0 or body[i + 2:end] not in _FREE_CLASSES:
+                return False
+            i = end + 2
+            continue
+        char = body[i]
+        if i + 2 < len(body) and body[i + 1] == "-":
+            low, high = char, body[i + 2]
+            if not (low.isascii() and high.isascii() and low <= high and (
+                    low.islower() and high.islower() or low.isupper() and high.isupper()
+                    or low.isdigit() and high.isdigit())):
+                return False
+            i += 3
+            continue
+        if char not in _FREE_SET_CHARS or char == "-" and 0 < i < len(body) - 1:
+            return False                # (`[^a-z-0]`: a `-` bash may read as a range's)
+        i += 1
+    return True
+
+
+def _free_form(part: str) -> bool:
+    """Whether an expansion, as the lexer marks it, is one of `_FREE_FORM_RE` with a set `_free_set` takes."""
+    match = _FREE_FORM_RE.match(part)
+    return bool(match) and (match.group("set") is None or _free_set(match.group("set")))
+
+
+def _free_value(value: str) -> bool:
+    """Whether an assignment's value, as the lexer gives it, is literal text with no line break or backslash and
+    expansions `_free_form` takes (flagship slice 2d.45)."""
+    pieces = _MARKED_RE.split(value)
+    return not any(mark in piece for piece in pieces[0::2] for mark in ("\n", "\r", "\\", "\x00", "\x02", "\x03")) \
+        and all(_free_form(part) for part in pieces[1::2])
+
+
+# A directive of bash's `printf` format: flags, a width, a precision and its conversion (`*` is not read).
+_PRINTF_DIRECTIVE_RE = re.compile(r"%([-+ #0]*)([0-9]*)(\.[0-9]*)?([A-Za-z%])")
+
+
 # Names a line written to GITHUB_ENV keeps OBAAF-GHA-028 for, whatever text it holds: the names that `steers`, those
 # OBAAF's egress action refuses under its `env`, and the families a runner, an action or a common tool reads for its
 # own settings or to find code (an action's inputs are `INPUT_` variables, git's settings `GIT_` ones).
@@ -1510,7 +1577,8 @@ def _delimited_blocks(script: str, infos: list, ctx: dict, members: dict, balanc
 def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean: frozenset = frozenset(),
                         source: bool = False, path_in_env: bool = False,
                         opaque: bool = False, single_line: frozenset = frozenset(),
-                        loose: bool = True, delimit: bool = False) -> RunnerFileWrite | None:
+                        loose: bool = True, delimit: bool = False, free_forms: bool = False,
+                        bash: bool = False) -> RunnerFileWrite | None:
     """What a bash or sh script writes to GITHUB_ENV or GITHUB_PATH of text an outsider can write. `held`: the
     step's environment variables that hold such text, as `env:` spells them; `every`: an `env:` written as one
     expression, so any variable may; `clean`: the step's other `env:` names, which the checker can vouch for;
@@ -1543,7 +1611,16 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     such `echo` must print an empty line or one that begins `NAME=` (not the runner's `NAME<<DELIMITER`), and no
     `env:` value may name the runner's files. An unquoted expansion counts only where `loose` is false (the rule
     has found no extended glob turned on outside the script) and the script names none of `IFS`, `shopt`,
-    `extglob` and `GLOBIGNORE`."""
+    `extglob` and `GLOBIGNORE`.
+
+    `free_forms` (flagship slice 2d.45, D-171): the caller vouches for lines as for `single_line`. Such a line's
+    expansions may then also be ones whose result holds no line break whatever the variable holds (`_free_form`:
+    `${TITLE:+yes}`, `${TITLE//[^a-z]/}`), and names the script sets once, at the top of the script or anywhere,
+    by a plain assignment whose every part is literal text with no line break or backslash or such an expansion
+    (`SAFE="${TITLE//[^a-zA-Z0-9]/}"`), read whole or in part (`_LINE_PART_RE`), where no other command names them
+    and the step's `env` does not set them. `bash` (the step's shell is bash on every runner it may use): the line
+    may also be what bash's builtin `printf` prints from a literal format (`printf_line`), whose `%q` directives
+    quote their argument as one line whatever it holds."""
     if not (held or every or source):
         return None
     if not (path_in_env or _names_runner_files(script)):
@@ -1773,7 +1850,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # given one the checker cannot read (`read "$n"`, `mapfile -C ...`), which may be any of them.
     touched: set = set()
     setter_computed = False
-    if single_line or delimit:
+    if single_line or delimit or free_forms:
         # Flagship slice 2d.42: the same scan for a delimiter drawn at random (`delimiters` below), which may be
         # set by any of these too; a name's other mentions are counted there.
         touch_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + "|".join(
@@ -1802,15 +1879,130 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         if re.search(r"\$\{\s*!", script):
             setter_computed = True      # `${!n:=...}` sets the variable `n` names
 
+    # Flagship slice 2d.45 (D-171): names the script sets once, by a plain assignment (or `export`, `readonly`,
+    # `declare`, `typeset` or `local` with no option) whose every part is literal text with no line break or
+    # backslash or an expansion `_free_form` takes, that bash does not set itself, that the step's `env` does not set
+    # in any letter case, and that no command names but in that assignment and as an expansion: their text holds no
+    # line break whatever the outsider wrote, wherever the assignment stands (before it runs, such a name is unset).
+    free_names: set = set()
+    if free_forms and not opaque:
+        defined: dict = {}          # a name: (its command's index, its word's index), or None where it is not free
+        for k, (command, name, _p, _s, _o) in enumerate(infos):
+            at = _command_name(command.words)[1]
+            places = list(enumerate(command.words[:at]))
+            if name in _DECLARERS:
+                later = [(j, w) for j, w in enumerate(command.words) if j > at and not w.redirect]
+                # An option, or a word the checker cannot read that may be one (`declare "$o" SAFE=...`).
+                options = any(not _ASSIGNMENT_RE.match(w.text) and (w.computed or w.text.startswith(("-", "+")))
+                              for _j, w in later)
+                places += [(j, w) for j, w in later if not (options or w.text.startswith(("-", "+")))]
+                for _j, word in later if options else ():
+                    match = _ASSIGNMENT_RE.match(word.text)
+                    if match:
+                        defined[match.group(1)] = None
+            for j, word in places:
+                match = _ASSIGNMENT_RE.match(word.text) if not word.redirect else None
+                if not match:
+                    continue
+                value = word.text[match.end():]
+                free = not match.group(2) and not word.text[:match.end()].endswith("+=") and not (
+                    not value and command.ended_by == "(") and _free_value(value)
+                target = match.group(1)
+                defined[target] = (k, j) if free and target not in defined else None
+        env_names = {str(name).lower() for name in (*held, *clean)}
+        free_names = {target for target, place in defined.items()
+                      if place is not None and len(assigned.get(target, ())) == 1 and target not in set_otherwise
+                      and target.lower() not in env_names and not _RUNNER_VALUES_RE.match(target)
+                      and target not in _SHELL_SET_NAMES and not target.startswith(_SHELL_SET_PREFIXES)}
+        if free_names:
+            spelled = "|".join(sorted(map(re.escape, free_names), key=len, reverse=True))
+            mention_re = re.compile(r"(?<![A-Za-z0-9_])(?:-[A-Za-z]*)?(" + spelled + r")(?![A-Za-z0-9_])")
+            free_expansion_re = re.compile(r"\$\{?(?:" + spelled + r")(?![A-Za-z0-9_])")
+            mentioned: set = set()
+            for k, (command, name, _p, _s, _o) in enumerate(infos):
+                # A line's own `NAME=` (`echo "SAFE=$SAFE"`, `printf 'SAFE=%s\\n'`) is no mention; any other is,
+                # arithmetic (`$((SAFE=1))`, `[[ SAFE=1 -eq 1 ]]`, `A[SAFE=1]=x`) and `printf -vSAFE` included.
+                texts = [((k, j), re.sub(r"\A[\"']?[A-Za-z_][A-Za-z0-9_]*=", "", w.shown) if name in ("echo", "printf")
+                          else w.shown) for j, w in enumerate(command.words)] + [
+                    (None, text) for _kind, text, _literal in command.stdin]
+                for place, text in texts:
+                    for found in mention_re.findall(free_expansion_re.sub("", text)):
+                        if defined.get(found) != place:
+                            mentioned.add(found)
+            free_names -= mentioned
+
+    def printf_line(k: int) -> list | None:
+        """Flagship slice 2d.45 (D-171): the text command `k` prints, in `echo_line`'s pieces, where it is bash's
+        builtin `printf` (the caller says the step's shell is bash) given `--` or nothing before a literal format of
+        one line that ends with `\\n` or a line feed, with no other backslash or line break, whose directives are
+        `%%`, `%s` with no precision and `%q`, each with at most flags and a width, and with no more arguments than
+        directives (bash reuses the format for the rest); else None. A `%s` puts its argument's text in; a `%q`
+        stands as `_QUOTED_PIECE`, since bash quotes its argument as one line (`$'a\\nb'`), and its argument may
+        hold only expansions `_LINE_PART_RE` or `_free_form` takes, which run no code. Each argument is one quoted
+        word, never split or globbed."""
+        command, name, _parts, _s, _o = infos[k]
+        if name != "printf" or opaque or inputs_redirected(command) or command.stdin:
+            return None
+        args = [w for w in command.words[_command_name(command.words)[1] + 1:] if not w.redirect]
+        if args and plain(args[0]) and args[0].text == "--":
+            args = args[1:]
+        if not args or args[0].computed or args[0].text.startswith("-") or any(
+                w.splits or w.glob or w.brace or w.expr or w.unquoted or '$"' in w.shown for w in args):
+            return None
+        fmt, rest = args[0].text, args[1:]
+        pieces, used, i = [""], 0, 0
+        while i < len(fmt):
+            char = fmt[i]
+            if fmt[i:] == "\\n" or char == "\n" and i == len(fmt) - 1:
+                if used < len(rest) or any(mark in piece for piece in pieces[0::2]
+                                           for mark in ("\n", "\r", "\\", "\x00", "\x02", "\x03")):
+                    return None
+                return pieces
+            if char == "%":
+                directive = _PRINTF_DIRECTIVE_RE.match(fmt, i)
+                if not directive:
+                    return None
+                conversion = directive.group(4)
+                given = rest[used].text if used < len(rest) else ""
+                if directive.group(0) == "%%":
+                    pieces[-1] += "%"
+                elif conversion == "q":
+                    if not all(_LINE_PART_RE.match(part) or _free_form(part) for part in _MARKED_RE.split(given)[1::2]):
+                        return None
+                    pieces += [_QUOTED_PIECE, ""]
+                    used += 1
+                elif conversion == "s" and directive.group(3) is None:
+                    split = _MARKED_RE.split(given)
+                    pieces[-1] += split[0]
+                    pieces += split[1:]
+                    used += 1
+                else:
+                    return None     # `%b` reads escapes, `%c` may print a line feed, a number may print an error
+                i = directive.end()
+                continue
+            if char in ("\\", "\n", "\r", "\x00", "\x02", "\x03"):
+                return None         # another escape (`\\c` stops the output, leaving the line open) or line
+            pieces[-1] += char
+            i += 1
+        return None                 # no line end: the next write would finish this line
+
     def line_name(k: int) -> str | None:
-        """The variable command `k` sets where what it prints (`echo_line`) is one line `NAME=` text whose every
-        expansion is a name of `single_line`'s read whole or in part, which the script does not set; else None."""
+        """The variable command `k` sets where what it prints (`echo_line`, or `printf_line` in bash) is one line
+        `NAME=` text whose every expansion is a name of `single_line`'s read whole or in part, which the script does
+        not set, or (`free_forms`) a `%q`, an expansion `_free_form` takes, or a name of `free_names` read whole or in
+        part; else None."""
         pieces = echo_line(k)
-        if pieces is None or every or source or path_in_env or not single_line or setter_computed:
+        if pieces is None and bash and free_forms:
+            pieces = printf_line(k)
+        if pieces is None or every or source or path_in_env or not (single_line or free_forms) or setter_computed:
             return None
         for part in pieces[1::2]:
+            if free_forms and (part == _QUOTED_PIECE or _free_form(part)):
+                continue
             match = _LINE_PART_RE.match(part)
             held_name = match and (match.group("plain") or match.group("name"))
+            if held_name and held_name in free_names:
+                continue
             if not held_name or held_name not in single_line or held_name in assigned or held_name in set_otherwise \
                     or held_name in touched:
                 return None
@@ -3117,8 +3309,11 @@ class WorkflowRules:
                 # same terms, and not where an `env` sets `PATH` or another name bash steers by, which may decide
                 # what the drawing command runs.
                 delimit = bool(vouch) and not any(_delimit_steers(k) for scope in scopes for k in scope)
+                # Flagship slice 2d.45: the forms whose result holds no line break whatever the outsider wrote, on
+                # the same terms, and bash's `printf %q` only where the step runs in bash on every runner (sh's
+                # `printf` has no `%q`: dash prints what comes before it and stops, leaving the line open).
                 found = _runner_file_writes(script, held_names, every, clean, source, path_in_env, outside,
-                                            single_line, False, delimit)
+                                            single_line, False, delimit, bool(vouch), shells == {"bash"})
             if shells - {"bash", "sh"} and (held_names or every or source) and (
                     self._RUNNER_FILE_TEXT_RE.search(_squeeze(script)) or path_in_env) \
                     and (found is None or found.state != "written"):
