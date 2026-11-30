@@ -1081,9 +1081,12 @@ rules:
       text a shell reads from a pipe, heredoc or here-string read again), and the widest way (comments and
       data heredocs out, quotes and backslashes removed, brackets and commas made spaces, cut where a shell
       starts a command), so an option in a prompt's text or in a JavaScript or Python argument list is read
-      as given. A step in another shell (pwsh is the default on a Windows runner), a github-script script
-      and code given to an interpreter (`python3 -c`, `perl -e`, a heredoc fed to `node`) are read the
-      widest way, the program found anywhere in them, and by their tokens or words (below). An option is matched in any letter case, as `--name=value` and `--name
+      as given. A step in another language, a github-script script and code given to an interpreter
+      (`python3 -c`, `perl -e`, a heredoc fed to `node`) are read the widest way, the program found
+      anywhere in them, and by their tokens (below); since slice 2d.46 (#466) a PowerShell or cmd step
+      (pwsh is the default on a Windows runner), and such code given to `pwsh -Command` or `cmd /c`, is
+      read where a command starts, as bash is, and by its words, a command that is not the program read
+      as bash's reader reads another command's words. An option is matched in any letter case, as `--name=value` and `--name
       value`, and a one-letter option inside a group (`-yp`); nothing after a word `--` is an option, and
       `--name=false` is not a match; a `--` right after an option may be its value and does not end them. "Cannot tell", at most medium, is case `command-computed`, in a step
       that names the tool: a word of the program's command with a variable or substitution outside quotes,
@@ -1150,7 +1153,8 @@ rules:
       and `python eval.py --model qwen -y` high; a runner the checker knows (`ssh`, `tmux`, `docker run`,
       `cross-env`, `xvfb-run`, `op run`, `nix develop -c` and the others its list names), an option named
       for a command (`--exec`, `--command`, `-c`), `python -m` and an interpreter's script named for the
-      program are read as before; a PowerShell or cmd step is read the widest way (#466);
+      program are read as before, and since slice 2d.46 (#466) the same holds in a PowerShell or cmd
+      step, where a script file (`./scripts/eval.ps1`) is any other command;
       options described in a tool's files with no sentence of warning (OpenCode's `--auto` and its hidden
       `--yolo` and `--dangerously-skip-permissions`, Aider's `--yes-always`, Qwen Code's `--approval-mode
       auto`, the CLI's default, and `auto-edit`, Copilot CLI's `--allow-all-paths` and `--allow-all-urls`

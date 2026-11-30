@@ -89,7 +89,10 @@ _RENAMES = frozenset({"alias", "hash", "ln", "cp", "install", "mv", "rsync", "li
 # Option words of a shell that take the next word as their value.
 _SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 # Interpreters and the options that give them code to run.
-_CODE_OPTIONS = {"perl": ("-e", "-E"), "python": ("-c",), "python3": ("-c",), "python2": ("-c",), "ruby": ("-e",),
+# `py` is the Python launcher for Windows, which runs Python with the options and arguments it is given (flagship slice
+# 2d.46: `py -m openhands --headless` in a PowerShell step was read only by the widest reading before it).
+_CODE_OPTIONS = {"perl": ("-e", "-E"), "python": ("-c",), "python3": ("-c",), "python2": ("-c",), "py": ("-c",),
+                 "ruby": ("-e",),
                  "pypy": ("-c",), "pypy3": ("-c",),
                  "node": ("-e", "--eval", "-p", "--print"), "nodejs": ("-e", "--eval"), "php": ("-r",),
                  "pwsh": ("-c", "-command", "-Command", "-CommandWithArgs"),
@@ -1139,7 +1142,7 @@ def _module_at(name0: str, words: list, first: int) -> int | None:
     """The word Python runs as a module (`python -m openhands ...`, `python3 -W error -m openhands ...`): the word
     after a `-m` among the interpreter's own options, before any script or other argument; None otherwise."""
     m = _INTERPRETER_RE.fullmatch(name0)
-    if not m or m.group(1) not in ("python", "python2", "python3", "pypy", "pypy3"):
+    if not m or m.group(1) not in ("python", "python2", "python3", "py", "pypy", "pypy3"):
         return None
     group = "pypy" if m.group(1).startswith("pypy") else "python"
     takes_value, switches = _VALUE_OPTIONS.get(group, frozenset()), _SWITCHES.get(group, "")
@@ -1216,7 +1219,7 @@ def _script_at(name0: str, words: list, first: int) -> int | None:
         return None
     family = m.group(1)
     group = "pypy" if family.startswith("pypy") else family[:-1] if family in ("gawk", "mawk") else family
-    if group in ("python2", "python3"):
+    if group in ("python2", "python3", "py"):
         group = "python"
     takes_value, codes = _VALUE_OPTIONS.get(group, frozenset()), _CODE_OPTIONS.get(family, ())
     n = first + 1
@@ -1254,18 +1257,25 @@ def _start_weakly(words: list, bases: list, i: int, ctx: "_Context", command: "C
         ctx.weak, ctx.started = weak, started
 
 
-_INTERPRETER_RE = re.compile(r"(python|python2|python3|pypy|pypy3|ruby|perl|node|nodejs|php|lua|bun|deno|osascript|tclsh|"
+_INTERPRETER_RE = re.compile(r"(python|python2|python3|py|pypy|pypy3|ruby|perl|node|nodejs|php|lua|bun|deno|osascript|tclsh|"
                              r"pwsh|powershell|cmd|awk|gawk|mawk)(?:[0-9.]*)(?:\.exe)?")
 
 
-def _read_command(command: Command, ctx: _Context) -> None:
+def _read_command(command: Command, ctx: _Context, script_head: bool = False) -> None:
+    """Read one command. `script_head`: its first word is a script file of a PowerShell or cmd step (`./eval.ps1`,
+    `tools\\install.cmd`; flagship slice 2d.46), which runs no builtin or command its name without the suffix
+    names (`eval`, `install`, `test`): read as any other command, whose arguments are read as D-170 reads them."""
     words = [w for w in command.words if not w.redirect]
-    if words and words[0].text == "coproc" and not words[0].computed:
+    if words and words[0].text == "coproc" and not words[0].computed and not script_head:
         words = words[2:] if len(words) > 2 and words[2].text == "{" else words[1:]
     if not words:
         return
     texts = [w.text for w in words]
     bases = [_base(t) if not w.computed else "" for t, w in zip(texts, words)]
+    if script_head:
+        # No name of its own for the readers below: not a runner `_command_positions` reads past (`time`, `command`),
+        # not a builtin `_start` reads (`eval`, `alias`), not a runner of its arguments (`./scripts/script.ps1`).
+        texts[0], bases[0] = "./", ""
     # `GIT_CONFIG_VALUE_0='!cmd'` gives git a setting, which may be a command it runs.
     for t in texts:
         m = re.match(r"GIT_CONFIG_VALUE_\d+=(.*)", t, re.S)
@@ -1654,7 +1664,7 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
         if skip:
             skip = False
             continue
-        if t == "-m" and group in ("python", "python2", "python3", "pypy"):
+        if t == "-m" and group in ("python", "python2", "python3", "py", "pypy"):
             return False                # a module is run (`python -m pkg`): not read, as a repository script is not
         if t == "-f" and group in ("awk", "gaw", "maw"):
             if n + 1 < len(rest) and rest[n + 1].text in ("/dev/stdin", "-"):
@@ -1719,9 +1729,13 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
             _base(w.text) in ctx.programs or _is_package(w.text, ctx.packages))), None)
         if at is not None:
             _read_program_args(_arguments(after[at + 1:]), ctx)
+    # PowerShell or cmd code (`pwsh -Command "..."`, `cmd /c "..."`) is read as a step in that shell is (flagship slice
+    # 2d.46): the program where a command starts in the widest reading, and the commands word by word, so that
+    # `pwsh -Command "python eval.py --agent openhands --headless"` is no run of OpenHands.
+    shell = _shell_language(family)
     for text in texts:
         probe = Reading()
-        _read_widest(text, ctx.programs, ctx.packages, ctx.flags, probe, anywhere=True)
+        _read_widest(text, ctx.programs, ctx.packages, ctx.flags, probe, anywhere=not shell)
         ctx.reading.merge(probe)
         # "Cannot tell" where the code names the tool and holds the start of a warned option it does not
         # complete; code given as a variable is not read at all.
@@ -1736,7 +1750,16 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
                 # (flagship slice 2d.5c2c); `appears`, because a string's prefix (`f"claude ..."`) is
                 # glued to the name once quotes are taken out.
                 from obaaf.checker import agent_code
-                agent_code.read_code(text, family, ctx)
+                if not shell:
+                    agent_code.read_code(text, family, ctx)
+                elif ctx.depth > _MAX_DEPTH:
+                    ctx.cannot_tell("nesting deeper than the checker reads: " + _fact_text(text))
+                else:
+                    ctx.depth += 1
+                    try:
+                        agent_code.read_language(text, family, ctx)
+                    finally:
+                        ctx.depth -= 1
     return True
 
 
@@ -1744,6 +1767,7 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
 # come before a code option in one group (`perl -lne`, `python3 -Ic`).
 _VALUE_OPTIONS = {
     "python": frozenset({"-W", "-X", "--check-hash-based-pycs"}),
+    "py": frozenset({"-W", "-X", "--check-hash-based-pycs"}),
     "pypy": frozenset({"-W", "-X"}),
     "node": frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C",
                        "--conditions", "--input-type", "--title"}),
@@ -1758,6 +1782,7 @@ _VALUE_OPTIONS = {
     "deno": frozenset({"--config", "--import-map"}),
 }
 _SWITCHES = {"python": "bBdEhiIOPqsSuvVxR", "python2": "bBdEhiIOPqsSuvVxR", "python3": "bBdEhiIOPqsSuvVxR",
+             "py": "bBdEhiIOPqsSuvVxR",
              "pypy": "bBdEhiIOPqsSuvVxR",
              "perl": "lnpawsTtWXUcC0123456789", "ruby": "nplawsdvUcy", "node": "p", "nodejs": "p", "bun": "p"}
 _BASH_EXPANSION_RE = re.compile(r"\\[\\$`]|\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]")
@@ -1986,6 +2011,15 @@ def _read_widest(text: str, programs: list, packages: list, flags: list, reading
             _match_known(words[2:], flags, reading)
 
 
+def _shell_language(language: str) -> bool:
+    """Whether a step's shell or an interpreter's name is PowerShell or cmd, whose commands `agent_code` reads word by
+    word (`pwsh`, `powershell`, `pwsh.exe`, `cmd`, `cmd.exe`)."""
+    if not language:
+        return False
+    from obaaf.checker import agent_code
+    return agent_code.family_of(language) in ("pwsh", "cmd")
+
+
 def read_script(text: str, programs: list, packages: list, flags: list, variables: dict | None = None,
                 mentioned: bool | None = None, bash: bool = True, unread: dict | None = None,
                 written_files: set | None = None, loose: bool | None = None, prose: bool = False,
@@ -2035,7 +2069,11 @@ def read_script(text: str, programs: list, packages: list, flags: list, variable
                     out[word] = None
                 shown[fid] = out
             reading.unknown = shown
-    _read_widest(text, programs, packages, flags, reading, anywhere=not bash)
+    # In PowerShell and cmd the program counts only where a command starts, as in bash (flagship slice 2d.46, #466):
+    # their commands are read word by word by `agent_code.read_shell_lines`, which reads another command's arguments as
+    # bash's reader does since D-170. The widest reading took the program anywhere in a command there, so an
+    # evaluation script's `--agent openhands --headless` was high. Code in another language is still read so.
+    _read_widest(text, programs, packages, flags, reading, anywhere=not bash and not _shell_language(language))
     if bash and not prose and not held and reading.hits:
         _unclosed_hits(text, programs, packages, flags, variables, mentioned, unread, written_files, loose, reading)
     if not bash and mentioned:

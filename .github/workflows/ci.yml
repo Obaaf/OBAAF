@@ -914,3 +914,60 @@ jobs:
             case $got in *x*) echo "traces: $form" ;; *) echo "off here (the checker reads it as tracing, the wider reading): $form" ;; esac
           done
           exit "$fail"
+
+  powershell-at-premise:
+    # Flagship slice 2d.46 (#466): OBAAF-GHA-026 reads a PowerShell word that begins with `@name` as a splat (any words,
+    # "cannot tell") only where the name is followed by nothing a word goes on with, and reads `@` anywhere else as
+    # text: inside a word (`user@host`, a path through a scoped package's folder), in a double-quoted string
+    # (`"mail a@b"`) and at the start of a scoped package's name. This job shows what PowerShell 7 and Windows
+    # PowerShell 5.1 hand a program in each case, by running a Python one-liner that prints the arguments it was given;
+    # the package is `@acme-co/tool-x`, a name no agent tool has, so that this is no agent job. The splat and the three
+    # texts are asserted; a scope with a dot (`@trigger.dev/cli`), which PowerShell's issue #21291 says is refused by
+    # design, is recorded, not assumed. It checks nothing out, holds no secret and writes nothing outside its folder.
+    name: "Runner premise: @ in a PowerShell word (2d.46, ${{ matrix.os }}, ${{ matrix.shell }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, shell: pwsh, python: python3}
+          - {os: windows-latest, shell: pwsh, python: python}
+          - {os: windows-latest, shell: powershell, python: python}
+    steps:
+      - name: What PowerShell hands a program for each word
+        shell: ${{ matrix.shell }}
+        env:
+          PY: ${{ matrix.python }}
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $code = 'import sys, json; print(json.dumps(sys.argv[1:]))'
+          $got = & $env:PY -c $code @acme-co/tool-x user@host node_modules/@acme-co/tool-x/cli.js "mail a@b"
+          Write-Output "texts: $got"
+          $want = '["@acme-co/tool-x", "user@host", "node_modules/@acme-co/tool-x/cli.js", "mail a@b"]'
+          if ($got -ne $want) { Write-Output "expected: $want"; exit 1 }
+          $words = @('one', 'two')
+          $got = & $env:PY -c $code @words
+          Write-Output "splat: $got"
+          if ($got -ne '["one", "two"]') { Write-Output 'expected: ["one", "two"]'; exit 1 }
+
+      - name: A scope with a dot (recorded, not assumed)
+        id: dotted
+        continue-on-error: true
+        shell: ${{ matrix.shell }}
+        env:
+          PY: ${{ matrix.python }}
+        run: |
+          & $env:PY -c 'import sys, json; print(json.dumps(sys.argv[1:]))' @trigger.dev/cli
+
+      - name: What the scope with a dot did
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.dotted.outcome }}
+        run: |
+          echo "outcome of the step given @trigger.dev/cli: $OUTCOME"
