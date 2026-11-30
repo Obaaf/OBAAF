@@ -96,7 +96,7 @@ class UnderThePinningRequirementTest(unittest.TestCase):
         self.assertIsNone(stopped)
         self.assertTrue(maybe)
 
-    def test_a_value_that_is_only_space_is_refused_either_way(self):
+    def test_a_value_that_is_only_space_is_an_unpinned_action_as_before(self):
         self.assertEqual(set015(PINNING, "'   '"), "finding medium")
         stopped, _ = stops(files_with("'   '"), PINNING)
         self.assertIn("so GitHub refuses it", stopped)
