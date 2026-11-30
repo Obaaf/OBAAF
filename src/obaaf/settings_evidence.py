@@ -283,6 +283,106 @@ class SettingsEvidence:
         return Assessment(VERIFIED, "the name appears only in the required environment and only protected branches may use it")
 
 
+    # ---- runners (flagship slice 2d.47, #470 item 1)
+    def persistent_runners(self, label_sets: list[list[str]]) -> list[str]:
+        """The names of the runners registered to the repository, not known to be ephemeral, that carry every label
+        of one of ``label_sets``. Empty where the evidence does not qualify or the list was not read in full: the
+        finding then stays what the workflow alone gives. Labels are compared with space round them trimmed and in
+        any letter case, the wider reading, so that more runners match, not fewer."""
+        from obaaf.checker.workflow import is_hosted_label
+
+        entry = self.data["settings"]["self_hosted_runners"]
+        if self.limitations or entry["status"] != "read":
+            return []
+        carried = self._carried()
+        found = set()
+        for labels in label_sets:
+            wanted = {_label_key(label) for label in labels}
+            # An empty set asks for no label, which is no runner's (the review of slice 2d.47); a set that is one of
+            # GitHub's standard labels is taken at its word, as the rule takes `runs-on: ubuntu-latest` alone.
+            if not wanted or len({label.lower() for label in labels}) == 1 and is_hosted_label(labels[0]):
+                continue
+            found.update(name for name, ephemeral, keys in carried if ephemeral is not True and wanted <= keys)
+        return sorted(found)
+
+    def _carried(self) -> list[tuple[str, object, frozenset]]:
+        """Each registered runner's name, ephemeral flag and label keys, worked out once per snapshot."""
+        if getattr(self, "_carried_keys", None) is None:
+            self._carried_keys = [(runner["name"], runner["ephemeral"],
+                                   frozenset(_label_key(label["name"]) for label in runner["labels"]))
+                                  for runner in self.data["settings"]["self_hosted_runners"].get("value") or []]
+        return self._carried_keys
+
+    def larger_runner(self, label_sets: list[list[str]] | None) -> Assessment:
+        """Whether every set of labels a job may run on names a GitHub-hosted runner: one of GitHub's standard
+        labels, as OBAAF-GHA-013 already takes them, or exactly the name of one of the organisation's larger
+        runners, which GitHub gives it as its label (the readings of GitHub's pages on #470), with no runner
+        registered to the repository carrying that label. ``label_sets`` is None where the labels are worked out
+        when the job runs."""
+        from obaaf.checker.rules import CANNOT_TELL, NOT_MET, VERIFIED
+        from obaaf.checker.workflow import _YAML12_SCALAR_RE, is_hosted_label
+
+        if self.limitations:
+            return Assessment(CANNOT_TELL, "; ".join(self.limitations))
+        entries = self.data["settings"]
+        hosted = entries["hosted_runners"]
+        if hosted["status"] == "not_applicable":
+            return Assessment(NOT_MET, f"no larger runner can be listed: {plain(hosted['reason'], 200)}")
+        if hosted["status"] != "read":
+            return Assessment(CANNOT_TELL, self._unread("hosted_runners"))
+        if not label_sets:
+            return Assessment(CANNOT_TELL, "the job's labels are worked out when it runs, so which runner they name "
+                                           "is not known")
+        names = {runner["name"] for runner in hosted["value"]}
+        keys = {_label_key(name) for name in names}
+        named: list[str] = []
+        unsure: list[str] = []
+        for labels in label_sets:
+            distinct = list(dict.fromkeys(labels))
+            if not distinct:
+                return Assessment(CANNOT_TELL, "a set of labels the job may run on is empty")
+            if len({label.lower() for label in distinct}) == 1 and is_hosted_label(distinct[0]):
+                continue        # one of GitHub's standard labels, taken at its word as the rule takes it
+            if len(distinct) == 1 and distinct[0] in names and not _YAML12_SCALAR_RE.fullmatch(distinct[0]):
+                named.append(distinct[0])
+            elif not any(_label_key(label) in keys for label in distinct):
+                return Assessment(NOT_MET, f"{_shown_set(distinct)} names none of the organisation's "
+                                           f"{len(names)} larger runner(s) in the snapshot")
+            else:
+                unsure.append(_shown_set(distinct))
+        if unsure:
+            return Assessment(CANNOT_TELL, f"{unsure[0]} is not exactly one larger runner's name, written as GitHub "
+                                           "gives it: a larger runner carries only its name, and another label, or the "
+                                           "name in another letter case or with space round it, may be routed otherwise")
+        repo = entries["self_hosted_runners"]
+        if named and repo["status"] != "read":
+            return Assessment(CANNOT_TELL, self._unread("self_hosted_runners"))
+        named_keys = {_label_key(name) for name in named}
+        clash = sorted({name for name, _, keys in (self._carried() if named else []) if named_keys & keys})
+        if clash:
+            return Assessment(NOT_MET, f"runner(s) registered to the repository also carry the label: "
+                                       f"{', '.join(quoted_name(name) for name in clash[:5])}")
+        if not named:
+            return Assessment(VERIFIED, "every label is one of GitHub's standard labels")
+        shown = ", ".join(quoted_name(name) for name in sorted(set(named))[:5])
+        return Assessment(VERIFIED, f"the snapshot lists {shown} among the organisation's GitHub-hosted larger "
+                                    "runners, and no runner registered to the repository carries that label")
+
+
+def _label_key(label: str) -> str:
+    """A label as the wider reading compares it: space round it trimmed, in any letter case."""
+    return label.strip().casefold()
+
+
+def quoted_name(name: str) -> str:
+    return '"' + plain(name, 80) + '"'
+
+
+def _shown_set(labels: list[str]) -> str:
+    return "the labels " + ", ".join(quoted_name(label) for label in labels[:5]) if len(labels) > 1 else \
+        "the label " + quoted_name(labels[0])
+
+
 def scan_identity(target: Path, base: Path) -> str | None:
     from obaaf.audit.cli import _origin
     base = base.resolve()

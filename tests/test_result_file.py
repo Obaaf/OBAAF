@@ -11,6 +11,7 @@ outside OBAAF's vocabulary is never written.
 import contextlib
 import datetime
 import io
+import inspect
 import json
 import re
 import shlex
@@ -306,7 +307,12 @@ class NothingOutsideTheVocabularyIsWrittenTest(unittest.TestCase):
         idents = set(re.findall(r'(?:_ID|ident)\s*=\s*"([a-z-]+)"', source))
         idents |= set(re.findall(r'Control\([^)]*"([a-z]+(?:-[a-z]+)+)"\)', source))
         self.assertTrue(idents)
-        self.assertLessEqual(idents, set(result_mod.CONTROL_IDS))
+        # A control the checker adds only with `obaaf check --settings` (flagship slice 2d.47: `larger-runner`,
+        # which `_runner_controls` gives no finding without a snapshot) cannot reach a result file: the result
+        # module runs the check with no settings snapshot. If it ever passes one, these controls need words too.
+        settings_only = {"larger-runner"}
+        self.assertNotIn("--settings", inspect.getsource(result_mod))
+        self.assertLessEqual(idents - settings_only, set(result_mod.CONTROL_IDS))
         self.assertLessEqual(set(wf_mod.LANES), set(result_mod.LANES))
 
 

@@ -526,7 +526,20 @@ rules:
       `workflow_call` (slice 2d.4b1); not followed: the events of a caller in another repository or
       written as `owner/repo/...@ref`, and agents the checker does not recognise. If you verify the selector and runner lifecycle, record the
       evidence in a job-scoped, expiring `ignore` entry (see the checker configuration guide). A
-      declaration is not verification of runtime isolation.
+      declaration is not verification of runtime isolation. With a settings snapshot (`obaaf check
+      --settings FILE`, slice 2d.47), a medium finding for labels that are not standard has one control,
+      `larger-runner`: it is verified, and the finding cleared, when every set of labels the job may run on
+      is one of GitHub's standard labels or exactly the name of one of the organisation's GitHub-hosted
+      larger runners the snapshot lists (GitHub gives a larger runner its name as its label), and no runner
+      registered to the repository carries that label; it is not met for a label that names none of them
+      (a third-party runner service's, for one), and "cannot tell" where a list was not read, the labels
+      are worked out when the job runs, or a label differs from a name only in letter case or space or
+      stands beside another label. Labels that a runner registered to the repository, not known to be
+      ephemeral, carries every one of make the finding high (`registered`), naming the runners; a set that
+      is empty, or one of GitHub's standard labels, is passed over there, as the rule takes those at their word. A group
+      in `runs-on` is not read against the snapshot. The organisation's own self-hosted runners and an
+      enterprise's are not read: one given a larger runner's name as a label could take the job, as with
+      GitHub's standard labels.
     fix: >-
       Run untrusted and agent jobs on GitHub-hosted or ephemeral runners, and keep persistent
       self-hosted runners for the release lane only.

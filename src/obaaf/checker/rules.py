@@ -8161,7 +8161,19 @@ class WorkflowRules:
             written = list(job.runs_on) if sets is None or sets == [list(job.runs_on)] else \
                 list(job.runs_on) + ["resolved: " + " | ".join(", ".join(s) for s in sets)]
             labels = Fact(written, ", ".join(job.runs_on) or "no labels")
-            if kind == "self-hosted":
+            # With a settings snapshot (`--settings`, flagship slice 2d.47): labels that runners registered to the
+            # repository, not known to be ephemeral, carry make the job one that runs on them.
+            persistent = self.settings.persistent_runners(sets) if (
+                self.settings is not None and kind != "self-hosted" and sets and self._plain_labels(job)) else []
+            if persistent:
+                self.add("OBAAF-GHA-013", job.line,
+                         "Job '{job}' runs on {labels}, which runner(s) registered to the repository and not known to "
+                         "be ephemeral carry ({runners}, in the settings snapshot taken {taken}), and " + why + ".",
+                         job, kind="registered" + case, labels=labels,
+                         runners=Fact(persistent, ", ".join(f"'{one_line(name, 80)}'" for name in persistent[:5])
+                                      + (f" and {len(persistent) - 5} more" if len(persistent) > 5 else "")),
+                         taken=Note(self.settings.taken_at), **values)
+            elif kind == "self-hosted":
                 self.add("OBAAF-GHA-013", job.line,
                          "Job '{job}' runs on a self-hosted runner ({labels}) and " + why + ".",
                          job, kind="self-hosted" + case, labels=labels, **values)
@@ -8182,7 +8194,36 @@ class WorkflowRules:
                     self.add("OBAAF-GHA-013", job.line,
                              "Job '{job}' runs on {labels}, which are not standard GitHub-hosted labels, and "
                              + why + ". If this is a self-hosted runner, it must be ephemeral.", job,
-                             severity="medium", kind="other-labels" + case, labels=labels, **values)
+                             severity="medium", kind="other-labels" + case, labels=labels,
+                             controls=self._runner_controls(job, sets), **values)
+
+    def _runner_controls(self, job: Job, sets: list | None) -> list[Control]:
+        """The control that clears OBAAF-GHA-013 `other-labels` with a settings snapshot (flagship slice 2d.47,
+        #470 item 1): every label the job may run on names a GitHub-hosted runner, which takes each job on a new
+        virtual machine. None without `--settings`, so a check without a snapshot reports as before."""
+        if self.settings is None:
+            return []
+        name = ("every label the job may run on names a GitHub-hosted runner: one of the organisation's larger "
+                "runners, which the settings snapshot lists, or one of GitHub's standard labels")
+        if not self._plain_labels(job):
+            reading = (CANNOT_TELL, "a label is written as a number, true or false, a list or a mapping, which "
+                                    "GitHub may read as other text than the checker does")
+        else:
+            found = self.settings.larger_runner(sets)
+            reading = (found.verdict, found.reason)
+        return [Control(name, reading[0], f"Settings snapshot taken {self.settings.taken_at}: {reading[1]}",
+                        "larger-runner")]
+
+    @staticmethod
+    def _plain_labels(job: Job) -> bool:
+        """Whether `runs-on` gives its labels as text: a text, a list of texts, or a mapping whose `labels` is one
+        of those. A label YAML gave as a number or true is printed by Python, which need not be GitHub's text."""
+        value = job.raw.get("runs-on")
+        if isinstance(value, dict):
+            value = value.get("labels")
+        if isinstance(value, list):
+            return all(isinstance(label, str) for label in value)
+        return isinstance(value, str)
 
     # -------------------------------------------------------------- GHA-018
     def signing_keys(self, job: Job) -> None:
