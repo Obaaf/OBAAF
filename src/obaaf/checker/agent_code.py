@@ -2135,6 +2135,16 @@ def _held_lists(code: _Code) -> None:
 
 # ------------------------------------------------------------------------------------- pwsh and cmd
 _CMD_VARIABLE_RE = re.compile(r"%[^%\s]+%|%[*~0-9]|%%\w|![^!\s]+!")
+# In PowerShell a variable is put in by `$` (`$x`, `${x}`, `$(...)`, `$env:X`), outside quotes and inside double ones.
+# `@` splats only where an unquoted word begins with `@name` and the name ends the word or is followed by what makes it
+# an expression (`@args`, `@params`, `@p.Keys`, `@a,`); it is text inside a word (`user@host`, a path through a scoped
+# package's folder, `node_modules/@anthropic-ai/claude-code/cli.js`), in a double-quoted string (`"mail a@b"`) and at
+# the start of a scoped package's name (`@anthropic-ai/claude-code`, which PowerShell hands the program as written).
+# Flagship slice 2d.46: the reader took every `@` before a letter for a splat, so such a word was any words ("cannot
+# tell") once a command's words were read as bash's reader reads them; the advisory CI job "Runner premise: @ in a
+# PowerShell word" shows what PowerShell hands a program.
+_PS_VARIABLE_RE = re.compile(r"\$[\w{(:]")
+_PS_SPLAT_RE = re.compile(r"@(?:\w+:)?\w+(?![\w/\\:@-])")      # a scope too: `@script:flags`, `@global:a`
 
 
 def _ps_words(line: str, family: str, stop: list | None = None) -> list:
@@ -2190,6 +2200,7 @@ def _ps_words(line: str, family: str, stop: list | None = None) -> list:
         # A word: runs of plain text and quoted text joined. Its kind says where a variable is: outside quotes
         # ("plain"), inside double quotes ("double"), or nowhere it is read ("single").
         text, kind = [], "plain"
+        start = i
         unquoted, in_double = [], []
         while i < n and not line[i].isspace() and not (line[i] in ";|" or (not ps and line[i] in "&<>()") or (
                 ps and line[i] in "{}")):
@@ -2225,8 +2236,8 @@ def _ps_words(line: str, family: str, stop: list | None = None) -> list:
             text.append(ch)
             unquoted.append(ch)
             i += 1
-        var_re = _CMD_VARIABLE_RE if not ps else re.compile(r"\$[\w{(:]|@\w")
-        if var_re.search("".join(unquoted)) or "${{" in "".join(unquoted):
+        var_re = _CMD_VARIABLE_RE if not ps else _PS_VARIABLE_RE
+        if var_re.search("".join(unquoted)) or "${{" in "".join(unquoted) or (ps and _PS_SPLAT_RE.match(line, start)):
             kind = "plain"
         elif any(var_re.search(d) or "${{" in d for d in in_double):
             kind = "double"
@@ -2276,7 +2287,8 @@ def _shell_words(raw: str, kind: str, family: str) -> af.Word:
     of words (an array is passed as several in PowerShell; cmd splits); one inside double quotes is one."""
     if "${{" in raw or re.search("\x02\\d*\x02", raw):
         return [af.Word(text="\x00", shown=raw, splits=True)]      # pasted in before the script runs
-    variable = (_CMD_VARIABLE_RE.search(raw) if family == "cmd" else re.search(r"\$[\w{(:]|@\w", raw))
+    variable = (_CMD_VARIABLE_RE.search(raw) if family == "cmd" else _PS_VARIABLE_RE.search(raw) or (
+        _PS_SPLAT_RE.match(raw) if kind == "plain" else None))
     if kind == "group":
         literal = re.fullmatch(r"@?\(\s*((?:'[^']*'\s*,?\s*)+)\)", raw)
         if literal and family == "pwsh":
@@ -2329,6 +2341,10 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
     # so `'acne'` and a bracket left open at a line's end (`$x = (`) were "cannot tell" for Continue's `cn`.
     mentioned = ctx.mentioned or af.names(text, ctx.programs, ctx.packages)
     runs = ctx.runs
+    # The scripts this text writes, kept on the context, so that a nested `cmd /c` or `pwsh -c` sees them too (from the
+    # third review); bash's reader takes them for files written in the step.
+    ctx.written.update(_written_files(lines, family))
+    written = ctx.written
     for line in lines:
         if family == "cmd" and re.match(r"\s*@?\s*(?::|rem(?:$|[\s.:/\\]))", line, re.I):
             # A label (`:name`, `::`) or a `rem` line runs nothing, `&` and what follows included (2d.27a, from its
@@ -2340,9 +2356,14 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
         # where a command starts or after `if`'s condition opens a block. What such a bracket holds is still read, as
         # before, but not given to the lanes (`ctx.runs`; 2d.27a, from its review).
         literal = 0
+        # Whether the command being gathered reads the output of the one before it (`Get-Content s.sh | bash`), as a
+        # `Command`'s `piped` says for bash's reader (flagship slice 2d.46).
+        piped, previous = False, []
         for w in words + [(";", "op")]:
             if w[1] == "op":
-                _shell_command(segment, ctx, family, aliases, mentioned, maybe)
+                _shell_command(segment, ctx, family, aliases, mentioned, maybe, piped=piped,
+                               before=previous if piped else None, written=written)
+                piped, previous = w[0] == "|", segment
                 head = [x for x in segment if x[0] != "@"]
                 if family == "cmd" and w[0] == "(" and (literal or head and head[0][0].lstrip("@").lower() != "if"):
                     literal += 1
@@ -2360,6 +2381,7 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
                 if segment:
                     _shell_command(segment, ctx, family, aliases, mentioned, maybe)    # `for ... do claude %%a`
                 segment = []
+                piped = False
             else:
                 segment.append(w)
         ctx.runs = runs
@@ -2415,13 +2437,21 @@ def _used_names(raw: str, ps: bool) -> set:
 
 
 def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, mentioned: bool,
-                   maybe: set = frozenset()) -> None:
+                   maybe: set = frozenset(), piped: bool = False, before: list | None = None,
+                   written: set = frozenset()) -> None:
     ps = family == "pwsh"
     i = 0
+    runner_target = False       # the program is a package runner's target (`npx @anthropic-ai/claude-code ...`)
     if ps and len(words) >= 2 and words[0][0].startswith("$") and words[1][0] in ("=", "+=") and words[0][1] == "plain":
         i = 2                               # `$out = claude -p x`
     while i < len(words) and words[i][1] == "plain" and words[i][0].lower() in (("&", ".") if ps else ("@", "call")):
         i += 1
+    if ps and i + 1 < len(words) and words[i][1] == "plain" and words[i][0].lower() in ("return", "throw", "exit"):
+        # `return`, `throw` and `exit` take a pipeline, whose first word may be a command (`return claude -p x`; flagship
+        # slice 2d.46, from its review); a string after them is a value (`throw "claude failed"`).
+        i += 1
+        while i < len(words) and words[i][1] == "plain" and words[i][0] in ("&", "."):
+            i += 1
     while not ps and i < len(words) and words[i][0].lower() == "if":
         # `if [not] [/i] (exist X | defined X | errorlevel N | A==B | A op B) command`, any number of times
         # (`if a==a if b==b claude ...`; flagship slice 2d.27a, from its review)
@@ -2482,16 +2512,25 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
         elif low in ("bash", "sh") and i + 2 < len(words) and words[i + 1][0] == "-c":
             # The script's own `mentioned`, not `True` (2d.23): `bash -c '$X --y'` is "cannot tell" only in a
             # script that names the tool; bash's own readers still test a command word and `IFS=` for the letters.
-            probe = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(), ctx.reading,
+            # The scripts the text wrote are files written in the step to bash's reader (`bash -c ./run.sh`; the fourth
+            # review).
+            probe = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(ctx.written), ctx.reading,
                                 depth=ctx.depth + 1, loose=True, started=ctx.started)
             af._read_text(words[i + 2][0], probe)
             return
-        elif low in ("npx", "bunx", "pnpx", "pnpm", "yarn"):
+        elif low in ("npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "bun"):
             j = i + 1
+            if low in ("pnpm", "yarn", "npm", "bun") and j < len(words) and words[j][0].lower() in ("dlx", "exec", "x"):
+                # `pnpm dlx @anthropic-ai/claude-code ...`, `npm exec ...`, `bun x ...`, as bash's reader has them
+                # (flagship slice 2d.46: the package was read as a splat by bash's reader of this command).
+                j += 1
+            elif low in ("npm", "bun"):
+                j = len(words)          # `npm install ...`, `bun run ...`: not a package runner's target
             while j < len(words) and words[j][0].startswith("-"):
                 j += 2 if words[j][0] in ("-p", "--package") else 1
             if j < len(words) and (af._is_package(words[j][0], ctx.packages) or af._base(words[j][0]) in ctx.programs):
                 i = j
+                runner_target = True
     if i >= len(words):
         return
     raw, kind = words[i]
@@ -2531,7 +2570,38 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             for flag in ctx.flags:
                 if flag["id"] not in ctx.reading.hits:
                     ctx.reading.cannot_tell(flag, af._fact_text(" ".join(w[0] for w in words)))
+            return
+        if ps and name in _PS_EXPRESSIONS and ctx.written and mentioned and any(
+                _written_name(part) in ctx.written for w, _k in rest for part in re.split(r"[\s()'\"]+", w)):
+            # `iex (Get-Content run.ps1 -Raw)`: a script the text wrote, run as code (from the third review).
+            for flag in ctx.flags:
+                if flag["id"] not in ctx.reading.hits:
+                    ctx.reading.cannot_tell(flag, af._fact_text(" ".join(w[0] for w in words)) +
+                                            ", a script written in the step")
+            return
+        if not (ps and (name in ("start-process", "saps") or name in _PS_EXPRESSIONS)):
+            # `Start-Process`, `iex` and `Invoke-Expression` have readings of their own above, which the lanes share
+            # (2d.27a): `iex` runs one string as code and refuses more words, so `iex '& ' claude.exe --print x` runs
+            # nothing (found by the generated cases of `test_shell_lanes`).
+            _other_command(words, i, ctx, family, mentioned, piped, before, written)
         return
+    args = _command_args(rest, family)
+    _ran(ctx, runs, args)
+    if runner_target and args and args[0].text == "--" and not args[0].computed:
+        # A package runner passes the words after `--` on to the package (`npm exec @anthropic-ai/claude-code --
+        # --dangerously-skip-permissions`), as bash's reader has it (flagship slice 2d.46: the widest reading, which
+        # read this before the slice, no longer takes the program anywhere in a command). The lanes are given the
+        # command line as written, as before.
+        args = args[1:]
+    _read_shell_args(args, ctx, family, words)
+
+
+def _command_args(rest: list, family: str, quoted_shown: bool = False) -> list:
+    """The words after a PowerShell or cmd command's own word, as `agent_flags.Word`s: a redirection and its target
+    left out, and the words after PowerShell's `--%` as written. `quoted_shown`: a PowerShell string in double quotes
+    that puts in a variable is shown in its quotes, as bash's reader reads a quoted command line given to a runner
+    (`ssh host "claude $F"`, `tmux new -d "claude $F"`; flagship slice 2d.46)."""
+    ps = family == "pwsh"
     args: list = []
     skip = False
     stop_parsing = False
@@ -2551,9 +2621,228 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             args.append(af.Word(text="\x00", shown=raw2, splits=True) if _CMD_VARIABLE_RE.search(raw2) else
                         af.Word(text=raw2, shown=raw2))
             continue
-        args.extend(_shell_words(raw2, kind2, family))
-    _ran(ctx, runs, args)
-    _read_shell_args(args, ctx, family, words)
+        made = _shell_words(raw2, kind2, family)
+        if quoted_shown and ps and kind2 == "double" and len(made) == 1 and made[0].quoted:
+            made[0].shown = '"' + raw2.replace('"', '\\"') + '"'
+        args.extend(made)
+    return args
+
+
+def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned: bool, piped: bool,
+                   before: list | None = None, written: set = frozenset()) -> None:
+    """A PowerShell or cmd command whose own word names a command that is not the program (`python eval.py ...`,
+    `docker run img claude ...`, `wsl claude ...`, `uvx openhands ...`): its words are read as bash's reader reads a
+    command's (`agent_flags._read_command`, flagship slice 2d.46, #466), so that a runner the checker knows reads the
+    program named among its arguments in full, a data command (`echo`, `git`, `ollama run`) not at all, and any other
+    command only for a warned option written after the name, and not where the name is the value of the option before
+    it (D-170). Before this slice such a step was read only the widest way, the program found anywhere in a command, so
+    `python eval.py --agent openhands --headless` was high. Only a command word the checker can read as written is
+    read so: a variable or a group there is OBAAF-GHA-026's "cannot tell" above, and in PowerShell a quoted word that
+    no `&` or `.` calls is a string, not a command. Not where no warned option is asked for (the lanes'
+    `program_lines`), which reads only the program's own command lines."""
+    if not ctx.flags:
+        return
+    written = written or ctx.written        # a nested `cmd /c` or `pwsh -c` reads the text's scripts too
+    raw, kind = words[i]
+    if family == "pwsh" and (af._base(raw) in _PS_DATA_COMMANDS or (
+            _PS_CMDLET_RE.fullmatch(raw) and af._base(raw) not in af._ARGUMENT_RUNNERS)):
+        # Also a cmdlet or function named as PowerShell names them, `Verb-Noun` (`Invoke-RestMethod -Body "claude
+        # finished: $result"`, `Send-MailMessage`, `Set-Variable`, `Write-Log`): its words are values given to its
+        # parameters, not a command line (found by the review). The widest reading still reads such a command as D-170
+        # reads bash, and `Start-Process`, `Invoke-Expression` and `Invoke-Command`'s blocks are read elsewhere.
+        return
+    if kind not in ("plain", "single", "double") or (family == "pwsh" and kind != "plain" and not (
+            i > 0 and words[i - 1][0] in ("&", "."))):
+        return
+    head = _shell_words(raw, kind, family)
+    if len(head) != 1 or head[0].computed:
+        return
+    if re.match(r"[&|;]\s", raw):
+        # A word that begins with an operator and a space is a string glued to a word (`"& "C:\\Program`), given to the
+        # command before it, not a command (a case of `test_shell_lanes`' generated commands).
+        return
+    if kind == "plain" and re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", raw):
+        # `NAME=value command ...` sets a variable for the command in bash; PowerShell and cmd have no such form and
+        # run a command named `NAME=value`, which fails, so bash's reader is not given it (its words would start a
+        # command there: `args=(--case "$CASE")` read as bash ran the group).
+        return
+    if ctx.depth > af._MAX_DEPTH:
+        ctx.cannot_tell("nesting deeper than the checker reads: " + af._fact_text(" ".join(w[0] for w in words)))
+        return
+    # What the command before a pipe writes, where it is known (`'echo hi' | bash`, `Write-Output 'uname -a' | wsl bash`):
+    # bash's reader reads a shell's or an interpreter's code from it, as from `echo` in bash (from the review).
+    literal = _literal_words(before, family) if piped and before else None
+    known = af.Command(words=[af.Word(text="echo", shown="echo")] + [af.Word(text=t, shown=t) for t in literal]) if (
+        literal is not None) else None
+    if _runs_written(raw, family, written):
+        # A file the script writes, run by it (`Set-Content run.ps1 '...'; ./run.ps1`, `echo ... > run.cmd & call
+        # run.cmd`): its text is not read here, as bash's reader has it (from the second review).
+        if mentioned:
+            for flag in ctx.flags:
+                if flag["id"] not in ctx.reading.hits:
+                    ctx.reading.cannot_tell(flag, raw + ", a file written in the step")
+        return
+    args = _command_args(words[i + 1:], family, quoted_shown=True)
+    for w in args:
+        if not w.computed and "\\" in w.text:
+            w.text = w.text.replace("\\", "/")    # a folder's separator, as bash's reader writes one
+    previous = head[0].text.replace("\\", "/")
+    for w in args:
+        if not w.computed and af.path_fragment(w.text, previous, ctx.programs, ctx.packages):
+            w.text = "./"                           # the end of a path left in pieces, no program's name
+        previous = w.text
+    if written and any(not w.computed and _written_name(w.text) in written for w in args) and not (
+            af._base(raw) in af._DATA_COMMANDS):
+        # A script the step wrote, given to a shell, an interpreter or a runner (`powershell -ExecutionPolicy Bypass
+        # -File .\run.ps1`, `wsl ./run.sh`, `cmd /c run.cmd`): its text is not read here (from the third review).
+        if mentioned:
+            for flag in ctx.flags:
+                if flag["id"] not in ctx.reading.hits:
+                    ctx.reading.cannot_tell(flag, af._fact_text(" ".join(w[0] for w in words[i:])) +
+                                            ", a script written in the step")
+        return
+    if not any(w.computed for w in args) and not any(af.appears(w.text, ctx.programs, ctx.packages) for w in head + args) and (
+            not piped):
+        return                      # no word names the tool or may hold it (the common case, kept cheap)
+    command = af.Command(words=head + args, piped=piped, before=known)
+    # A context of its own, as `_read_shell_args` has: the reading is shared, the program list is copied (bash's reader
+    # adds an alias's name to it), "cannot tell" follows whether the script names the tool, and the lanes' `runs` are
+    # not given what bash's reader finds.
+    sub = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(), ctx.reading,
+                      depth=ctx.depth + 1, loose=True, started=ctx.started)
+    af._read_command(command, sub, script_head=_script_file(raw) or af._base(raw) in _BASH_ONLY)
+
+
+# PowerShell's own commands whose arguments are text they write, read or test, never a command they run, as `echo`,
+# `cat`, `grep` and `test` are on bash's data list (`af._DATA_COMMANDS`, which holds `echo`, `cat` and `type` too): a
+# program's name among their arguments is not read (`Write-Host "claude finished: $result"`, a case of slice 2d.5c2c's
+# review, would otherwise be "cannot tell" as a quoted command line given to an unknown command).
+_PS_DATA_COMMANDS = frozenset({
+    "write-host", "write-output", "write", "write-error", "write-warning", "write-verbose", "write-debug",
+    "write-information", "write-progress", "out-file", "out-host", "out-null", "out-string", "set-content",
+    "add-content", "get-content", "gc", "select-string", "sls", "get-command", "gcm", "get-help", "test-path", "irm",
+    "iwr",
+    "join-path", "split-path", "resolve-path"})
+
+
+# PowerShell's commands that write a file, and the parameters that name it.
+# A copy or a move is not one: bash's reader does not count `cp scripts/review.py review.py` either, and the text copied is
+# the repository's (the fourth review).
+_PS_WRITERS = frozenset({"set-content", "add-content", "out-file", "new-item", "tee-object", "sc", "ac", "ni"})
+_PS_PATH_PARAMETERS = ("-path", "-filepath", "-literalpath", "-pspath", "-destination")
+# A script by its suffix, whose text a shell or an interpreter runs (not a program such as `python.exe`, nor a folder or
+# a file of another kind: `New-Item -ItemType Directory -Path docker` is no script; from the third review).
+_SCRIPT_SUFFIX_RE = re.compile(r"\.(ps1|psm1|cmd|bat|sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php)$", re.I)
+
+
+def _written_name(word: str) -> str:
+    return word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+
+
+def _runs_written(raw: str, family: str, written: set) -> bool:
+    """Whether a command word runs a script the text wrote: a path to it (`./run.ps1`, `.\\run.cmd`), or in cmd its name
+    without the suffix too (`run` runs `run.cmd`); in PowerShell a bare name runs no file of the folder."""
+    if not written:
+        return False
+    name = _written_name(raw)
+    if "/" in raw.replace("\\", "/") or family == "cmd":
+        return name in written or (family == "cmd" and "." not in name and any(
+            name + suffix in written for suffix in (".cmd", ".bat")))
+    return False
+
+
+def _written_files(lines: list, family: str) -> set:
+    """The scripts a PowerShell or cmd script writes, by their last part in lower case (`run.ps1`): a redirection's
+    target (`> run.cmd`, `>> x.sh`), and in PowerShell the path given to `Set-Content`, `Add-Content`, `Out-File`,
+    `New-Item` or `Tee-Object` (its `-Path`, `-FilePath`, `-LiteralPath` or `-Destination`, also as `-Path:x`, else its
+    first word that is no parameter). Only a file named as a script (`_SCRIPT_SUFFIX_RE`) counts."""
+    out: set = set()
+
+    def add(word: str) -> None:
+        name = _written_name(word)
+        if name and _SCRIPT_SUFFIX_RE.search(name):
+            out.add(name)
+    for line in lines:
+        if ">" not in line and not re.search(r"(?i)content|out-file|new-item|tee-object|copy|move|\b(?:sc|ac|ni|cp|mv)\b",
+                                             line):
+            continue                # the common line, kept cheap
+        words = _ps_words(line, family)
+        for n, (raw, kind) in enumerate(words):
+            if kind == "redirect" and ">" in raw and not re.search(r"&[0-9]$", raw) and n + 1 < len(words):
+                add(words[n + 1][0])
+        if family != "pwsh":
+            continue
+        segment: list = []
+        for w in words + [(";", "op")]:
+            if w[1] != "op":
+                segment.append(w)
+                continue
+            plain = [x for x in segment if x[1] != "redirect"]
+            if plain and af._base(plain[0][0]) in _PS_WRITERS:
+                rest = plain[1:]
+                named = None
+                for k, (word, _kind) in enumerate(rest):
+                    name, colon, value = word.lower().partition(":")
+                    if name in _PS_PATH_PARAMETERS:
+                        named = word.split(":", 1)[1] if colon and value else (rest[k + 1][0] if k + 1 < len(rest)
+                                                                                else None)
+                        break
+                positional = [x[0] for x in rest if not x[0].startswith("-")]
+                if named is not None:
+                    add(named)
+                elif positional:
+                    add(positional[0])
+            segment = []
+    return out
+
+
+# A PowerShell cmdlet's or function's name, `Verb-Noun` (`Invoke-RestMethod`, `Write-Log`).
+_PS_CMDLET_RE = re.compile(r"[A-Za-z]+-[A-Za-z][A-Za-z0-9]*")
+
+
+def _literal_words(words: list, family: str) -> list | None:
+    """The words a PowerShell or cmd command writes to a pipe where the checker knows them: a string on its own
+    (`'echo hi'`, `"y"`), or `echo`, `Write-Output` or `write` given only literal words; None otherwise."""
+    words = [w for w in words if not (w[1] == "plain" and w[0] in ("&", ".", "@"))]
+    if family == "pwsh" and len(words) == 1 and words[0][1] in ("single", "double"):
+        return None if words[0][1] == "double" and _PS_VARIABLE_RE.search(words[0][0]) else [words[0][0]]
+    if not words or words[0][1] != "plain" or af._base(words[0][0]) not in ("echo", "write-output", "write"):
+        return None
+    out = []
+    for raw, kind in words[1:]:
+        made = _shell_words(raw, kind, family)
+        if kind not in ("plain", "single", "double") or len(made) != 1 or made[0].computed:
+            return None
+        out.append(made[0].text)
+    return out
+
+
+# Builtins of bash that bash's reader reads by their name (`eval`, `source`, `alias`, `trap`, `command`, `builtin`,
+# `exec`, `time`, `coproc`) and that are no command of PowerShell or cmd: there such a word names some other program, read
+# as any other command (`alias c='command claude'` in a cmd step defines nothing).
+_BASH_ONLY = frozenset({"eval", "source", "alias", "trap", "command", "builtin", "exec", "time", "coproc"})
+
+
+# What bash's reader takes a command's name for, after its folder and a Windows suffix are taken out (`af._base`), that a
+# script file of the same name is not: npm's and the runners' shims on Windows are `npx.cmd`, `cross-env.cmd`.
+_SHIM_NAMES = frozenset({"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "bun", "uvx", "pipx"})
+
+
+def _script_file(raw: str) -> bool:
+    """Whether a PowerShell or cmd command's word names a script file, not a command bash's reader knows by its name
+    (flagship slice 2d.46): a file of the repository (`./scripts/eval.ps1`, `.\\tools\\install.cmd`, `bin/test`), or a
+    PowerShell or batch script by its suffix (`eval.ps1`, `setup.bat`), unless the name is a runner's or a package
+    runner's, whose shims carry such a suffix (`npx.cmd`, `cross-env.cmd`). Without this, `./scripts/eval.ps1
+    -Provider $env:P` was read as bash's `eval` of unknown text ("cannot tell"), and `.\\install.ps1 claude` as `install`
+    copying the program."""
+    path = raw.replace("\\", "/")
+    # A Windows absolute path (`C:\Program Files\Docker\docker.exe`, `\\server\share\x.exe`) names an installed program,
+    # as `/usr/bin/docker` does for bash's reader.
+    if not af._command_path(path) and not re.match(r"[A-Za-z]:/|//", path):
+        return True
+    name = af._base(path)
+    return bool(re.search(r"\.(ps1|bat|cmd)$", path, re.I)) and name not in af._ARGUMENT_RUNNERS and (
+        name not in _SHIM_NAMES)
 
 
 def _start_process(rest: list, ctx: af._Context, mentioned: bool) -> None:
@@ -2613,6 +2902,17 @@ def _start_process(rest: list, ctx: af._Context, mentioned: bool) -> None:
         file_path, positional = positional[0], positional[1:]
     if arguments is None and positional:
         arguments = [positional[0]]
+    if file_path is not None and not (af._base(file_path[0]) in ctx.programs or af._is_package(
+            file_path[0], ctx.packages)) and ctx.written and mentioned and (
+            _written_name(file_path[0]) in ctx.written or any(
+                _written_name(part) in ctx.written for raw, _kind in (arguments or []) for part in re.split(
+                    r"[\s,]+", raw))):
+        # `Start-Process run.cmd`, `Start-Process pwsh -ArgumentList '-File run.ps1'`: a script the text wrote (flagship
+        # slice 2d.46, from its third review).
+        for flag in ctx.flags:
+            if flag["id"] not in ctx.reading.hits:
+                ctx.reading.cannot_tell(flag, "Start-Process " + file_path[0] + ", a script written in the step")
+        return
     if file_path is None or not (af._base(file_path[0]) in ctx.programs or af._is_package(file_path[0], ctx.packages)):
         return
     if arguments is None:
@@ -2621,7 +2921,8 @@ def _start_process(rest: list, ctx: af._Context, mentioned: bool) -> None:
     words: list = []
     for raw, kind in arguments:
         raw = raw.rstrip(",")
-        if kind != "single" and re.search(r"\$[\w{(]|@\w", raw) or kind == "group":
+        if kind != "single" and (re.search(r"\$[\w{(]", raw) or kind == "plain" and _PS_SPLAT_RE.match(raw)) or (
+                kind == "group"):
             words.append(af.Word(text="\x00", shown=raw, splits=True))
         else:
             words.extend(af.Word(text=w, shown=w) for part in raw.split(",") for w in part.split())
