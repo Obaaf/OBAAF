@@ -4,6 +4,16 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The settings audit does not guess what the pinning requirement does with images and padded references
+
+Slice 2b.12, #209 items 1 to 3; decision D-176, proposed. Under the repository's requirement that actions be pinned to a full commit, `obaaf audit` took a `docker://` image in lower case to pass and `Docker://` in another letter case, or a `uses` with space round it, to be refused. What GitHub does with any of them was not established.
+
+- **Under the requirement, an image is neither a pass nor a refusal.** `docker://` in any letter case, with a digest or not, makes its file one GitHub may not run, and `OBAAF-SET-015` says "cannot tell" for it. A required check reported only by such a file is "cannot tell" for `OBAAF-SET-006` to `008` where it was counted as reported. `Docker://alpine` no longer gives a definite medium.
+- **A reference with space or a line break round it** is read trimmed. If it is not pinned once trimmed, it is refused under the requirement whether GitHub trims it or not, and stays a finding; a value that is only space stays an unpinned action, as before. If it passes once trimmed (a pin written `"<sha>\n"` by a block scalar, or a local action written `' ./x'`), it is "cannot tell" where it was a definite medium. Whatever the settings, a `uses` with space at its start or end, or in another form `obaaf check` cannot place (`respelled_reference`), makes its file one GitHub may not run. `obaaf check` reports space at the start, and those other forms, as an error of the file, and reads past space at the end of another repository's reference with an `@`, or of an image.
+- **With the requirement not known** (the setting not read, or GitHub's answer silent), a file whose only doubtful references are images or references with space round them is "cannot tell" for `OBAAF-SET-015`, where `Docker://` was and a lower-case image did not apply.
+- **Without the requirement** images are read as before. `Docker://` is now an image there, so beside pinned actions it no longer keeps `OBAAF-SET-015`'s low finding ("every action is pinned and pinning is not required") from being given, so `--fail-on low` can fail where it passed. The same holds for a local action written `' ./x'` or `' $/x'` and an image with space round it, which were unpinned actions. A pin followed by space or a line break (`"<sha>\n"`), which is not a pin as written, still keeps it from being given; a pin with space before it does not, as before.
+- `obaaf check` is unchanged. This repository's and Expectrail's recorded audit reports are byte-identical.
+
 ### The settings audit's runner limits: `OBAAF-SET-014` without the workflow files, lists read in part, and files that name one thing twice
 
 Slice 2b.11, #470 items 3 and 4; decision D-175, proposed. Slice 2b.10 (D-173) stated three limits; this lifts two and says why the third stays.

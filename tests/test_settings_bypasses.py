@@ -380,8 +380,12 @@ class PinningTest(unittest.TestCase):
         return {"u.yml": wf("  push:\n", job("u", steps=f"      - uses: {target}\n"))}
 
     def test_a_64_digit_ref_and_a_sha_with_a_line_break_are_not_pins(self):
-        for target in ("actions/checkout@" + "a" * 64, f'"{PIN}\\n"'):
-            self.assertEqual(answered(assess(ADMIN, self.uses(target)), "OBAAF-SET-015"), "finding medium", target)
+        self.assertEqual(answered(assess(ADMIN, self.uses("actions/checkout@" + "a" * 64)), "OBAAF-SET-015"),
+                         "finding medium")
+        # A line break after a pin: GitHub either trims it, and the pin holds, or refuses the value. Which was not
+        # established, so since slice 2b.12 (#209 item 2) it is "cannot tell", neither a definite refusal nor a pass.
+        target = f'"{PIN}\\n"'
+        self.assertEqual(answered(assess(ADMIN, self.uses(target)), "OBAAF-SET-015"), "cannot-tell", target)
 
     def test_a_self_repository_action_is_local(self):
         found = assess(ADMIN, {"u.yml": wf("  push:\n", job("u", steps=f"      - uses: {PIN}\n"
