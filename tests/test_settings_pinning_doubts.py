@@ -158,11 +158,17 @@ class WithoutTheRequirementTest(unittest.TestCase):
         self.assertEqual(set015(FREE, "docker://alpine:3.20"), "not-applicable")
         self.assertEqual(stops(files_with("docker://alpine:3.20"), FREE), (None, None))
 
-    def test_a_pin_written_with_space_round_it_is_not_known_to_be_pinned(self):
-        # Before, it was an action that is not pinned; the low finding "every action is pinned" is not given for it.
-        for uses in (f"' {PIN}'", f'"{PIN}\\n"', "'   '"):
+    def test_the_low_finding_and_references_with_space_round_them(self):
+        # The low finding says every action is pinned. A pin followed by space or a line break is not a pin as
+        # written, and was an unpinned action before: it still keeps the finding from being given. A pin with space
+        # before it is a pin in either reading, and an image or a local action is no action from another
+        # repository, so they do not (the second review of 2b.12: the first guard withheld the finding for them).
+        for uses in (f'"{PIN}\\n"', f"'{PIN} '", "'   '"):
             with self.subTest(uses):
                 self.assertEqual(set015(FREE, PIN, uses), "no-finding")
+        for uses in (f"' {PIN}'", "' ./local'", "'./local '", "' docker://alpine:3.20'", "Docker://alpine:3.20"):
+            with self.subTest(uses):
+                self.assertEqual(set015(FREE, PIN, uses), "finding low")
         self.assertEqual(set015(FREE, PIN), "finding low")
 
     def test_docker_in_another_letter_case_is_no_longer_an_unpinned_action(self):

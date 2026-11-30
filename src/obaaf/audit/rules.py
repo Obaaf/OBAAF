@@ -34,7 +34,7 @@ from obaaf.audit.github import plain, quoted
 from obaaf.audit.settings import BY_KEY, CLASSIC_TOP, CUSTOM_RULES
 from obaaf.audit.workflows import HEAD_COMMIT_EVENTS, PULL_REQUEST_EVENTS
 from obaaf.audit.workflows import called_path, self_repository_call
-from obaaf.checker.workflow import PRIVILEGED_UNTRUSTED_TRIGGERS
+from obaaf.checker.workflow import COMMIT_SHA_RE, PRIVILEGED_UNTRUSTED_TRIGGERS, is_local_reference
 
 FORMAT = "obaaf-settings-findings/v0.1"
 SEVERITIES = ("high", "medium", "low")
@@ -2970,6 +2970,17 @@ def _registered_text(registered, whole: bool = True) -> str:
             f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
 
 
+def _pin_unclear(ref: str) -> bool:
+    """Whether a reference of `_images` is another repository's action whose ref, as written, is not a pin: one
+    pinned only once the space after it is trimmed (`"<sha>\\n"`, `'<sha> '`). It keeps OBAAF-SET-015's low finding
+    ("every action is pinned") from being given. A pin with space before it is a pin in either reading, and an
+    image or a local action is no action from another repository (slice 2b.12, its second review)."""
+    read = ref.strip()
+    if is_local_reference(read) or read.lower().startswith("docker://"):
+        return False
+    return not COMMIT_SHA_RE.fullmatch(ref.split("@", 1)[1] if "@" in ref else "")
+
+
 def _images(file: dict) -> list[str]:
     """The references of a file of which whether the pinning requirement refuses them is not established: container
     images in any letter case, and references pinned only once the space round them is trimmed (slice 2b.12)."""
@@ -3031,8 +3042,7 @@ def rule_015(run: _Run) -> None:
                         f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
                         f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
                         "that uses an action that is not pinned.")
-    elif not unpinned and not any(ref != ref.strip() for file in run.files() for ref in _images(file)):
-        # A reference pinned only once trimmed is not known to be pinned (slice 2b.12, its review).
+    elif not unpinned and not any(_pin_unclear(ref) for file in run.files() for ref in _images(file)):
         run.finding("pinning to a commit is not required", "low",
                     f"Every action in the {_n(len(using), 'job')} that use one is pinned to a full commit, and "
                     "the repository does not require it, so nothing stops the next change from adding one that "

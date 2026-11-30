@@ -187,8 +187,8 @@ def _actions(job: wf_mod.Job) -> tuple[int, list[str], list[str], list[str], lis
     `Docker://` as an image, and whether its pinning requirement covers images at all, written in lower case or
     not, with a digest or not, were not established (#209 items 1 and 3): an image is never taken to pass the
     requirement or to fail it. A local action written with space round it is in the same doubt as a pin written
-    so: trimmed it passes, and untrimmed the value may be refused. A value that is only space is refused in either
-    reading (empty, or an action that is not pinned). Only the job's steps are read here; the reusable workflow a
+    so: trimmed it passes, and untrimmed the value may be refused. A value that is only space is read as an action
+    that is not pinned, as before. Only the job's steps are read here; the reusable workflow a
     job calls is not."""
     used, loose, remote, other, images = 0, [], [], [], []
     for step in job.steps:
@@ -206,7 +206,7 @@ def _actions(job: wf_mod.Job) -> tuple[int, list[str], list[str], list[str], lis
             other.append("''")      # an empty `uses`, which names nothing the setting can be matched against
         if not uses:
             continue
-        if not read:                # only space: refused whether GitHub trims it (empty) or not (not pinned)
+        if not read:                # only space: an action that is not pinned, as before slice 2b.12
             used += 1
             remote.append(uses)
             loose.append(uses)
