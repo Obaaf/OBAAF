@@ -93,7 +93,7 @@ causes:
     sentence: "The workflow may put untrusted or agent work on a persistent self-hosted runner."
     rules: [OBAAF-GHA-013]
     fix_kind: by-hand
-    next: "Run the reported job on a GitHub-hosted runner. If it must run on your own runner, use an isolated ephemeral one for untrusted work; the checker cannot see that a runner is ephemeral, so then accept the finding with that reason."
+    next: "Run the reported job on a GitHub-hosted runner. If it must run on your own runner, use an isolated ephemeral one for untrusted work; the checker cannot see that a runner is ephemeral, so then accept the finding with that reason. A job on one of your organisation's larger runners is cleared by obaaf check --settings with a snapshot an organisation owner took with obaaf audit --snapshot-out."
   - id: release-environment
     sentence: "The checker cannot establish an environment gate for a job that may publish."
     rules: [OBAAF-GHA-014]

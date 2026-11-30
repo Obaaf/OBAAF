@@ -542,10 +542,13 @@ class DriftTest(unittest.TestCase):
         # this earlier snapshot does not hold: its environments are not compared, and that alone fails the check.
         # Since slice 2b.10 it also lists the repository's own self-hosted runners, which the earlier snapshot has
         # no entry for (read back as `not_recorded`), and which this administrator's reading has: not compared.
+        # Since slice 2d.47 the same holds for the organisation's larger runners.
         self.assertEqual({k: v for k, v in result["outcomes"].items() if v not in ("matches", "not covered")},
-                         {"environments": "in part", "self_hosted_runners": "not compared"})
+                         {"environments": "in part", "self_hosted_runners": "not compared",
+                          "hosted_runners": "not compared"})
         self.assertEqual({(e["setting"], e["reason_code"]) for e in result["not_compared"]},
-                         {("environments", "not_recorded"), ("self_hosted_runners", "not_recorded")})
+                         {("environments", "not_recorded"), ("self_hosted_runners", "not_recorded"),
+                          ("hosted_runners", "not_recorded")})
         self.assertEqual(result["differences"], [])
 
     def test_a_field_that_moves_from_one_required_check_to_another_is_drift(self):

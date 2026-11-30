@@ -533,12 +533,12 @@ class CommittedFileTest(unittest.TestCase):
         snap = take()
         code, out, err = self.run_files(snap, snap, "--fail-on", "never")
         self.assertEqual(code, 0, err)
-        self.assertIn("NO DRIFT in the 16 setting(s) compared", out)
+        self.assertIn("NO DRIFT in the 17 setting(s) compared", out)
         self.assertIn("Settings audit of example-studio/game", out)  # the audit's own report follows
         # The settings rules run in the same command and gate on their own: no drift, and still exit 1.
         code, out, err = self.run_files(snap, snap)
         self.assertEqual(code, 1)
-        self.assertIn("NO DRIFT in the 16 setting(s) compared", out)
+        self.assertIn("NO DRIFT in the 17 setting(s) compared", out)
         self.assertIn("(--fail-on medium)", err)
         self.assertNotIn("drifted", err)
         changed_snap = copy.deepcopy(snap)
