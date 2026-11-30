@@ -16,8 +16,8 @@ import unittest
 
 from test_settings_audit import entry_for
 from test_settings_audit_gaps import steps
-from test_settings_bypasses import (ACTIONS_PERMISSIONS, ADMIN, PIN, PR, answer, answered, assess, job, of, requiring,
-                                    status, wf)
+from test_settings_bypasses import (ACTIONS_PERMISSIONS, ADMIN, PIN, POLICIES, PR, answer, answered, assess, environment,
+                                    job, of, requiring, status, wf, with_environments)
 from test_settings_pinning_doubts import W, permissions, stops, usage_of
 
 from obaaf.audit import report, rules
@@ -59,10 +59,10 @@ class RequirementNotSaidTest(unittest.TestCase):
                     for rule_id in CHECK_RULES:
                         self.assertEqual(status(found, rule_id), "no-finding")
                         said = assumed(found, rule_id)
-                        self.assertIn(".github/workflows/ci.yml", said)
-                        self.assertIn("was taken as running", said)
-                        self.assertIn("sha_pinning_required", said)
-                        self.assertIn("did not say whether the repository requires actions pinned", said)
+                        self.assertEqual(said, ".github/workflows/ci.yml was taken as running though it uses an "
+                                               "action not pinned to a full commit or a container image: GitHub's "
+                                               "answer for the Actions permissions did not say whether pinning is "
+                                               "required (sha_pinning_required)")
                     # OBAAF-SET-015 still says "cannot tell" about the requirement itself.
                     self.assertEqual(answered(found, "OBAAF-SET-015"), "cannot-tell")
 
@@ -75,8 +75,8 @@ class RequirementNotSaidTest(unittest.TestCase):
         lines = [line for line in text.splitlines() if line.strip().startswith(CHECK_RULES)]
         self.assertEqual(len(lines), 3)
         for line in lines:
-            self.assertIn("assumed: 1 workflow file that uses an action not pinned to a full commit or a container "
-                          "image (.github/workflows/ci.yml) was taken as running", line)
+            self.assertIn("assumed: .github/workflows/ci.yml was taken as running though it uses an action not "
+                          "pinned to a full commit or a container image: GitHub's answer", line)
 
     def test_nothing_changes_but_the_line(self):
         # The answers, the findings and "cannot tell" are those of the requirement read as not required.
@@ -92,10 +92,8 @@ class RequirementNotSaidTest(unittest.TestCase):
                  "b.yml": wf(PR, job("lint", "", steps("docker://alpine:3.20")))}
         found = assess(requiring("test", "lint", entries=permissions(None)), files)
         said = assumed(found, "OBAAF-SET-006")
-        self.assertIn("2 workflow files that use", said)
-        self.assertIn(".github/workflows/a.yml, .github/workflows/b.yml", said)
-        self.assertIn("were taken as running", said)
-        self.assertIn("refuse them", said)
+        self.assertTrue(said.startswith(".github/workflows/a.yml, .github/workflows/b.yml were taken as running "
+                                        "though they use an action"), said)
 
     def test_a_file_whose_every_action_is_pinned_needs_no_assumption(self):
         found = assess(requiring("test", entries=permissions(None)), one_job(PIN, "./local"))
@@ -138,16 +136,59 @@ class RequirementNotSaidTest(unittest.TestCase):
                          "pinning, or has a policy that blocks an event was not read (\"Which actions may run, and "
                          "whether they must be pinned\" was not read (forbidden))")
 
-    def test_with_the_setting_read_in_part_only_the_old_sentence(self):
-        # The list of selected actions was refused: the old sentence says pinning was not read, and is not repeated.
+    def test_the_actions_policies_not_read_do_not_hide_it(self):
+        # The review of slice 2b.13: `whole` was the Actions policies', read after the permissions under the same name,
+        # so on an older GitHub, where the policies are not found, nothing was named.
+        for status_code in (404, 403):
+            with self.subTest(status_code):
+                entries = silent()
+                entry_for(entries, POLICIES).update({"status": status_code, "body": {"message": "Not Found"}})
+                found = assess(requiring("test", entries=entries), one_job("actions/checkout@v4"))
+                said = assumed(found, "OBAAF-SET-006")
+                first, second = said.split("; .github/")
+                self.assertTrue(first.startswith("every workflow file was taken as running"), first)
+                self.assertIn("Actions policies", first)
+                self.assertTrue(second.startswith("workflows/ci.yml was taken as running though it uses"), second)
+                self.assertTrue(second.endswith("(sha_pinning_required)"))
+                # The report's line carries both sentences whole.
+                from test_settings_audit import TOKEN, take
+                snap, _ = take(requiring("test", entries=entries), token=TOKEN)
+                text = report.to_text(snap, assessment=found, usage=usage_of(one_job("actions/checkout@v4")))
+                line, = [x for x in text.splitlines() if x.strip().startswith("OBAAF-SET-006")]
+                self.assertTrue(line.endswith("(sha_pinning_required)"), line)
+
+    def test_the_permissions_read_in_part_add_nothing(self):
+        # Read in part only when the list of selected actions was refused, and then every file with an action from
+        # another repository, a local action or an image may not run: the old sentence alone is said.
         partial = answer(ADMIN, ACTIONS_PERMISSIONS, {"enabled": True, "allowed_actions": "selected"})
-        selected = ACTIONS_PERMISSIONS + "/selected-actions"
-        if not any(e.get("path") == selected or e.get("url", "").endswith(selected) for e in partial):
-            self.skipTest("the recording has no entry for the selected actions")
-        entry_for(partial, selected).update({"status": 403, "body": {"message": "Forbidden"}})
-        _, _, _, said = full_stops(one_job(PIN), partial)
-        self.assertEqual(len(said), 1)
-        self.assertTrue(said[0].startswith("every workflow file was taken as running"))
+        entry_for(partial, ACTIONS_PERMISSIONS + "/selected-actions").update({"status": 403, "body": {"message": "x"}})
+        for uses in ("actions/checkout@v4", "docker://alpine:3.20"):
+            with self.subTest(uses):
+                _, maybe, _, said = full_stops(one_job(uses), partial)
+                self.assertIn(W + "ci.yml", maybe)
+                self.assertEqual(len(said), 1)
+                self.assertTrue(said[0].startswith("every workflow file was taken as running"))
+
+    def test_a_file_that_calls_one_is_named_too(self):
+        # The caller reports the called jobs' checks ("c / t"), so it is taken as running on the same assumption.
+        files = {"ci.yml": wf(PR, "  c:\n    uses: ./.github/workflows/r.yml\n"),
+                 "r.yml": wf("  workflow_call:\n", job("t", "", steps("actions/checkout@v4"))),
+                 "top.yml": wf(PR, "  x:\n    uses: ./.github/workflows/ci.yml\n"),
+                 "other.yml": wf(PR, job("o", "", steps(PIN)))}
+        found = assess(requiring("c / t", entries=permissions(None)), files)
+        said = assumed(found, "OBAAF-SET-006")
+        self.assertTrue(said.startswith(".github/workflows/r.yml was taken as running though it uses an action not "
+                                        "pinned to a full commit or a container image, and so were "
+                                        ".github/workflows/ci.yml, .github/workflows/top.yml, which call it:"), said)
+        self.assertNotIn("other.yml", said)
+
+    def test_an_older_snapshot_without_the_key(self):
+        from test_settings_audit import TOKEN, take
+        snap, _ = take(requiring("test", entries=permissions(True)), token=TOKEN)
+        del snap["settings"]["actions_permissions"]["value"]["sha_pinning_required"]
+        found = rules.evaluate(snap, usage_of(one_job("actions/checkout@v4")))
+        self.assertIn(".github/workflows/ci.yml was taken as running", assumed(found, "OBAAF-SET-007"))
+        self.assertEqual(answered(found, "OBAAF-SET-015"), "cannot-tell")
 
 
 class OnceInSet011Test(unittest.TestCase):
@@ -201,6 +242,30 @@ class OnceInSet011Test(unittest.TestCase):
         self.assertEqual(result["state"], "cannot-tell")
         self.assertIn("so the checker cannot tell which", result["message"])
 
+    def test_a_step_in_a_parallel_group_keeps_the_checkers_number(self):
+        # The review of slice 2b.13: the flattened list called the second step written "step 3".
+        caller = wf(PR, "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n      - parallel:\n"
+                        "          - run: echo a\n          - uses: ' o/r@v1'\n"
+                        "  d:\n    uses: ./.github/workflows/r.yml\n    secrets: inherit\n")
+        result, = of(assess(ADMIN, {"ci.yml": caller, "r.yml": self.CALLED}), "OBAAF-SET-011")
+        self.assertIn("(step 2 of the job 'a' has uses written as ' o/r@v1'", result["message"])
+        self.assertEqual(result["message"].count("has uses written as"), 1)
+        usage = usage_of({"ci.yml": caller})
+        self.assertTrue(any("job 'a', step 2 has uses written as" in p for p in usage["files"][0]["problems"]))
+
+    def test_the_match_costs_the_length_of_the_problems(self):
+        # It cost the number of problems times the number of values: 3 s for 8,000 steps (the review of 2b.13).
+        import time
+        from obaaf.audit import workflows
+        from obaaf.checker import workflow as wf_mod
+        text = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n" + "".join(
+            f"      - uses: ' o/r{i}@v1'\n" for i in range(8000))
+        parsed = wf_mod.parse("x.yml", text)
+        started = time.perf_counter()
+        restated = workflows._restated(parsed)
+        self.assertLess(time.perf_counter() - started, 1.5)
+        self.assertEqual(len(restated), 8000)
+
     def test_space_at_the_end_only_is_one_doubt_too(self):
         # The checker reads past space after a reference with an `@`, so only the audit's doubt is there.
         caller = wf(PR, "  c:\n    uses: \"./.github/workflows/r.yml\"\n    secrets: inherit\n"
@@ -231,6 +296,26 @@ class EmptyStepUsesTest(unittest.TestCase):
         self.assertEqual(answered(found, "OBAAF-SET-006"), "cannot-tell")
         before = assess(requiring("test", entries=FREE), one_job(PIN))
         self.assertEqual(answered(before, "OBAAF-SET-006"), "no-finding")
+
+    def test_a_finding_can_become_cannot_tell(self):
+        # The review of slice 2b.13: a file GitHub may not run is weighed so by every rule, so a medium finding about
+        # it becomes "cannot tell", and `--fail-on medium` can pass where it failed (as for an empty job `uses`).
+        files = {"ci.yml": wf(PR, job("test") + job("lint", "", steps("actions/checkout@v4")))}
+        before = assess(requiring("test", entries=FREE), files)
+        self.assertEqual(answered(before, "OBAAF-SET-008", subject="#lint"), "finding medium")
+        files = {"ci.yml": wf(PR, job("test") + job("lint", "", steps("''")))}
+        now = assess(requiring("test", entries=FREE), files)
+        self.assertEqual(answered(now, "OBAAF-SET-008", subject="#lint"), "cannot-tell")
+        called = wf("  workflow_call:\n", job("propose", "    environment: main-only\n",
+                                               "      - run: ./propose\n        env:\n"
+                                               "          K: ${{ secrets.HELDOUT_TOKEN }}\n"))
+        entries = with_environments(ADMIN, [environment("main-only")], secrets={"main-only": ["HELDOUT_TOKEN"]})
+        incident = wf("  workflow_dispatch:\n", "  case:\n    uses: ./.github/workflows/w.yml\n")
+        self.assertEqual(answered(assess(entries, {"bench.yml": incident, "w.yml": called}), "OBAAF-SET-011"),
+                         "finding medium")
+        empty = incident + "  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ''\n"
+        self.assertEqual(answered(assess(entries, {"bench.yml": empty, "w.yml": called}), "OBAAF-SET-011"),
+                         "cannot-tell")
 
     def test_a_step_without_uses_and_a_value_of_only_space_are_as_before(self):
         files = {"ci.yml": wf(PR, job("test", "", "      - run: echo\n"))}

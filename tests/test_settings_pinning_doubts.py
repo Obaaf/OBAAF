@@ -156,7 +156,7 @@ class RequirementNotKnownTest(unittest.TestCase):
         snap, _ = take(permissions(None), token=TOKEN)
         *_, assumed = rules._stops(rules._Run(rules.RULES[0], snap, usage_of(files_with("docker://alpine:3.20"))))
         self.assertEqual(len(assumed), 1)
-        self.assertIn("(.github/workflows/ci.yml) was taken as running", assumed[0])
+        self.assertTrue(assumed[0].startswith(".github/workflows/ci.yml was taken as running though it uses"))
 
 
 class WithoutTheRequirementTest(unittest.TestCase):

@@ -303,11 +303,16 @@ def _uses_q(value, limit: int = 100) -> str:
     return f"{_q(core, limit)} with {' and '.join(sides)}"
 
 
+# What YAML 1.1, which the reader follows, and YAML 1.2 take for a line break, beside `\n` and `\r`: NEL and the
+# Unicode line and paragraph separators (the review of slice 2b.13: they were "another blank character").
+LINE_BREAKS = "\n\r\x85\u2028\u2029"
+
+
 def _blank_words(text: str) -> str:
     """The kinds of blank character in ``text``, in words: "space", "a line break", "space and a tab"."""
     kinds = {"space": False, "a tab": False, "a line break": False, "another blank character": False}
     for ch in text:
-        key = ("a tab" if ch == "\t" else "a line break" if ch in "\n\r" else
+        key = ("a tab" if ch == "\t" else "a line break" if ch in LINE_BREAKS else
                "space" if unicodedata.category(ch) == "Zs" else "another blank character")
         kinds[key] = True
     return " and ".join(kind for kind, seen in kinds.items() if seen)
@@ -927,8 +932,8 @@ def _stops(run: _Run):
     maybe: dict = {}            # files GitHub may not run, with why: never counted as reporting
     blocked: dict = {}
     unread: list = []
-    value, whole = run.got("actions_permissions")
-    if value is None or not whole:
+    value, permissions_whole = run.got("actions_permissions")
+    if value is None or not permissions_whole:
         unread.append(run.why("actions_permissions"))
     if value is not None:
         for file in run.files():
@@ -999,7 +1004,7 @@ def _stops(run: _Run):
         # A call written with `$/`: whether GitHub takes `$/` in a job's `uses:` was not established (issue #182).
         odd = next((job for job in file["jobs"] if self_repository_call(job)), None)
         if odd is not None:
-            maybe[file["path"]] = (f"it calls {_q(odd['calls'], 120)}, written with $/, and whether GitHub "
+            maybe[file["path"]] = (f"it calls {_uses_q(odd['calls'], 120)}, written with $/, and whether GitHub "
                                    "accepts $/ in a job's uses was not established")
         elif file.get("may_refuse"):
             maybe[file["path"]] = file["may_refuse"][0]     # a job id GitHub may refuse (slice 2b.7)
@@ -1008,22 +1013,43 @@ def _stops(run: _Run):
     if unread:
         assumed.append("every workflow file was taken as running, because whether GitHub Actions is on, requires "
                        "pinning, or has a policy that blocks an event was not read (" + "; ".join(unread) + ")")
-    if value is not None and whole and value.get("sha_pinning_required") is None:
-        # Issue #475 item 1. Only a file the requirement could refuse, and that is taken as running, is named: one
-        # GitHub does not run, or may not run for another reason, is not counted as reporting anyway. A reference
-        # with space round it is never among them: its file may not run whatever the settings (`_respelled`).
-        taken = [plain(file["path"], 120) for file in run.files()
-                 if file["path"] not in stopped and file["path"] not in maybe
-                 and (any(job["unpinned"] for job in file["jobs"]) or _images(file))]
-        if taken:
-            assumed.append(f"{_n(len(taken), 'workflow file')} that "
-                           f"{'uses' if len(taken) == 1 else 'use'} an action not pinned to a full commit or a "
-                           f"container image ({_names(taken, 3)}) "
-                           f"{'was' if len(taken) == 1 else 'were'} taken as running, because GitHub's answer for "
-                           f"\"{BY_KEY['actions_permissions'].title}\" did not say whether the repository requires "
-                           "actions pinned to a full commit (sha_pinning_required), and if it does GitHub may "
-                           f"refuse {'it' if len(taken) == 1 else 'them'}")
+    if value is not None and permissions_whole and value.get("sha_pinning_required") is None:
+        assumed += _pinning_not_said(run, stopped, maybe)
     return stopped, maybe, blocked, assumed
+
+
+def _pinning_not_said(run: _Run, stopped: dict, maybe: dict) -> list[str]:
+    """What OBAAF-SET-006 to 008 take for granted when GitHub's answer for the Actions permissions, read whole, does
+    not say whether actions must be pinned to a full commit (issue #475 item 1): each file that uses an action not
+    pinned or a container image is taken as running, and so is each file that calls one of them, at any depth (the
+    review of slice 2b.13: the caller reports the called jobs' checks). A file GitHub does not run, or may not run for
+    another reason, is not counted as reporting anyway and is not named; neither is one with a `uses` written with
+    space round it, which may not run whatever the settings (`_respelled`). Checked against `permissions_whole`, not
+    the Actions policies' (the review: a name shared with them was tested)."""
+    files = run.files()
+    taken = [file["path"] for file in files if file["path"] not in stopped and file["path"] not in maybe
+             and (any(job["unpinned"] for job in file["jobs"]) or _images(file))]
+    if not taken:
+        return []
+    callers: dict = {}
+    for file in files:
+        for job in file["jobs"]:
+            target = called_path(job)
+            if target is not None:
+                callers.setdefault(target, set()).add(file["path"])
+    seen, frontier = set(taken), list(taken)
+    while frontier:
+        frontier = [c for t in frontier for c in sorted(callers.get(t, ())) if c not in seen]
+        frontier = list(dict.fromkeys(c for c in frontier if c not in stopped and c not in maybe))
+        seen.update(frontier)
+    calling = [path for path in (file["path"] for file in files) if path in seen and path not in taken]
+    shown = _names([plain(p, 120) for p in taken], 3)
+    also = (f", and so {'was' if len(calling) == 1 else 'were'} {_names([plain(p, 120) for p in calling], 3)}, "
+            f"which call{'s' if len(calling) == 1 else ''} {'it' if len(taken) == 1 else 'them'}" if calling else "")
+    return [f"{shown} {'was' if len(taken) == 1 else 'were'} taken as running though "
+            f"{'it uses' if len(taken) == 1 else 'they use'} an action not pinned to a full commit or a container "
+            f"image{also}: GitHub's answer for the Actions permissions did not say whether pinning is required "
+            "(sha_pinning_required)"]
 
 
 def _spread_to_callers(run: _Run, stopped: dict, maybe: dict) -> None:
@@ -1482,7 +1508,7 @@ def rule_002(run: _Run) -> None:
         elif env:
             unknown.append((file, job, "names its environment with an expression"))
         elif job["calls"] and (called_path(job) is None or not _called(run, job)):
-            unknown.append((file, job, f"calls {_q(job['calls'], 120)}, which was not read"))
+            unknown.append((file, job, f"calls {_uses_q(job['calls'], 120)}, which was not read"))
     for file, job, why in unknown:
         run.cannot_tell(f"job {_job_label(file, job)}",
                         f"The job can be started by events people without write access can cause, and it {why}, "
@@ -1720,7 +1746,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     if not concerns:
         return      # kept outside every environment, or nowhere, and passed from secrets every job can read
     if passes["odd_keys"] or (key and key.get("ambiguous")):
-        run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {where}. Its secrets: "
+        run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {where}. Its secrets: "
                                  + ("names it twice, in two letter cases" if key and key.get("ambiguous") else
                                     "holds a key this reader does not take as a plain name, or is text other than "
                                     "inherit")
@@ -1730,7 +1756,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
         # The called job passes it on to a workflow of its own. That call is read as a caller of its own; this
         # call counts only when it hands the job the secret as the page documents, by name or with inherit.
         if not (inherit or (key is not None and key["plain"] == upper)):
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {where} and passes it on to "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {where} and passes it on to "
                                      f"{_q(called['calls'], 120)}. "
                                      + ("This job does not pass it" if not passed else
                                         "This job passes it under another name or with another value")
@@ -1748,7 +1774,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
         return
     if not _plainly_named(env):
         # Passed, so what the job gets depends on whether the environment it names holds the secret.
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)}, {where} and names its "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)}, {where} and names its "
                                  "environment in a form this reader does not take as a plain name (an expression, "
                                  "a number, a mapping without a name, or space round it). Whether that is an "
                                  f"environment that holds {_q(name)}, and so which value the job gets, is not known.")
@@ -1758,7 +1784,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
             return      # the job declares the environment and is passed the secret: it gets the environment's value
         if upper in kept.only_env:
             run.finding(subject, "medium",
-                        f"The job passes every secret to {_q(target, 120)}, {where}. {_given([upper], kept.only_env)}, "
+                        f"The job passes every secret to {_uses_q(target, 120)}, {where}. {_given([upper], kept.only_env)}, "
                         "and that job does not declare it, so the value it gets is empty.")
         return
     held = kept.held_by(env, sorted({upper} | reads))
@@ -1767,7 +1793,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
             return      # passed as NAME: ${{ secrets.NAME }} to a job whose environment holds NAME: documented
         if upper in held and key["plain"] in kept.wide and not kept.held_by(env, [key["plain"]]):
             return      # either the environment's NAME or a secret every job can read: neither is empty
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} with a value other than "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} with a value other than "
                                  f"${{{{ secrets.{plain(name, 60)} }}}}, {where} and declares the environment "
                                  f"{_q(env['name'])}, which holds {_names(_q(n) for n in held)}. Which value that job "
                                  "gets is not documented.")
@@ -1775,7 +1801,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     # The job's environment holds neither the name it reads nor what the value reads: it gets what the caller
     # passes, which the caller, which cannot declare an environment, evaluates without one.
     if key["all"]:
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} as a secret it picks with an "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} as a secret it picks with an "
                                  f"expression, {where}. Whether that is one stored only in an environment is not "
                                  "known.")
         return
@@ -1784,12 +1810,12 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     shown = "" if key["plain"] == upper else f" as {_q(name)}"
     if key["plain"] in kept.only_env:
         run.finding(subject, "medium",
-                    f"The job passes secrets.{plain(key['plain'], 60)} to {_q(target, 120)}{shown}, {where}. "
+                    f"The job passes secrets.{plain(key['plain'], 60)} to {_uses_q(target, 120)}{shown}, {where}. "
                     f"{_given([key['plain']], kept.only_env)}, and a job that calls a reusable workflow cannot "
                     "declare an environment, so what it passes is empty; the called job does not declare an "
                     "environment that holds either name.")
         return
-    run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} with a value that reads "
+    run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} with a value that reads "
                              f"{_names(_q(n) for n in reads_env)} among other things, {where}. "
                              f"{_given(reads_env, kept.only_env)}, so that part of the value is empty; whether the "
                              "whole value is is not known.")
@@ -1840,7 +1866,7 @@ def _missing_finding(run: _Run, subject: str, target: str, missing: dict, kept: 
                        f"value ({why})")
     many = len(names) > 1
     run.finding(subject, "medium",
-                f"The job calls {_q(target, 120)} without passing {_names(_q(n) for n in names)}, which "
+                f"The job calls {_uses_q(target, 120)} without passing {_names(_q(n) for n in names)}, which "
                 f"{'its job' if len(jobs) == 1 else 'its jobs'} {_names(_q(j) for j in jobs)} "
                 f"{'reads' if len(jobs) == 1 and not many else 'read'}, and "
                 f"{'which are' if many else 'which is'} stored in the "
@@ -1928,7 +1954,7 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
     if doubt:
         # The caller's file, or the file it calls, may be read by GitHub otherwise than by this reader (a YAML
         # merge key may give the environment or the secrets passed), or not run.
-        run.cannot_tell(subject, f"The job calls {_q(target, 120)}, and GitHub may read the files otherwise "
+        run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, and GitHub may read the files otherwise "
                                  f"than the audit does, or not run them ({_names(doubt, 2)}), so what the called "
                                  "jobs get for the secrets they read is not known.")
         return
@@ -1937,37 +1963,37 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
     for name in passes["inputs"]:
         if name.upper() in kept.only_env:
             run.finding(subject, "medium",
-                        f"The job hands secrets.{plain(name, 60)} to {_q(target, 120)} as an input. "
+                        f"The job hands secrets.{plain(name, 60)} to {_uses_q(target, 120)} as an input. "
                         f"{_given([name.upper()], kept.only_env)}, and a job that calls a reusable workflow "
                         "cannot declare an environment, so the called workflow cannot get its value that way, "
                         "whatever it declares.")
     if passes["inputs_all"]:
-        run.cannot_tell(subject, f"The job hands {_q(target, 120)} a secret it picks with an expression as an "
+        run.cannot_tell(subject, f"The job hands {_uses_q(target, 120)} a secret it picks with an expression as an "
                                  "input. Whether that is one stored only in an environment is not known.")
     if local is None:
         unread = "which was not read (it is in another repository, could not be parsed, or is not among the files read)"
         said = len(run.results)
         if passes["odd_keys"]:
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {unread}, and its secrets: holds a key "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {unread}, and its secrets: holds a key "
                                      "this reader does not take as a plain name, or is text other than inherit. "
                                      "What a job there gets for a secret kept in an environment is not known.")
         elif passes["inherit"]:
-            run.cannot_tell(subject, f"The job passes every secret to {_q(target, 120)}, {unread}. Whether a "
+            run.cannot_tell(subject, f"The job passes every secret to {_uses_q(target, 120)}, {unread}. Whether a "
                                      "job there reads a secret kept in an environment without declaring that "
                                      f"environment ({listed or 'none is kept only in one'}) is not known.")
         for name, key in sorted(passes["keys"].items()):
             reads = sorted(set(key["reads"]) & kept.only_env_names)
             if key["all"]:
-                run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} as a secret it picks "
+                run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} as a secret it picks "
                                          f"with an expression, {unread}. Whether that is one stored only in "
                                          "an environment is not known.")
             elif reads:
-                run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)}, {unread}. "
+                run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)}, {unread}. "
                                          f"{_given(reads, kept.only_env)}: a job there gets a value for it only "
                                          "if it declares an environment that holds it, and whether one does is "
                                          "not known.")
         if len(run.results) == said:
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {unread}. Whether a job there reads a "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {unread}. Whether a job there reads a "
                                      "secret kept in an environment that this job does not pass, which it would "
                                      "then get empty, is not known.")
         return
@@ -1976,7 +2002,7 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
         onward = called["passes"] and (called["passes"]["inherit"] or called["passes"]["all"])
         if called["all_secrets"] or onward:
             # It can read any secret, or passes them all on: which it relies on is not known.
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, whose job {_q(called['id'])} "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, whose job {_q(called['id'])} "
                                      + ("passes every secret on to another call" if onward and not
                                         called["all_secrets"] else "can read any secret")
                                      + ". Whether it relies on one kept in an environment, and what it gets "
