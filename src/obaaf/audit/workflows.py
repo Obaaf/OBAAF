@@ -26,6 +26,24 @@ MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
 # (flagship slice 2d.2g): PULL_REQUEST_EVENTS is still what starts a job for a pull request.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 HEAD_COMMIT_EVENTS = ("pull_request",)
+# Which commit the other events run on, from GitHub's page "Events that trigger workflows" (its GITHUB_SHA column,
+# read on 2026-11-30; flagship slice 2b.15, issue #209 item 7):
+# - pull_request_review and pull_request_review_comment: "Last merge commit on the GITHUB_REF branch", with the
+#   pull request's merge branch as GITHUB_REF, as for pull_request. They run when a review is submitted, edited or
+#   dismissed, or a review comment is made, and not whenever a pull request is opened or updated.
+# - these: "Last commit on default branch" (merge_group: "SHA of the merge group", whose runs are the merge queue's,
+#   and the checker's stand-in for a workflow_run after trusted events). They are taken as never running on a pull
+#   request's commit; a pull request whose head is the default branch's latest commit is a stated limit (D-179).
+# - workflow_call: "Same as the caller workflow"; a called job reports under its caller's name, not its own.
+# - any other event (deployment and deployment_status: "Commit to be deployed"; release: "Last commit in the tagged
+#   release"; registry_package: "Commit of the published package"; create: "Last commit on the created branch or
+#   tag"; and an event the page does not list): a commit something else names, which may be a pull request's head.
+REVIEW_EVENTS = ("pull_request_review", "pull_request_review_comment")
+DEFAULT_BRANCH_EVENTS = frozenset({
+    "branch_protection_rule", "check_run", "check_suite", "delete", "discussion", "discussion_comment", "fork",
+    "gollum", "image_version", "issue_comment", "issues", "label", "merge_group", "milestone", "page_build",
+    "public", "repository_dispatch", "schedule", "status", "watch", "workflow_run", wf_mod.TRUSTED_WORKFLOW_RUN,
+})
 # A whole number as YAML 1.1 (this reader) and YAML 1.2 (GitHub's) both write it, with the same value.
 PLAIN_INT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)")
 
@@ -49,11 +67,31 @@ def _filters(config) -> dict:
             return [value]
         return [str(v) for v in value] if isinstance(value, list) else []
 
+    def plain(key: str):
+        """The filter as written, when it is absent, one text or a list of texts; otherwise ValueError."""
+        value = config.get(key)
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return (value,)
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return tuple(value)
+        raise ValueError(key)
+
+    try:
+        types = plain("types")
+        # What decides which pull requests the event lets through once its branch filters have: its path filters,
+        # in their order (a `!` entry depends on it), and its activity types. None when one is not plain text, so
+        # that it is never taken for another event's (flagship slice 2b.15, issue #209 item 6).
+        shape = (plain("paths"), plain("paths-ignore"), None if types is None else frozenset(types))
+    except ValueError:
+        shape = None
     return {"paths": "paths" in config or "paths-ignore" in config,
             "branches": listed("branches"), "branches_ignore": listed("branches-ignore"),
             "tags": "tags" in config or "tags-ignore" in config,
             # The activity types the event is limited to (opened, labeled, closed ...), when it is.
-            "types": listed("types")}
+            "types": listed("types"),
+            "shape": shape}
 
 
 MAX_MATRIX_NAMES = 256
