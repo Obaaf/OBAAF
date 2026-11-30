@@ -608,7 +608,8 @@ class CommittedFileTest(unittest.TestCase):
         doubled["settings"]["repository_secrets"]["value"] = ["A", "A"]
         code, _, err = self.run_files(doubled, snap)
         self.assertEqual(code, 2)
-        self.assertIn("a name is listed twice", err)
+        # Since slice 2b.11 the file is refused when it is read, with the name it holds twice.
+        self.assertIn('the name "A" is listed twice', err)
 
     def test_a_file_that_is_not_a_snapshot_is_refused(self):
         with TempDir() as tmp:

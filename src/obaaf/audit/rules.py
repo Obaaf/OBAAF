@@ -2897,8 +2897,10 @@ def rule_014(run: _Run) -> None:
             return
         # Without the workflow files a registered runner is still a finding: a fork's workflow names it, not
         # these files (#470 item 3). Read only in part, the list shows at least what it names (#470 item 4).
-        names_none = ("No job here names one" if files_read else
-                      "The workflow files were not read, so whether a job here names one is not known")
+        names_none = ("The workflow files were not read, so whether a job here names one is not known"
+                      if not files_read else
+                      "No job in the workflow files that could be read names one" if run.broken() else
+                      "No job here names one")
         if registered:
             run.finding("fork pull requests on self-hosted runners", "high",
                         ("" if whole else "At least ")
@@ -2951,11 +2953,11 @@ def _registered_text(registered, whole: bool = True) -> str:
     if not whole:
         lead = " The list of the repository's runners was read only in part. "
         if not kept:
-            return (lead + f"Of those read, the {_n(len(registered), 'runner')} "
-                    f"{'is' if len(registered) == 1 else 'are'} ephemeral and take one job each; a runner not read "
-                    "may not be.")
-        return (lead + "Of those read, these are not known to be ephemeral, so able to keep what one job leaves for "
-                f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
+            return (lead + ("Of those read, the 1 runner is ephemeral: it takes one job" if len(registered) == 1 else
+                            f"Of those read, the {len(registered)} runners are ephemeral: each takes one job")
+                    + ". A runner not read may not be.")
+        return (lead + "Of those read, not known to be ephemeral, so able to keep what one job leaves for the next: "
+                f"{_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
     if not kept:
         return (f" The {_n(len(registered), 'runner')} registered to the repository "
                 f"{'is' if len(registered) == 1 else 'are'} ephemeral: each takes one job.")

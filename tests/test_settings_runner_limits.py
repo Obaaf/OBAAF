@@ -139,11 +139,26 @@ class WithoutTheFilesTest(unittest.TestCase):
                                     for r in evaluated["results"] if r["rule"] == rule.id), rule.id)
 
     def test_the_command_reports_it_from_a_snapshot_with_no_files(self):
+        # The review of 2b.11: the exit status alone proves nothing here (the recording has another high finding).
         from test_settings_rules import audit_command
-        code, out, _ = audit_command(with_runners(ADMIN, runner("build-02")), None, "--fail-on", "high", token=True)
-        self.assertEqual(code, 1)
-        self.assertIn("OBAAF-SET-014", out)
+        _, before, _ = audit_command(ADMIN, None, "--fail-on", "never", token=True)
+        code, out, _ = audit_command(with_runners(ADMIN, runner("build-02")), None, "--fail-on", "never", token=True)
+        self.assertEqual(code, 0)
+        self.assertIn("FINDINGS: 2 (1 high, 1 medium, 0 low)", before)
+        self.assertIn("FINDINGS: 3 (2 high, 1 medium, 0 low)", out)
+        self.assertIn("fork pull requests on self-hosted runners", out)
+        self.assertNotIn("fork pull requests on self-hosted runners", before)
         self.assertIn("OBAAF-SET-014 still runs", out)
+
+    def test_files_read_and_some_broken_do_not_say_no_job_names_one(self):
+        snap = snap_of(with_runners(ADMIN, runner("build-02")))
+        with TempDir() as tmp:
+            usage = workflows.read(tree(tmp, {**QUIET, "bad.yml": "on: [push\njobs: {"}))
+        self.assertTrue(any(f["error"] for f in usage["files"]))
+        found = [r for r in set014(snap, usage) if r["state"] == "finding"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("No job in the workflow files that could be read names one", found[0]["message"])
+        self.assertNotIn("No job here names one", found[0]["message"])
 
 
 class ReadInPartTest(unittest.TestCase):
@@ -159,16 +174,20 @@ class ReadInPartTest(unittest.TestCase):
                 result, = set014(snap, usage)
                 self.assertEqual((result["state"], result["severity"]), ("finding", "high"))
                 self.assertTrue(result["message"].startswith("At least 2 self-hosted runners are registered"))
-                self.assertIn(" The list of the repository's runners was read only in part. Of those read, these are "
-                              "not known to be ephemeral", result["message"])
+                self.assertIn(" The list of the repository's runners was read only in part. Of those read, not known "
+                              "to be ephemeral, so able to keep what one job leaves for the next: \"build-02\".",
+                              result["message"])
                 self.assertEqual(result["message"].count("read only in part"), 1)
 
     def test_all_ephemeral_of_those_read_does_not_say_all_are(self):
         snap = partly(snap_of(with_runners(ADMIN, runner("j1", ephemeral=True))))
         result, = set014(snap)
-        self.assertIn("Of those read, the 1 runner is ephemeral and take one job each; a runner not read may not be.",
-                      result["message"])
+        self.assertTrue(result["message"].endswith(
+            "Of those read, the 1 runner is ephemeral: it takes one job. A runner not read may not be."), result["message"])
         self.assertNotIn("registered to the repository is ephemeral", result["message"])
+        two, = set014(partly(snap_of(with_runners(ADMIN, runner("j1", ephemeral=True), runner("j2", ephemeral=True)))))
+        self.assertTrue(two["message"].endswith(
+            "Of those read, the 2 runners are ephemeral: each takes one job. A runner not read may not be."), two["message"])
 
     def test_a_job_on_a_self_hosted_runner_and_a_list_read_in_part(self):
         named = {"ci.yml": workflow("  pull_request:\n", "  build:\n    runs-on: [self-hosted]\n    steps:\n"
@@ -178,7 +197,7 @@ class ReadInPartTest(unittest.TestCase):
             usage = workflows.read(tree(tmp, named))
         result, = set014(snap, usage)
         self.assertTrue(result["message"].startswith("1 job runs on a self-hosted runner"))
-        self.assertIn("Of those read, these are not known to be ephemeral", result["message"])
+        self.assertIn("Of those read, not known to be ephemeral", result["message"])
         self.assertEqual(result["message"].count("read only in part"), 1)
 
     def test_read_in_full_is_unchanged(self):
@@ -244,6 +263,29 @@ class NamedTwiceTest(unittest.TestCase):
                     self.write_and_load(snap)
                 self.assertIn("not a usable settings snapshot", str(caught.exception))
 
+    def test_more_cases_from_the_review(self):
+        snap = copy.deepcopy(self.snap)
+        snap["settings"]["environment_secrets"] = {"status": "read", "value": {"release": ["A", "B", "A"]}}
+        found, = snapshot_mod.problems(snap)
+        self.assertEqual(found, 'settings/environment_secrets/value: Names of the secrets in each environment: the '
+                                'name "A" is listed twice for the environment "release"')
+        # An id is a number: 5 and 5.0 are one id given twice; 5.0 alone is an id (the schema takes it as an integer).
+        rulesets = self.snap["settings"]["rulesets"]["value"]
+        self.assertTrue(rulesets)
+        alone = copy.deepcopy(self.snap)
+        alone["settings"]["rulesets"]["value"][0]["id"] = float(rulesets[0]["id"])
+        self.assertEqual(snapshot_mod.problems(alone), [])
+        both = copy.deepcopy(alone)
+        both["settings"]["rulesets"]["value"].append(copy.deepcopy(self.snap["settings"]["rulesets"]["value"][0]))
+        found, = snapshot_mod.problems(both)
+        self.assertIn(f'two entries have the id "{rulesets[0]["id"]}"', found)
+        # Exactly the same spelling: names that differ in letter case are two (the evidence calls them ambiguous).
+        cased = copy.deepcopy(self.snap)
+        cased["settings"]["repository_secrets"] = {"status": "read", "value": ["TOKEN", "token"]}
+        listed = cased["settings"]["self_hosted_runners"]["value"]
+        listed.append(dict(listed[0], name=listed[0]["name"].upper()))
+        self.assertEqual(snapshot_mod.problems(cased), [])
+
     def test_a_name_in_the_message_cannot_forge_a_line(self):
         snap = copy.deepcopy(self.snap)
         listed = snap["settings"]["self_hosted_runners"]["value"]
@@ -257,6 +299,19 @@ class NamedTwiceTest(unittest.TestCase):
         snap = copy.deepcopy(self.snap)
         snap["settings"]["hosted_runners"] = {"status": "not_applicable", "reason": "a user's repository"}
         self.assertEqual(snapshot_mod.problems(snap), [])
+
+    def test_the_reader_with_a_doubled_secret_from_github_records_it_as_not_read(self):
+        # Through the reader, from a recorded answer: GitHub listing one secret's name twice.
+        from test_settings_audit import entry_for
+        path = f"{R}/actions/secrets?per_page=100"
+        entries = copy.deepcopy(ADMIN)
+        body = entry_for(entries, path)["body"]
+        self.assertTrue(body["secrets"])
+        body["secrets"].append(dict(body["secrets"][0]))
+        body["total_count"] = len(body["secrets"])
+        entry = snap_of(entries)["settings"]["repository_secrets"]
+        self.assertEqual((entry["status"], entry["reason_code"]), ("unread", "unexpected"))
+        self.assertIn("named one thing twice", entry["reason"])
 
     def test_the_reader_records_a_doubled_answer_as_not_read_never_as_two(self):
         # The reader refuses doubled runners itself (slice 2b.10); a doubled value it builds for a setting whose reader
@@ -282,9 +337,28 @@ class ReportSentenceTest(unittest.TestCase):
         need = sum(1 for r in rules.RULES if r.files and not r.runs_without_files)
         self.assertEqual(need, 11)
         self.assertEqual(report.WITHOUT_FILES,
-                         'The eleven rules that compare a setting with what the workflows use answer "cannot tell"; '
-                         "OBAAF-SET-004, OBAAF-SET-005 and OBAAF-SET-013 read settings only and do not need the "
-                         "files; OBAAF-SET-014 still runs and says what it cannot tell without them.")
+                         'Eleven of the twelve rules that compare a setting with what the workflows use answer "cannot '
+                         'tell"; OBAAF-SET-014 still runs, and says what is not known without them; OBAAF-SET-004, '
+                         "OBAAF-SET-005 and OBAAF-SET-013 read settings only and do not need the files.")
+
+    def test_it_follows_the_rules_it_is_given(self):
+        import dataclasses
+        from unittest import mock
+        flip = [dataclasses.replace(r, runs_without_files=False) if r.id == "OBAAF-SET-014" else
+                dataclasses.replace(r, runs_without_files=True) if r.id == "OBAAF-SET-001" else r for r in rules.RULES]
+        with mock.patch.object(report, "RULES", tuple(flip)):
+            text = report._without_files()
+        self.assertTrue(text.startswith('Eleven of the twelve rules'), text)
+        self.assertIn("OBAAF-SET-001 still runs", text)
+        self.assertNotIn("OBAAF-SET-014", text)
+        none = [dataclasses.replace(r, runs_without_files=False) for r in rules.RULES]
+        with mock.patch.object(report, "RULES", tuple(none)):
+            self.assertTrue(report._without_files().startswith('The twelve rules that compare'))
+        one = [r for r in rules.RULES if r.files][:1] + [r for r in rules.RULES if not r.files][:1]
+        with mock.patch.object(report, "RULES", tuple(dataclasses.replace(r, runs_without_files=False) for r in one)):
+            self.assertEqual(report._without_files(),
+                             f'The one rule that compares a setting with what the workflows use answers "cannot tell"; '
+                             f"{one[1].id} reads settings only and does not need the files.")
 
     def test_it_is_in_the_text_report(self):
         self.assertEqual(report._usage_line(NOT_READ),

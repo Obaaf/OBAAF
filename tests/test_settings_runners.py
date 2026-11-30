@@ -259,8 +259,8 @@ class ReviewCasesTest(unittest.TestCase):
         # Slice 2b.11 (#470 item 4): "at least", and the sentences about the runners are about those read.
         self.assertTrue(result["message"].startswith("At least 1 self-hosted runner is registered"), result["message"])
         self.assertTrue(result["message"].endswith(
-            "The list of the repository's runners was read only in part. Of those read, these are not known to be "
-            "ephemeral, so able to keep what one job leaves for the next: \"build-02\"."), result["message"])
+            "The list of the repository's runners was read only in part. Of those read, not known to be ephemeral, "
+            "so able to keep what one job leaves for the next: \"build-02\"."), result["message"])
 
     def test_nothing_is_reported_where_actions_is_turned_off(self):
         def off(body):

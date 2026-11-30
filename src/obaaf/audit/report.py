@@ -308,12 +308,19 @@ def _without_files() -> str:
     need = [r for r in RULES if r.files and not r.runs_without_files]
     settings_only = [r for r in RULES if not r.files]
     either = [r for r in RULES if r.files and r.runs_without_files]
-    text = (f"The {count(len(need))} rules that compare a setting with what the workflows use answer \"cannot "
-            f"tell\"; {ids(settings_only)} read settings only and do not need the files")
+    compare = len(need) + len(either)
     if either:
-        text += (f"; {ids(either)} {'still runs' if len(either) == 1 else 'still run'} and "
-                 f"{'says' if len(either) == 1 else 'say'} what {'it' if len(either) == 1 else 'they'} cannot tell "
-                 "without them")
+        text = (f"{'None' if not need else count(len(need)).capitalize()} of the {count(compare)} rules that compare a "
+                f"setting with what the workflows use {'answer' if len(need) > 1 else 'answers'} \"cannot tell\"; "
+                f"{ids(either)} still "
+                f"{'runs, and says' if len(either) == 1 else 'run, and say'} what is not known without them")
+    elif compare == 1:
+        text = "The one rule that compares a setting with what the workflows use answers \"cannot tell\""
+    else:
+        text = f"The {count(compare)} rules that compare a setting with what the workflows use answer \"cannot tell\""
+    if settings_only:
+        text += (f"; {ids(settings_only)} {'reads' if len(settings_only) == 1 else 'read'} settings only and "
+                 f"{'does' if len(settings_only) == 1 else 'do'} not need the files")
     return text + "."
 
 
