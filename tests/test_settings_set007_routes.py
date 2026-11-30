@@ -141,6 +141,7 @@ class ReviewTest(unittest.TestCase):
                               result["message"])
 
     def test_a_review_route_in_two_files_counts_once(self):
+        # Holds before and after (before, both were ranked as never running on a pull request's commit).
         files = {"a.yml": wf("  pull_request_review:\n", job("lint")),
                  "b.yml": wf("  pull_request_review_comment:\n", job("x", "    name: lint\n"))}
         self.assertEqual(answered(assess(requiring("lint"), files), "OBAAF-SET-007"), "finding medium")
@@ -153,7 +154,9 @@ class ReviewTest(unittest.TestCase):
 
 class EventsOnlyInIfTest(unittest.TestCase):
     """The review of 2b.15: in a file callers may use, the checker adds to a job the events its `if:` names, for callers
-    in other repositories. A called job reports under its caller's name, so only the file's own events count."""
+    in other repositories. A called job reports under its caller's name, so only the file's own events count.
+
+    Each holds before and after the slice; its first version failed them."""
 
     MATRIX = "    strategy:\n      matrix:\n        os: [a]\n"
 
@@ -223,8 +226,8 @@ class FilterPerEventTest(unittest.TestCase):
                          "finding medium")
 
     def test_the_same_filter_on_pull_request_and_pull_request_target(self):
-        # The review of 2b.15: the same paths, and the same activity types, leave the same pull requests out on both
-        # events; the answer said their filters differed.
+        # Holds before and after the slice; its first version said their filters differed (the review of 2b.15). The
+        # same paths, and the same activity types, leave the same pull requests out on both events.
         for on in (PATHS + "  pull_request_target:\n    paths: ['src/**']\n",
                    "  pull_request:\n    types: [labeled]\n  pull_request_target:\n    types: [labeled]\n"):
             with self.subTest(on=on):
@@ -243,8 +246,9 @@ class FilterPerEventTest(unittest.TestCase):
         self.assertEqual(one(assess(requiring("lint"), files))["state"], "cannot-tell")
 
     def test_a_filter_written_otherwise_is_never_taken_for_the_same(self):
-        # Holds before and after, but for `paths` and `paths-ignore` with no value: one list in another order, or a
-        # value that is not text, may let other pull requests through.
+        # Holds before and after; the first version of the slice took `paths` and `paths-ignore` with no value for
+        # one filter (the review of 2b.15). One list in another order, or a value that is not text, may let other
+        # pull requests through.
         for first, other in (("  pull_request:\n    paths: ['lib/**', 'src/**']\n",
                               "  pull_request:\n    paths: ['src/**', 'lib/**']\n"),
                              ("  pull_request:\n    paths: [3]\n", "  pull_request:\n    paths: [3]\n"),
