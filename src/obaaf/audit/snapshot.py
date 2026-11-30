@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from obaaf.audit.github import plain
+from obaaf.audit.github import plain, quoted
 from obaaf.audit.settings import BY_KEY, FORMAT, SETTINGS
 from obaaf.catalog import data_text
 
@@ -111,7 +111,62 @@ def problems(snapshot: object) -> list[str]:
         found.append(f"{where}: does not match the snapshot format ({plain(err.validator, 30)})")
         if len(found) == 20:
             break
+    if not found:
+        found = [f"settings/{key}/value: {why}" for key, why in sorted(repeated(snapshot).items())]
     return found
+
+
+def repeated(snapshot: dict) -> dict[str, str]:
+    """The settings whose value names one thing twice (two runners with one name, a ruleset id given twice, a secret's
+    name listed twice), each with why; ``snapshot`` must already match the schema. A reviewer reads one entry where a
+    rule would count two, so a file read for the rules is refused, as drift refused one (flagship slice 2b.11, #470
+    item 3). Things are told apart as drift tells them apart (its ``SHAPES``), in exactly the same spelling: names
+    that differ only in letter case are two. An id is compared as a number, so ``5`` and ``5.0``, which the schema
+    both takes as an integer, are one id given twice, and ``5.0`` alone is not refused here."""
+    from obaaf.audit.drift import SHAPES  # imported here: drift is not needed to write a file
+
+    out: dict[str, str] = {}
+    for key, entry in snapshot["settings"].items():
+        if entry.get("status") not in ("read", "partial"):
+            continue
+        shape, value, title = SHAPES[key], entry.get("value"), BY_KEY[key].title
+        if shape[0] == "names":
+            lists = [(None, value)]
+        elif key == "environment_secrets" and isinstance(value, dict):
+            lists = sorted(value.items())          # each environment's names (a map, so no environment twice)
+        elif shape[0] == "list":
+            lists = None
+        else:
+            continue
+        if lists is not None:
+            for owner, names in lists:
+                twice = _first_twice(n for n in (names or []) if isinstance(n, str))
+                if twice is not None:
+                    where = f" for the environment {quoted(owner, 60)}" if owner is not None else ""
+                    out[key] = f"{title}: the name {quoted(twice, 60)} is listed twice{where}"
+                    break
+            continue
+        field = shape[1]
+        idents = []
+        for item in value or []:
+            ident = item.get(field) if isinstance(item, dict) else None
+            if isinstance(ident, float) and ident.is_integer():
+                ident = int(ident)
+            if isinstance(ident, (str, int)) and not isinstance(ident, bool):
+                idents.append(ident)
+        twice = _first_twice(idents)
+        if twice is not None:
+            out[key] = f"{title}: two entries have the {field} {quoted(str(twice), 60)}"
+    return out
+
+
+def _first_twice(items):
+    seen = set()
+    for item in items:
+        if item in seen:
+            return item
+        seen.add(item)
+    return None
 
 
 def _validator():
@@ -140,6 +195,10 @@ def settle(snapshot: dict) -> dict:
         snapshot["settings"][key] = {
             "status": "unread", "reason_code": "unexpected", "needs": BY_KEY[key].needs,
             "reason": f"the answer held a value outside what the snapshot format allows: {where}"}
+    for key, why in sorted(repeated(snapshot).items()):
+        snapshot["settings"][key] = {
+            "status": "unread", "reason_code": "unexpected", "needs": BY_KEY[key].needs,
+            "reason": f"the answer named one thing twice: {why}"}
     found = problems(snapshot)
     if found:
         raise ReaderFault("the reader built a snapshot that is not in the snapshot format: " + "; ".join(found[:3]))

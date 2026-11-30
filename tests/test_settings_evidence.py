@@ -229,8 +229,6 @@ class EvidenceTests(unittest.TestCase):
             ("repository unread", lambda s, e: s.update(repository={
                 "status": "unread", "reason_code": "forbidden", "reason": "repository refused", "needs": "read"}),
              "release", "repository refused"),
-            ("environment listed twice", lambda s, e: s["environments"]["value"].append(copy.deepcopy(e)),
-             "release", "inventories disagree"),
             ("two environments one name", lambda s, e: twin(s, e, "Release"), "release", "ambiguous"),
             ("computed environment", lambda s, e: None, "${{ inputs.target }}", "literal environment"),
             ("policy of no type", lambda s, e: e["branch_policies"][0].update(type="other"),
@@ -254,6 +252,18 @@ class EvidenceTests(unittest.TestCase):
         self.setUp()
         result = self.read().assess("PACKAGE_*", "release")
         self.assertEqual((result.verdict, result.reason), ("cannot tell", "a literal secret name is needed"))
+
+    def test_an_environment_listed_twice_is_refused_and_the_check_would_not_trust_it_either(self):
+        # Slice 2b.11 (#470 item 3): a file that names one thing twice is refused when it is read, as the reader
+        # refuses such an answer and drift refuses such a file. The evidence's own guard stays, and still holds.
+        self.settings["environments"]["value"].append(copy.deepcopy(self.env))
+        with self.assertRaises(snapshot.SnapshotError) as caught:
+            self.read()
+        self.assertIn('two entries have the name "release"', str(caught.exception))
+        evidence = SettingsEvidence(copy.deepcopy(self.data), (), self.path)
+        result = evidence.assess("PACKAGE_INDEX_TOKEN", "release")
+        self.assertEqual(result.verdict, "cannot tell")
+        self.assertIn("inventories disagree", result.reason)
 
     def test_personal_repository_requires_observed_owner_type(self):
         self.settings["organization_secrets"] = {"status": "not_applicable", "reason": "personal repository"}
