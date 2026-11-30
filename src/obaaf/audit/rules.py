@@ -2980,14 +2980,21 @@ def rule_015(run: _Run) -> None:
     using = [(f, j) for f, j in run.jobs() if j["actions"]]
     unpinned = [(f, j) for f, j in using if j["unpinned"]]
     value, _ = run.got("actions_permissions")
-    required = value is not None and value["sha_pinning_required"] is True
-    imaging = [file for file in run.files() if _images(file)] if required else []
+    unknown = value is None or value["sha_pinning_required"] is None
+    required = not unknown and value["sha_pinning_required"] is True
+    # An image, or a reference pinned only once trimmed, is a doubt wherever the requirement may hold (slice 2b.12;
+    # its review: with the requirement not known, `Docker://` alone had become "does not apply").
+    imaging = [file for file in run.files() if _images(file)] if required or unknown else []
     if not using and not imaging:
         run.idle = "no job uses an action from another repository"
         return
-    if value is None or value["sha_pinning_required"] is None:
+    if unknown:
+        unsure = sum(1 for _, job in run.jobs() if job.get("pin_unsure"))
         what = (f"{_do(len(unpinned), 'job', 'uses', 'use')} an action that is not pinned to a full commit, and whether "
                 "the repository requires pinning is not known" if unpinned else
+                f"{_do(unsure, 'job', 'uses', 'use')} a container image, or a reference written with space round it, "
+                "and whether the repository requires pinning, and what that requirement does with those, is not "
+                "known" if imaging else
                 "every action the jobs use is pinned to a full commit, and whether the repository requires "
                 "that is not known")
         if value is None:
@@ -3024,7 +3031,8 @@ def rule_015(run: _Run) -> None:
                         f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
                         f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
                         "that uses an action that is not pinned.")
-    elif not unpinned:
+    elif not unpinned and not any(ref != ref.strip() for file in run.files() for ref in _images(file)):
+        # A reference pinned only once trimmed is not known to be pinned (slice 2b.12, its review).
         run.finding("pinning to a commit is not required", "low",
                     f"Every action in the {_n(len(using), 'job')} that use one is pinned to a full commit, and "
                     "the repository does not require it, so nothing stops the next change from adding one that "

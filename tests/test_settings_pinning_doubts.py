@@ -50,6 +50,11 @@ def stops(files, entries):
     return stopped.get(W + "ci.yml"), maybe.get(W + "ci.yml")
 
 
+def rules_maybe_reasons(files):
+    """Why GitHub may refuse the file, as the reader records it (`may_refuse`), whatever the settings."""
+    return usage_of(files)["files"][0]["may_refuse"]
+
+
 def set015(entries, *uses):
     return answered(assess(entries, files_with(*uses)), "OBAAF-SET-015")
 
@@ -83,11 +88,18 @@ class UnderThePinningRequirementTest(unittest.TestCase):
                     self.assertIsNone(stopped)
                     self.assertTrue(maybe)
 
-    def test_a_local_action_with_space_round_it_is_not_an_unpinned_action(self):
-        self.assertEqual(set015(PINNING, "' ./local'"), "not-applicable")
+    def test_a_local_action_with_space_round_it_is_in_the_same_doubt_as_a_pin(self):
+        # Trimmed it passes; untrimmed the value may be refused (the review of 2b.12: it had become no finding).
+        self.assertEqual(set015(PINNING, "' ./local'"), "cannot-tell")
+        self.assertEqual(set015(PINNING, PIN, "' ./local'"), "cannot-tell")
         stopped, maybe = stops(files_with("' ./local'"), PINNING)
         self.assertIsNone(stopped)
-        self.assertIn("space or a line break at its start", maybe)
+        self.assertTrue(maybe)
+
+    def test_a_value_that_is_only_space_is_refused_either_way(self):
+        self.assertEqual(set015(PINNING, "'   '"), "finding medium")
+        stopped, _ = stops(files_with("'   '"), PINNING)
+        self.assertIn("so GitHub refuses it", stopped)
 
     def test_an_action_that_is_not_pinned_beside_an_image_is_the_definite_finding_alone(self):
         found = assess(PINNING, files_with("actions/checkout@v4", "docker://alpine:3.20"))
@@ -109,12 +121,49 @@ class UnderThePinningRequirementTest(unittest.TestCase):
         self.assertNotIn("GitHub refuses a workflow that uses", result["message"])
 
 
+class RequirementNotKnownTest(unittest.TestCase):
+    """The review of 2b.12: with the requirement not known, `Docker://` alone had become "does not apply"."""
+
+    def test_an_image_or_a_padded_reference_alone_is_cannot_tell(self):
+        for uses in ("docker://alpine:3.20", "Docker://alpine:3.20", f"' {PIN}'", "' ./local'"):
+            with self.subTest(uses):
+                found = assess(permissions(None), files_with(uses))
+                result, = [r for r in found["results"] if r["rule"] == "OBAAF-SET-015"]
+                self.assertEqual(result["state"], "cannot-tell")
+                self.assertIn("1 job uses a container image, or a reference written with space round it, and "
+                              "whether the repository requires pinning", result["message"])
+
+    def test_with_the_permissions_not_read_it_names_them(self):
+        from test_settings_audit import entry_for
+        from test_settings_bypasses import ACTIONS_PERMISSIONS as PATH
+        import copy
+        refused = copy.deepcopy(ADMIN)
+        entry_for(refused, PATH).update({"status": 403, "body": {"message": "Resource not accessible by integration"}})
+        found = assess(refused, files_with("Docker://alpine:3.20"))
+        result, = [r for r in found["results"] if r["rule"] == "OBAAF-SET-015"]
+        self.assertEqual(result["state"], "cannot-tell")
+        self.assertIn("actions_permissions", result["unread"])
+
+    def test_an_unpinned_action_is_said_first(self):
+        found = assess(permissions(None), files_with("actions/checkout@v4", "docker://alpine:3.20"))
+        result, = [r for r in found["results"] if r["rule"] == "OBAAF-SET-015"]
+        self.assertIn("an action that is not pinned", result["message"])
+
+    def test_the_file_is_not_taken_to_be_stopped(self):
+        self.assertEqual(stops(files_with("docker://alpine:3.20"), permissions(None)), (None, None))
+
+
 class WithoutTheRequirementTest(unittest.TestCase):
     def test_an_image_is_read_as_before(self):
-        for entries in (FREE, permissions(None)):
-            with self.subTest(pinning=entries is FREE):
-                self.assertEqual(set015(entries, "docker://alpine:3.20"), "not-applicable")
-                self.assertEqual(stops(files_with("docker://alpine:3.20"), entries), (None, None))
+        self.assertEqual(set015(FREE, "docker://alpine:3.20"), "not-applicable")
+        self.assertEqual(stops(files_with("docker://alpine:3.20"), FREE), (None, None))
+
+    def test_a_pin_written_with_space_round_it_is_not_known_to_be_pinned(self):
+        # Before, it was an action that is not pinned; the low finding "every action is pinned" is not given for it.
+        for uses in (f"' {PIN}'", f'"{PIN}\\n"', "'   '"):
+            with self.subTest(uses):
+                self.assertEqual(set015(FREE, PIN, uses), "no-finding")
+        self.assertEqual(set015(FREE, PIN), "finding low")
 
     def test_docker_in_another_letter_case_is_no_longer_an_unpinned_action(self):
         # Before, `Docker://` was an action that is not pinned, so with every other action pinned and pinning not
@@ -122,11 +171,14 @@ class WithoutTheRequirementTest(unittest.TestCase):
         self.assertEqual(set015(FREE, PIN, "Docker://alpine:3.20"), "finding low")
 
     def test_space_round_a_value_may_stop_the_file_whatever_the_setting(self):
-        for uses in (f"' {PIN}'", f'"{PIN}\\n"', "' ./local'", "' docker://alpine:3.20'"):
-            with self.subTest(uses):
-                stopped, maybe = stops(files_with(uses), FREE)
-                self.assertIsNone(stopped)
-                self.assertIn("whether GitHub reads it or refuses the file is not established", maybe)
+        for entries in (FREE, permissions(None), permissions(False, "local_only")):
+            for uses in (f"' {PIN}'", f'"{PIN}\\n"', "' ./local'", "' docker://alpine:3.20'"):
+                with self.subTest(uses):
+                    stopped, maybe = stops(files_with(uses), entries)
+                    self.assertIsNone(stopped)
+                    self.assertTrue(maybe)
+                    reasons = " ".join(rules_maybe_reasons(files_with(uses)))
+                    self.assertIn("whether GitHub reads it or refuses the file is not established", reasons)
 
     def test_a_job_level_call_with_space_round_it(self):
         files = {"ci.yml": wf(PR, "  c:\n    uses: ' ./.github/workflows/r.yml'\n"),
@@ -139,7 +191,7 @@ class ReaderTest(unittest.TestCase):
     def test_what_each_job_records(self):
         usage = usage_of(files_with("Docker://a:1", "docker://b:2", f"' {PIN}'", "' actions/x@v1'", "' ./l'", PIN))
         record, = usage["files"][0]["jobs"]
-        self.assertEqual(record["pin_unsure"], sorted({"Docker://a:1", "docker://b:2", f" {PIN}"}))
+        self.assertEqual(record["pin_unsure"], sorted({"Docker://a:1", "docker://b:2", f" {PIN}", " ./l"}))
         self.assertEqual(record["unpinned"], [" actions/x@v1"])
         self.assertEqual(record["remote_actions"], sorted({f" {PIN}", " actions/x@v1", PIN}))
         self.assertEqual(record["actions"], 3)
