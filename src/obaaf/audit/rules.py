@@ -2482,6 +2482,22 @@ def _check_rules(run: _Run, kind: str) -> None:
                                               f"{_job_label(other, other_job)}{why} may also report it, so whether "
                                               "it reports on every pull request is not known.")
                         continue
+                    unread = [f for f in broken if not f.get("refused")]
+                    if unread:
+                        # Issue #209 item 4: a file the audit could not read may hold a job that reports the check
+                        # on a route with no filter, and, where the deciding route never runs on a pull request's
+                        # commit, its jobs' tokens are not seen by `_api_reporters`; OBAAF-SET-006 already weighs such
+                        # files ("cannot tell"). A file GitHub refuses was read and runs nothing, so it does not count
+                        # here (the review of slice 2b.14).
+                        where = "on no pull request's commit" if how == "never" else "on only some pull requests"
+                        token = ", or hold a token that may write checks" if how == "never" else ""
+                        run.cannot_tell(item, f"{_q(branch)} requires the check {_q(context)}. "
+                                              f"{_job_label(file, job)} reports it {where}, and "
+                                              f"{_n(len(unread), 'workflow file')} could not be read "
+                                              f"({_names([plain(f['path'], 120) for f in unread], 3)}): a job there "
+                                              f"may report it on the other pull requests{token}, so whether it "
+                                              "reports on every pull request is not known.")
+                        continue
                     how, file, job = runs[0]    # the one route that reports it on some pull requests, if any
                 elif how == "always" and not sure:
                     # Every known route is in a file GitHub may not run (the fifth review of 2b.7): if that file does
@@ -2497,6 +2513,16 @@ def _check_rules(run: _Run, kind: str) -> None:
                                               "request is not known.")
                         continue
                 lead = f"{_q(branch)} requires the check {_q(context)}, which {_job_label(file, job)} reports"
+                # Issue #209 item 4: a requirement that names no app is met by a check or commit status of that name
+                # from any app, which the audit does not read. Where a job of these files reports it on some pull
+                # requests (a paths filter, activity types), GitHub Actions is shown to be a source, and the finding
+                # stands, saying what it rests on; where the job never runs on a pull request's commit, nothing from
+                # GitHub Actions ever meets it there, so something else would have to, and the answer is "cannot
+                # tell", as OBAAF-SET-006 says for such a requirement (D-178; the review of slice 2b.14).
+                from_anyone = ACTIONS_APP not in need["apps"][context]
+                anyone = (f" The requirement does not say the check must come from GitHub Actions, so this holds only "
+                          f"if no other app, and no commit status, reports {_q(context)} on those pull requests; what "
+                          "other apps report is not read." if from_anyone else "")
                 if how == "always":
                     continue  # in a file GitHub may not run: whether it runs at all is OBAAF-SET-006's subject
                 if how == "maybe":
@@ -2510,19 +2536,25 @@ def _check_rules(run: _Run, kind: str) -> None:
                 elif how == "paths":
                     run.finding(item, "medium",
                                 f"{lead}, and that workflow runs only when certain paths change. On any other "
-                                f"pull request the check never reports and the merge stays blocked.{source}")
+                                f"pull request the check never reports and the merge stays blocked.{anyone}{source}")
                 elif how == "types":
                     kinds = sorted({plain(t, 40) for e in PULL_REQUEST_EVENTS if e in file["triggers"]
                                     for t in file["triggers"][e]["types"] or []})
                     run.finding(item, "medium",
                                 f"{lead}, and that workflow runs only for some kinds of pull request activity "
                                 f"({_names(kinds)}), not whenever a pull request is opened or updated. Until "
-                                f"it runs the check does not report and the merge stays blocked.{source}")
+                                f"it runs the check does not report and the merge stays blocked.{anyone}{source}")
                 elif how == "manual":
                     run.cannot_tell(item, f"{lead}, and nothing in that workflow's triggers runs it for a pull "
                                           "request: it reports when someone or something dispatches it on the "
                                           "pull request's branch. Whether that happens for every pull request "
                                           "is not something the audit reads.")
+                elif _api_reporters(run) == "no" and from_anyone:
+                    run.cannot_tell(item, f"{lead}, and that job is started only by {_names(sorted(_events(job)))}, "
+                                          f"which never runs on the commit of a pull request into {_q(branch)}. No "
+                                          "job's token may write checks or statuses, but the requirement does not say "
+                                          "the check must come from GitHub Actions, so another app or a commit status "
+                                          "may report it there; what other apps report is not read.")
                 elif _api_reporters(run) == "no":
                     run.finding(item, "medium",
                                 f"{lead}, and that job is started only by {_names(sorted(_events(job)))}, which "
