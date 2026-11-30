@@ -811,9 +811,10 @@ jobs:
         env:
           TEXT: "Fix it\nPREMISE_X=1\r\nPREMISE_Y=2\n\u2028\u00e9 $(id) `id` '\" \\ *?[x] %s%q\n-n\n"
         run: |
-          bash --version | head -n 1
-          # One redirection for each line, as an adopter writes it (shellcheck's SC2129 suggests a group).
+          # One redirection for each line, as an adopter writes it (shellcheck's SC2129 suggests a group), for the
+          # whole script.
           # shellcheck disable=SC2129
+          bash --version | head -n 1
           echo "PREMISE_F1=${TEXT:+yes}" >> "$GITHUB_ENV"
           echo "PREMISE_F2=${TEXT+set}" >> "$GITHUB_ENV"
           echo "PREMISE_F3=${TEXT//[^a-zA-Z0-9._-]/}" >> "$GITHUB_ENV"
@@ -840,10 +841,15 @@ jobs:
               print(name, ascii(value))
           assert sorted(got) == sorted(f"PREMISE_F{n}" for n in range(1, 11)), sorted(got)
           assert got["PREMISE_F1"] == "yes" and got["PREMISE_F2"] == "set"
-          assert got["PREMISE_F3"] == re.sub(r"[^a-zA-Z0-9._-]", "", text), ascii(got["PREMISE_F3"])
-          assert got["PREMISE_F8"] == re.sub(r"[^a-z0-9 ]", "", text), ascii(got["PREMISE_F8"])
-          assert got["PREMISE_F10"] == re.sub(r"[^a-z]", "", text), ascii(got["PREMISE_F10"])
-          for name in ("PREMISE_F4", "PREMISE_F5", "PREMISE_F7", "PREMISE_F9"):
+          # The ASCII part exactly; a range may also keep letters outside ASCII where bash reads ranges in the
+          # locale's order (macOS's /bin/bash 3.2.57 kept `\u00e9` for `a-z` in run 46357115836), which holds no line
+          # feed either.
+          def ascii_part(value):
+              return re.sub(r"[^\x00-\x7f]", "", value)
+          for name, pattern in (("PREMISE_F3", r"[^a-zA-Z0-9._-]"), ("PREMISE_F8", r"[^a-z0-9 ]"),
+                                ("PREMISE_F10", r"[^a-z]")):
+              assert ascii_part(got[name]) == ascii_part(re.sub(pattern, "", text)), (name, ascii(got[name]))
+          for name in got:
               assert "\n" not in got[name] and got[name], (name, ascii(got[name]))
 
   shell-quote-premise:

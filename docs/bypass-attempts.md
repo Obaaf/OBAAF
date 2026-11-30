@@ -3740,4 +3740,8 @@ Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` wr
 | --- | --- | --- | --- |
 | 5 | `6bb2f5a9` | 0 | Pass 4's two fixed (33 probes reported). The search for other spellings was not finished; it named two untried: a shell given the text otherwise than by its own here-string, and `-v` of a literal word with an index. The run tried both in bash 5.2.21 and both got past: `exec 3<<< "$TITLE"` then `bash <&3`, and `[[ -v 'a[TITLE]' ]]`. |
 
-**Fixed after pass 5** (by the run, each a test in `FourthReviewTest`): `-v` and `-R` before a word with an index count; a shell given an input redirection counts, and so does `exec` given a here-string or an input. These two changes were not reviewed again by a sub-agent before merging, beyond the run's own tests (F-563).
+**Fixed after pass 5** (by the run, each a test in `FourthReviewTest`): `-v` and `-R` before a word with an index count; a shell given an input redirection counts, and so does `exec` given a here-string or an input.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 6 | `b3c186fc` | 0 | Both fixed (`exec 3<<<` then `bash <&3`; `[[ -v 'a[TITLE]' ]]`), and so were `exec 0<<<` then `bash`, `exec 4<<<` then `cat <&4 \| bash`, `bash 3<&0 <<<`, `exec 3< <(...)`, `source /dev/fd/3`, `test -v 'a[TITLE]'`, `[[ -z x && -v 'a[TITLE]' ]]`, `eval` and a script written then sourced. `declare -p 'a[TITLE]'` is read as a name and runs nothing. Not blocking: `[[ -v arr[0] ]]` beside such a line now keeps the finding (the narrow direction). |
