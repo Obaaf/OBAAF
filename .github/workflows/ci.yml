@@ -32,7 +32,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 35, not 20 (run `oriole`, 2026-11-30): the suite took up to 1,184 s on Python 3.10, and the job was cancelled at
+    # 20 minutes after every test had passed (#471, #474, flagship `9d784d5`).
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
