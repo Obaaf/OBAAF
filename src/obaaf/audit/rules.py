@@ -921,13 +921,12 @@ def _stops(run: _Run):
     `assumed`. A check reported only by a job GitHub does not run never reports.
 
     GitHub's answer for the Actions permissions can be read whole and still not say whether the repository
-    requires actions pinned to a full commit (`sha_pinning_required` absent or null: an older GitHub, or a snapshot
-    written before the field was read). A file that uses an action not pinned or a container image is then still
-    taken as running, and the sentence names it (issue #475 item 1: such a file
-    was taken as running, and the rules said "no finding" with nothing assumed). It is an assumption and not a
-    "cannot tell", as for the setting not read at all: OBAAF-SET-015 already says "cannot tell" about the
-    requirement itself, and the rules that ask whether a check reports would otherwise give one "cannot tell" for
-    every check such a file reports."""
+    requires actions pinned to a full commit (`sha_pinning_required` absent or null in GitHub's answer). A file that
+    uses an action not pinned or a container image is then still taken as running, and the sentence names it
+    (`_pinning_not_said`; issue #475 item 1: such a file was taken as running, and the rules said "no finding" with
+    nothing assumed). It is an assumption and not a "cannot tell", as for the setting not read at all: OBAAF-SET-015
+    already says "cannot tell" about the requirement itself, and the rules that ask whether a check reports would
+    otherwise give one "cannot tell" for every check such a file reports (D-177)."""
     stopped: dict = {}
     maybe: dict = {}            # files GitHub may not run, with why: never counted as reporting
     blocked: dict = {}
@@ -1021,21 +1020,26 @@ def _stops(run: _Run):
 def _pinning_not_said(run: _Run, stopped: dict, maybe: dict) -> list[str]:
     """What OBAAF-SET-006 to 008 take for granted when GitHub's answer for the Actions permissions, read whole, does
     not say whether actions must be pinned to a full commit (issue #475 item 1): each file that uses an action not
-    pinned or a container image is taken as running, and so is each file that calls one of them, at any depth (the
-    review of slice 2b.13: the caller reports the called jobs' checks). A file GitHub does not run, or may not run for
-    another reason, is not counted as reporting anyway and is not named; neither is one with a `uses` written with
+    pinned or a container image is taken as running, and so is each file that calls one of them, at any depth, by a
+    job with no doubt of its own (the review of slice 2b.13: the caller reports the called jobs' checks). A file GitHub
+    does not run, or may not run for another reason, or whose every job carries a doubt, is not counted as reporting
+    anyway and is not named; neither is one with a `uses` written with
     space round it, which may not run whatever the settings (`_respelled`). Checked against `permissions_whole`, not
     the Actions policies' (the review: a name shared with them was tested)."""
     files = run.files()
+    # A job with a doubt of its own (a merge key, a file name not in lower case, a link, a call into a doubtful file)
+    # is never counted as reporting (`_reports`), so what is assumed of its file changes nothing for it (the second
+    # review of 2b.13: such files were named, and a rule answered "cannot tell" beside "taken as running").
     taken = [file["path"] for file in files if file["path"] not in stopped and file["path"] not in maybe
-             and (any(job["unpinned"] for job in file["jobs"]) or _images(file))]
+             and (any(job["unpinned"] for job in file["jobs"]) or _images(file))
+             and any(not job.get("doubt") for job in file["jobs"])]
     if not taken:
         return []
     callers: dict = {}
     for file in files:
         for job in file["jobs"]:
             target = called_path(job)
-            if target is not None:
+            if target is not None and not job.get("doubt"):
                 callers.setdefault(target, set()).add(file["path"])
     seen, frontier = set(taken), list(taken)
     while frontier:
@@ -1757,7 +1761,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
         # call counts only when it hands the job the secret as the page documents, by name or with inherit.
         if not (inherit or (key is not None and key["plain"] == upper)):
             run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {where} and passes it on to "
-                                     f"{_q(called['calls'], 120)}. "
+                                     f"{_uses_q(called['calls'], 120)}. "
                                      + ("This job does not pass it" if not passed else
                                         "This job passes it under another name or with another value")
                                      + "; whether a job there that declares an environment holding it gets its "
@@ -3075,8 +3079,9 @@ def rule_015(run: _Run) -> None:
     using = [(f, j) for f, j in run.jobs() if j["actions"]]
     unpinned = [(f, j) for f, j in using if j["unpinned"]]
     value, _ = run.got("actions_permissions")
-    unknown = value is None or value["sha_pinning_required"] is None
-    required = not unknown and value["sha_pinning_required"] is True
+    # `.get`: a snapshot made by hand without the key failed the rule with a KeyError (the second review of 2b.13).
+    unknown = value is None or value.get("sha_pinning_required") is None
+    required = not unknown and value.get("sha_pinning_required") is True
     # An image, or a reference pinned only once trimmed, is a doubt wherever the requirement may hold (slice 2b.12;
     # its review: with the requirement not known, `Docker://` alone had become "does not apply").
     imaging = [file for file in run.files() if _images(file)] if required or unknown else []
@@ -3098,7 +3103,7 @@ def rule_015(run: _Run) -> None:
             run.cannot_tell("pinning to a commit", f"{what[:1].upper()}{what[1:]}: GitHub's answer did not say.")
         return
     run.compared = f"the actions of {_n(len(using), 'job')} and the pinning requirement"
-    if value["sha_pinning_required"]:
+    if value.get("sha_pinning_required"):
         by_file: dict = {}
         for file, job in unpinned:
             by_file.setdefault(file["path"], set()).update(job["unpinned"])

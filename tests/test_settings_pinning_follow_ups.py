@@ -182,13 +182,39 @@ class RequirementNotSaidTest(unittest.TestCase):
                                         ".github/workflows/ci.yml, .github/workflows/top.yml, which call it:"), said)
         self.assertNotIn("other.yml", said)
 
-    def test_an_older_snapshot_without_the_key(self):
+    def test_a_snapshot_made_by_hand_without_the_key(self):
+        # The snapshot format requires the key, so `--from-snapshot` refuses such a file; `rules.evaluate` given one
+        # directly no longer fails OBAAF-SET-015 with a KeyError (the second review of 2b.13).
         from test_settings_audit import TOKEN, take
         snap, _ = take(requiring("test", entries=permissions(True)), token=TOKEN)
         del snap["settings"]["actions_permissions"]["value"]["sha_pinning_required"]
         found = rules.evaluate(snap, usage_of(one_job("actions/checkout@v4")))
         self.assertIn(".github/workflows/ci.yml was taken as running", assumed(found, "OBAAF-SET-007"))
+        entry = next(r for r in found["rules"] if r["id"] == "OBAAF-SET-015")
+        self.assertFalse(entry["failed"])
         self.assertEqual(answered(found, "OBAAF-SET-015"), "cannot-tell")
+        self.assertIn("GitHub's answer did not say", of(found, "OBAAF-SET-015")[0]["message"])
+
+    def test_a_file_whose_jobs_all_carry_a_doubt_is_not_named(self):
+        # A merge key gives every job of the file a doubt, so none is counted as reporting: not "taken as running".
+        merged = ("x: &x\n  runs-on: ubuntu-latest\n" +
+                  wf(PR, "  test:\n    <<: *x\n    steps:\n      - uses: actions/checkout@v4\n"))
+        found = assess(requiring("test", entries=permissions(None)), {"ci.yml": merged})
+        self.assertEqual(answered(found, "OBAAF-SET-006"), "cannot-tell")
+        self.assertEqual(assumed(found, "OBAAF-SET-006"), "")
+        # A caller with a merge key: its calling job carries a doubt, so it is not named, and neither is the file
+        # that calls it in turn, whose calling job carries the doubt of the file it calls.
+        files = {"ci.yml": "x: &x\n  secrets: inherit\n" + wf(PR, "  c:\n    <<: *x\n"
+                                                                    "    uses: ./.github/workflows/r.yml\n"),
+                 "r.yml": wf("  workflow_call:\n", job("t", "", steps("actions/checkout@v4"))),
+                 "top.yml": wf(PR, "  x:\n    uses: ./.github/workflows/ci.yml\n"),
+                 "other.yml": wf(PR, "  y:\n    uses: ./.github/workflows/r.yml\n")}
+        said = assumed(assess(requiring("c / t", entries=permissions(None)), files), "OBAAF-SET-006")
+        self.assertTrue(said.startswith(".github/workflows/r.yml was taken as running though it uses an action not "
+                                        "pinned to a full commit or a container image, and so was "
+                                        ".github/workflows/other.yml, which calls it:"), said)
+        self.assertNotIn("ci.yml", said)
+        self.assertNotIn("top.yml", said)
 
 
 class OnceInSet011Test(unittest.TestCase):
