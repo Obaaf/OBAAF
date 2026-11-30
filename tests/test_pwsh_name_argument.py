@@ -510,7 +510,15 @@ class ThirdReviewTest(Expect):
             (f"Set-Content run.ps1 'claude {D}'; iex (Get-Content run.ps1 -Raw)", "cannot"),
             (f"Set-Content run.sh 'claude {D}'; wsl ./run.sh", "cannot"),
             (f"Set-Content -Path:run.ps1 -Value 'claude {D}'; ./run.ps1", "cannot"),
+            (f"Set-Content run.sh 'claude {D}'; bash -c ./run.sh", "cannot"),
         ], PWSH_PLACES)
+        # The fourth review: a copy or a move is no written script, as bash's reader has `cp` (no finding there).
+        self.expect([
+            ("Copy-Item .github\\scripts\\review.py review.py; python review.py --model claude-sonnet", "none"),
+            ("Move-Item build\\setup.py setup.py; python setup.py bdist_wheel; claude --version", "none"),
+        ], PWSH_PLACES)
+        self.expect([("cp scripts/review.py review.py; python review.py --model claude-sonnet", "none")],
+                    [(None, "ubuntu-latest")])
         self.expect([
             (f"echo claude {D} > run.cmd\ncmd /c run.cmd", "cannot"),
             (f"echo claude {D} > run.cmd\nrun", "cannot"),

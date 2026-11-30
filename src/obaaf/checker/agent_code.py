@@ -2512,7 +2512,9 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
         elif low in ("bash", "sh") and i + 2 < len(words) and words[i + 1][0] == "-c":
             # The script's own `mentioned`, not `True` (2d.23): `bash -c '$X --y'` is "cannot tell" only in a
             # script that names the tool; bash's own readers still test a command word and `IFS=` for the letters.
-            probe = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(), ctx.reading,
+            # The scripts the text wrote are files written in the step to bash's reader (`bash -c ./run.sh`; the fourth
+            # review).
+            probe = af._Context(list(ctx.programs), ctx.packages, ctx.flags, {}, mentioned, set(ctx.written), ctx.reading,
                                 depth=ctx.depth + 1, loose=True, started=ctx.started)
             af._read_text(words[i + 2][0], probe)
             return
@@ -2724,8 +2726,9 @@ _PS_DATA_COMMANDS = frozenset({
 
 
 # PowerShell's commands that write a file, and the parameters that name it.
-_PS_WRITERS = frozenset({"set-content", "add-content", "out-file", "new-item", "tee-object", "sc", "ac", "ni",
-                         "copy-item", "cp", "copy", "move-item", "mv", "move"})
+# A copy or a move is not one: bash's reader does not count `cp scripts/review.py review.py` either, and the text copied is
+# the repository's (the fourth review).
+_PS_WRITERS = frozenset({"set-content", "add-content", "out-file", "new-item", "tee-object", "sc", "ac", "ni"})
 _PS_PATH_PARAMETERS = ("-path", "-filepath", "-literalpath", "-pspath", "-destination")
 # A script by its suffix, whose text a shell or an interpreter runs (not a program such as `python.exe`, nor a folder or
 # a file of another kind: `New-Item -ItemType Directory -Path docker` is no script; from the third review).
@@ -2751,9 +2754,8 @@ def _runs_written(raw: str, family: str, written: set) -> bool:
 def _written_files(lines: list, family: str) -> set:
     """The scripts a PowerShell or cmd script writes, by their last part in lower case (`run.ps1`): a redirection's
     target (`> run.cmd`, `>> x.sh`), and in PowerShell the path given to `Set-Content`, `Add-Content`, `Out-File`,
-    `New-Item`, `Tee-Object`, `Copy-Item` or `Move-Item` (its `-Path`, `-FilePath`, `-LiteralPath` or `-Destination`,
-    also as `-Path:x`, else its first word that is no parameter; for a copy or a move, its last). Only a file named as
-    a script (`_SCRIPT_SUFFIX_RE`) counts."""
+    `New-Item` or `Tee-Object` (its `-Path`, `-FilePath`, `-LiteralPath` or `-Destination`, also as `-Path:x`, else its
+    first word that is no parameter). Only a file named as a script (`_SCRIPT_SUFFIX_RE`) counts."""
     out: set = set()
 
     def add(word: str) -> None:
@@ -2789,8 +2791,7 @@ def _written_files(lines: list, family: str) -> set:
                 if named is not None:
                     add(named)
                 elif positional:
-                    add(positional[-1] if af._base(plain[0][0]) in ("copy-item", "cp", "copy", "move-item", "mv",
-                                                                       "move") else positional[0])
+                    add(positional[0])
             segment = []
     return out
 
