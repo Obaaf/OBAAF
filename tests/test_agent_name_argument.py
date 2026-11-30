@@ -321,6 +321,45 @@ class SecondReviewTest(Expect):
         ])
 
 
+class ThirdReviewTest(Expect):
+    """What the third review of slice 2d.44 found, each a case."""
+
+    def test_a_runner_s_switches_before_an_interpreter_or_a_script(self):
+        # Blocking 1: each was a finding on the base and again on the third head.
+        self.expect([
+            ("uv run --frozen python -m evals.run --model qwen -y", "none"),
+            ("uv run --locked python -m evals.run --agent openhands --headless", "none"),
+            ("nix develop -c python -m evals --model qwen -y", "none"),
+            ("xvfb-run -a python -m pytest tests --agent claude $F", "none"),
+            ("conda run -n e --no-capture-output python -m evals --agent openhands $X", "none"),
+            ("uv run --frozen eval.py --model qwen -y", "none"),
+            ("mywrap --exec python -m openhands --headless", "hit"),
+            ("kubectl run python --image=x -- claude $F", "cannot"),
+        ])
+
+    def test_runners_in_a_bin_folder_and_script_files_that_are_not_the_target(self):
+        self.expect([
+            ("./node_modules/.bin/cross-env CI=1 claude $F", "cannot"),
+            ("node_modules/.bin/concurrently claude $F", "cannot"),
+            (".venv/bin/dotenv run -- claude $F", "cannot"),
+            ("~/.local/bin/op run -- claude $F", "cannot"),
+            ("npx ./node_modules/.bin/cross-env A=1 claude $F", "cannot"),
+            ("ssh host.sh claude $F", "cannot"),
+            ("ssh user@build.example.sh claude $F", "cannot"),
+            ("uv run $GITHUB_WORKSPACE/eval.py --model qwen -y", "none"),
+            ('ssh host "$DIR/eval.sh" --model qwen -y', "none"),
+            ("uv run eval.PY --model qwen -y", "none"),
+        ])
+
+    def test_ollama_launch_s_options_before_the_tool_and_words_before_two_dashes(self):
+        self.expect([
+            (f"ollama launch --yes claude -- {D}", "hit"),
+            ("ollama launch --model x claude -- $F", "cannot"),
+            ("ollama launch claude $F", "cannot"),
+            ("ollama launch claude --model qwen3.5 --yes", "none"),
+        ])
+
+
 class SharedReaderTest(unittest.TestCase):
     """`workflow._RUNNERS` reads the wrappers' long options, for every rule that uses `_command_positions`."""
 
