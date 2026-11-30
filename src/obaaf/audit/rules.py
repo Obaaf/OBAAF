@@ -28,6 +28,7 @@ import fnmatch
 import heapq
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from obaaf.audit.github import plain, quoted
@@ -284,6 +285,37 @@ RULE_BY_ID = {rule.id: rule for rule in RULES}
 # ---------------------------------------------------------------- small helpers
 def _q(name, limit: int = 80) -> str:
     return quoted(name, limit)
+
+
+def _uses_q(value, limit: int = 100) -> str:
+    """A step's or a job's `uses` for a message (issue #475 item 4): quoted, except that a value of only blank
+    characters, and the blank characters before or after the rest, are said in words. Quoted as they are, `plain`
+    shows a line break as `?` and a run of spaces as one space, so `" "` and `"?"` said nothing a reader could use.
+    The blank characters are what `str.strip()` removes, as the reader trims a `uses` (workflows._actions)."""
+    if not isinstance(value, str) or value == value.strip():
+        return _q(value, limit)
+    core = value.strip()
+    if not core:
+        return f"a reference that is only {_blank_words(value)}"
+    before, after = value[: len(value) - len(value.lstrip())], value[len(value.rstrip()):]
+    sides = ([f"{_blank_words(before)} before it"] if before else []) + (
+        [f"{_blank_words(after)} after it"] if after else [])
+    return f"{_q(core, limit)} with {' and '.join(sides)}"
+
+
+# What YAML 1.1, which the reader follows, and YAML 1.2 take for a line break, beside `\n` and `\r`: NEL and the
+# Unicode line and paragraph separators (the review of slice 2b.13: they were "another blank character").
+LINE_BREAKS = "\n\r\x85\u2028\u2029"
+
+
+def _blank_words(text: str) -> str:
+    """The kinds of blank character in ``text``, in words: "space", "a line break", "space and a tab"."""
+    kinds = {"space": False, "a tab": False, "a line break": False, "another blank character": False}
+    for ch in text:
+        key = ("a tab" if ch == "\t" else "a line break" if ch in LINE_BREAKS else
+               "space" if unicodedata.category(ch) == "Zs" else "another blank character")
+        kinds[key] = True
+    return " and ".join(kind for kind, seen in kinds.items() if seen)
 
 
 def _n(count: int, noun: str, plural: str | None = None) -> str:
@@ -884,15 +916,23 @@ def _report_run(file: dict, job: dict, branch: str, pushes: bool = True, skipped
 
 def _stops(run: _Run):
     """What the settings say about whether GitHub runs each workflow file at all (flagship slice 2d.2g): the
-    files it does not run, each with why; the events an enforced Actions policy blocks for each file; and the
-    settings this depends on that were not read in full, as clauses. A check reported only by a job GitHub
-    does not run never reports."""
+    files it does not run, each with why; the events an enforced Actions policy blocks for each file; and what
+    was taken for granted because a setting this depends on was not read in full, as sentences for the rules'
+    `assumed`. A check reported only by a job GitHub does not run never reports.
+
+    GitHub's answer for the Actions permissions can be read whole and still not say whether the repository
+    requires actions pinned to a full commit (`sha_pinning_required` absent or null in GitHub's answer). A file that
+    uses an action not pinned or a container image is then still taken as running, and the sentence names it
+    (`_pinning_not_said`; issue #475 item 1: such a file was taken as running, and the rules said "no finding" with
+    nothing assumed). It is an assumption and not a "cannot tell", as for the setting not read at all: OBAAF-SET-015
+    already says "cannot tell" about the requirement itself, and the rules that ask whether a check reports would
+    otherwise give one "cannot tell" for every check such a file reports (D-177)."""
     stopped: dict = {}
     maybe: dict = {}            # files GitHub may not run, with why: never counted as reporting
     blocked: dict = {}
     unread: list = []
-    value, whole = run.got("actions_permissions")
-    if value is None or not whole:
+    value, permissions_whole = run.got("actions_permissions")
+    if value is None or not permissions_whole:
         unread.append(run.why("actions_permissions"))
     if value is not None:
         for file in run.files():
@@ -907,15 +947,15 @@ def _stops(run: _Run):
                 stopped[path] = "GitHub Actions is turned off for the repository"
             elif value.get("sha_pinning_required") is True and loose and not run.usage.get("actions_lock"):
                 stopped[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                                 f"{_names([_q(a, 100) for a in loose], 2)}, so GitHub refuses it")
+                                 f"{_names([_uses_q(a, 100) for a in loose], 2)}, so GitHub refuses it")
             elif value.get("sha_pinning_required") is True and loose:
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                               f"{_names([_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
+                               f"{_names([_uses_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
                                "them, and it is not read")
             elif value.get("sha_pinning_required") is True and _images(file):
                 # Whether the requirement covers a container image was not established (#209 items 1 and 3).
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                               f"{_names([_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
+                               f"{_names([_uses_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
                                "covers a container image, or a reference with space round it, was not established")
             elif value.get("allowed_actions") == "local_only" and remote:
                 # GitHub's own words for this value, by the second review of slice 2d.2g, are "Allow OWNER actions
@@ -938,7 +978,7 @@ def _stops(run: _Run):
                 unread_here = sorted({a for job in file["jobs"] for a in job["unread_actions"]})
                 if unread_here:
                     maybe[path] = (f"the repository allows only some actions and reusable workflows (allowed_actions: "
-                                   f"{value['allowed_actions']}), and it uses {_names([_q(a, 100) for a in unread_here], 2)}, "
+                                   f"{value['allowed_actions']}), and it uses {_names([_uses_q(a, 100) for a in unread_here], 2)}, "
                                    "whose own steps, or whether the setting covers it, the audit does not read")
     policies, whole = run.got("actions_policies")
     if policies is None or not whole:
@@ -963,12 +1003,57 @@ def _stops(run: _Run):
         # A call written with `$/`: whether GitHub takes `$/` in a job's `uses:` was not established (issue #182).
         odd = next((job for job in file["jobs"] if self_repository_call(job)), None)
         if odd is not None:
-            maybe[file["path"]] = (f"it calls {_q(odd['calls'], 120)}, written with $/, and whether GitHub "
+            maybe[file["path"]] = (f"it calls {_uses_q(odd['calls'], 120)}, written with $/, and whether GitHub "
                                    "accepts $/ in a job's uses was not established")
         elif file.get("may_refuse"):
             maybe[file["path"]] = file["may_refuse"][0]     # a job id GitHub may refuse (slice 2b.7)
     _spread_to_callers(run, stopped, maybe)
-    return stopped, maybe, blocked, unread
+    assumed = []
+    if unread:
+        assumed.append("every workflow file was taken as running, because whether GitHub Actions is on, requires "
+                       "pinning, or has a policy that blocks an event was not read (" + "; ".join(unread) + ")")
+    if value is not None and permissions_whole and value.get("sha_pinning_required") is None:
+        assumed += _pinning_not_said(run, stopped, maybe)
+    return stopped, maybe, blocked, assumed
+
+
+def _pinning_not_said(run: _Run, stopped: dict, maybe: dict) -> list[str]:
+    """What OBAAF-SET-006 to 008 take for granted when GitHub's answer for the Actions permissions, read whole, does
+    not say whether actions must be pinned to a full commit (issue #475 item 1): each file that uses an action not
+    pinned or a container image is taken as running, and so is each file that calls one of them, at any depth, by a
+    job with no doubt of its own (the review of slice 2b.13: the caller reports the called jobs' checks). A file GitHub
+    does not run, or may not run for another reason, or whose every job carries a doubt, is not counted as reporting
+    anyway and is not named; neither is one with a `uses` written with
+    space round it, which may not run whatever the settings (`_respelled`). Checked against `permissions_whole`, not
+    the Actions policies' (the review: a name shared with them was tested)."""
+    files = run.files()
+    # A job with a doubt of its own (a merge key, a file name not in lower case, a link, a call into a doubtful file)
+    # is never counted as reporting (`_reports`), so what is assumed of its file changes nothing for it (the second
+    # review of 2b.13: such files were named, and a rule answered "cannot tell" beside "taken as running").
+    taken = [file["path"] for file in files if file["path"] not in stopped and file["path"] not in maybe
+             and (any(job["unpinned"] for job in file["jobs"]) or _images(file))
+             and any(not job.get("doubt") for job in file["jobs"])]
+    if not taken:
+        return []
+    callers: dict = {}
+    for file in files:
+        for job in file["jobs"]:
+            target = called_path(job)
+            if target is not None and not job.get("doubt"):
+                callers.setdefault(target, set()).add(file["path"])
+    seen, frontier = set(taken), list(taken)
+    while frontier:
+        frontier = [c for t in frontier for c in sorted(callers.get(t, ())) if c not in seen]
+        frontier = list(dict.fromkeys(c for c in frontier if c not in stopped and c not in maybe))
+        seen.update(frontier)
+    calling = [path for path in (file["path"] for file in files) if path in seen and path not in taken]
+    shown = _names([plain(p, 120) for p in taken], 3)
+    also = (f", and so {'was' if len(calling) == 1 else 'were'} {_names([plain(p, 120) for p in calling], 3)}, "
+            f"which call{'s' if len(calling) == 1 else ''} {'it' if len(taken) == 1 else 'them'}" if calling else "")
+    return [f"{shown} {'was' if len(taken) == 1 else 'were'} taken as running though "
+            f"{'it uses' if len(taken) == 1 else 'they use'} an action not pinned to a full commit or a container "
+            f"image{also}: GitHub's answer for the Actions permissions did not say whether pinning is required "
+            "(sha_pinning_required)"]
 
 
 def _spread_to_callers(run: _Run, stopped: dict, maybe: dict) -> None:
@@ -1135,7 +1220,7 @@ def _not_selected(actions: list[str], workflows: list[str], selected) -> list[st
 
 def _selection_doubt(unsure: list[str], selected) -> str:
     """Why a file GitHub may refuse under `allowed_actions: selected` may not run."""
-    names = ", ".join(_q(a, 100) for a in unsure[:2]) + (f" and {len(unsure) - 2} more" if len(unsure) > 2 else "")
+    names = ", ".join(_uses_q(a, 100) for a in unsure[:2]) + (f" and {len(unsure) - 2} more" if len(unsure) > 2 else "")
     if not isinstance(selected, dict):
         return (f"the repository allows only selected actions and reusable workflows (allowed_actions: selected), "
                 f"the list was not read, and it uses {names}")
@@ -1427,7 +1512,7 @@ def rule_002(run: _Run) -> None:
         elif env:
             unknown.append((file, job, "names its environment with an expression"))
         elif job["calls"] and (called_path(job) is None or not _called(run, job)):
-            unknown.append((file, job, f"calls {_q(job['calls'], 120)}, which was not read"))
+            unknown.append((file, job, f"calls {_uses_q(job['calls'], 120)}, which was not read"))
     for file, job, why in unknown:
         run.cannot_tell(f"job {_job_label(file, job)}",
                         f"The job can be started by events people without write access can cause, and it {why}, "
@@ -1665,7 +1750,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     if not concerns:
         return      # kept outside every environment, or nowhere, and passed from secrets every job can read
     if passes["odd_keys"] or (key and key.get("ambiguous")):
-        run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {where}. Its secrets: "
+        run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {where}. Its secrets: "
                                  + ("names it twice, in two letter cases" if key and key.get("ambiguous") else
                                     "holds a key this reader does not take as a plain name, or is text other than "
                                     "inherit")
@@ -1675,8 +1760,8 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
         # The called job passes it on to a workflow of its own. That call is read as a caller of its own; this
         # call counts only when it hands the job the secret as the page documents, by name or with inherit.
         if not (inherit or (key is not None and key["plain"] == upper)):
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {where} and passes it on to "
-                                     f"{_q(called['calls'], 120)}. "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {where} and passes it on to "
+                                     f"{_uses_q(called['calls'], 120)}. "
                                      + ("This job does not pass it" if not passed else
                                         "This job passes it under another name or with another value")
                                      + "; whether a job there that declares an environment holding it gets its "
@@ -1693,7 +1778,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
         return
     if not _plainly_named(env):
         # Passed, so what the job gets depends on whether the environment it names holds the secret.
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)}, {where} and names its "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)}, {where} and names its "
                                  "environment in a form this reader does not take as a plain name (an expression, "
                                  "a number, a mapping without a name, or space round it). Whether that is an "
                                  f"environment that holds {_q(name)}, and so which value the job gets, is not known.")
@@ -1703,7 +1788,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
             return      # the job declares the environment and is passed the secret: it gets the environment's value
         if upper in kept.only_env:
             run.finding(subject, "medium",
-                        f"The job passes every secret to {_q(target, 120)}, {where}. {_given([upper], kept.only_env)}, "
+                        f"The job passes every secret to {_uses_q(target, 120)}, {where}. {_given([upper], kept.only_env)}, "
                         "and that job does not declare it, so the value it gets is empty.")
         return
     held = kept.held_by(env, sorted({upper} | reads))
@@ -1712,7 +1797,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
             return      # passed as NAME: ${{ secrets.NAME }} to a job whose environment holds NAME: documented
         if upper in held and key["plain"] in kept.wide and not kept.held_by(env, [key["plain"]]):
             return      # either the environment's NAME or a secret every job can read: neither is empty
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} with a value other than "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} with a value other than "
                                  f"${{{{ secrets.{plain(name, 60)} }}}}, {where} and declares the environment "
                                  f"{_q(env['name'])}, which holds {_names(_q(n) for n in held)}. Which value that job "
                                  "gets is not documented.")
@@ -1720,7 +1805,7 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     # The job's environment holds neither the name it reads nor what the value reads: it gets what the caller
     # passes, which the caller, which cannot declare an environment, evaluates without one.
     if key["all"]:
-        run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} as a secret it picks with an "
+        run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} as a secret it picks with an "
                                  f"expression, {where}. Whether that is one stored only in an environment is not "
                                  "known.")
         return
@@ -1729,12 +1814,12 @@ def _reaches_called_job(run: _Run, subject: str, target: str, passes: dict, call
     shown = "" if key["plain"] == upper else f" as {_q(name)}"
     if key["plain"] in kept.only_env:
         run.finding(subject, "medium",
-                    f"The job passes secrets.{plain(key['plain'], 60)} to {_q(target, 120)}{shown}, {where}. "
+                    f"The job passes secrets.{plain(key['plain'], 60)} to {_uses_q(target, 120)}{shown}, {where}. "
                     f"{_given([key['plain']], kept.only_env)}, and a job that calls a reusable workflow cannot "
                     "declare an environment, so what it passes is empty; the called job does not declare an "
                     "environment that holds either name.")
         return
-    run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} with a value that reads "
+    run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} with a value that reads "
                              f"{_names(_q(n) for n in reads_env)} among other things, {where}. "
                              f"{_given(reads_env, kept.only_env)}, so that part of the value is empty; whether the "
                              "whole value is is not known.")
@@ -1785,7 +1870,7 @@ def _missing_finding(run: _Run, subject: str, target: str, missing: dict, kept: 
                        f"value ({why})")
     many = len(names) > 1
     run.finding(subject, "medium",
-                f"The job calls {_q(target, 120)} without passing {_names(_q(n) for n in names)}, which "
+                f"The job calls {_uses_q(target, 120)} without passing {_names(_q(n) for n in names)}, which "
                 f"{'its job' if len(jobs) == 1 else 'its jobs'} {_names(_q(j) for j in jobs)} "
                 f"{'reads' if len(jobs) == 1 and not many else 'read'}, and "
                 f"{'which are' if many else 'which is'} stored in the "
@@ -1864,12 +1949,16 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
     target = job["calls"] or ""
     passes = job["passes"]
     local = _called(run, job)
-    doubt = list(job.get("doubt") or []) + list(file.get("may_refuse") or []) + \
+    # A `uses` the checker cannot place is a problem of the file, which its jobs carry as a doubt, and also a reason
+    # GitHub may refuse the file (`may_refuse`): it is listed once, with the latter (issue #475 item 2). Left out only
+    # beside the file's own `may_refuse`, so the list is never emptied by it and the answer stays "cannot tell".
+    restated = set(file.get("restated") or []) if file.get("may_refuse") else set()
+    doubt = [d for d in job.get("doubt") or [] if d not in restated] + list(file.get("may_refuse") or []) + \
         (list(local.get("may_refuse") or []) if local else []) + graph.get(file["path"], [])
     if doubt:
         # The caller's file, or the file it calls, may be read by GitHub otherwise than by this reader (a YAML
         # merge key may give the environment or the secrets passed), or not run.
-        run.cannot_tell(subject, f"The job calls {_q(target, 120)}, and GitHub may read the files otherwise "
+        run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, and GitHub may read the files otherwise "
                                  f"than the audit does, or not run them ({_names(doubt, 2)}), so what the called "
                                  "jobs get for the secrets they read is not known.")
         return
@@ -1878,37 +1967,37 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
     for name in passes["inputs"]:
         if name.upper() in kept.only_env:
             run.finding(subject, "medium",
-                        f"The job hands secrets.{plain(name, 60)} to {_q(target, 120)} as an input. "
+                        f"The job hands secrets.{plain(name, 60)} to {_uses_q(target, 120)} as an input. "
                         f"{_given([name.upper()], kept.only_env)}, and a job that calls a reusable workflow "
                         "cannot declare an environment, so the called workflow cannot get its value that way, "
                         "whatever it declares.")
     if passes["inputs_all"]:
-        run.cannot_tell(subject, f"The job hands {_q(target, 120)} a secret it picks with an expression as an "
+        run.cannot_tell(subject, f"The job hands {_uses_q(target, 120)} a secret it picks with an expression as an "
                                  "input. Whether that is one stored only in an environment is not known.")
     if local is None:
         unread = "which was not read (it is in another repository, could not be parsed, or is not among the files read)"
         said = len(run.results)
         if passes["odd_keys"]:
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {unread}, and its secrets: holds a key "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {unread}, and its secrets: holds a key "
                                      "this reader does not take as a plain name, or is text other than inherit. "
                                      "What a job there gets for a secret kept in an environment is not known.")
         elif passes["inherit"]:
-            run.cannot_tell(subject, f"The job passes every secret to {_q(target, 120)}, {unread}. Whether a "
+            run.cannot_tell(subject, f"The job passes every secret to {_uses_q(target, 120)}, {unread}. Whether a "
                                      "job there reads a secret kept in an environment without declaring that "
                                      f"environment ({listed or 'none is kept only in one'}) is not known.")
         for name, key in sorted(passes["keys"].items()):
             reads = sorted(set(key["reads"]) & kept.only_env_names)
             if key["all"]:
-                run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)} as a secret it picks "
+                run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)} as a secret it picks "
                                          f"with an expression, {unread}. Whether that is one stored only in "
                                          "an environment is not known.")
             elif reads:
-                run.cannot_tell(subject, f"The job passes {_q(name)} to {_q(target, 120)}, {unread}. "
+                run.cannot_tell(subject, f"The job passes {_q(name)} to {_uses_q(target, 120)}, {unread}. "
                                          f"{_given(reads, kept.only_env)}: a job there gets a value for it only "
                                          "if it declares an environment that holds it, and whether one does is "
                                          "not known.")
         if len(run.results) == said:
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, {unread}. Whether a job there reads a "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, {unread}. Whether a job there reads a "
                                      "secret kept in an environment that this job does not pass, which it would "
                                      "then get empty, is not known.")
         return
@@ -1917,7 +2006,7 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
         onward = called["passes"] and (called["passes"]["inherit"] or called["passes"]["all"])
         if called["all_secrets"] or onward:
             # It can read any secret, or passes them all on: which it relies on is not known.
-            run.cannot_tell(subject, f"The job calls {_q(target, 120)}, whose job {_q(called['id'])} "
+            run.cannot_tell(subject, f"The job calls {_uses_q(target, 120)}, whose job {_q(called['id'])} "
                                      + ("passes every secret on to another call" if onward and not
                                         called["all_secrets"] else "can read any secret")
                                      + ". Whether it relies on one kept in an environment, and what it gets "
@@ -2236,7 +2325,7 @@ def rule_005(run: _Run) -> None:
 def _check_rules(run: _Run, kind: str) -> None:
     """OBAAF-SET-006, 007 and 008 share their reading of the required checks."""
     branches = _branches(run)
-    stopped, maybe, blocked, runs_unread = _stops(run)
+    stopped, maybe, blocked, assumed = _stops(run)
 
     def reports(file: dict, job: dict, context: str):
         """_reports, and never True for a job in a file GitHub may not run (slice 2d.2g)."""
@@ -2558,12 +2647,11 @@ def _check_rules(run: _Run, kind: str) -> None:
                                 "pattern in the triggers decides whether it runs there (patterns are not "
                                 f"evaluated), so whether {'it' if unsure == 1 else 'each'} can fail without "
                                 "blocking a merge was not compared.")
-    if runs_unread and (compared or run.results):
+    if assumed and (compared or run.results):
         # Not a "cannot tell": these settings need an administrator's token, and without one every check rule
         # would answer nothing. The rule's line says what its answers took for granted, whatever they are
-        # (slice 2d.2g).
-        run.assumed = ("every workflow file was taken as running, because whether GitHub Actions is on, requires "
-                       "pinning, or has a policy that blocks an event was not read (" + "; ".join(runs_unread) + ")")
+        # (slice 2d.2g), and so does it when GitHub's answer did not say whether pinning is required (#475).
+        run.assumed = "; ".join(assumed)
     if compared:
         run.compared = {"missing": f"{_n(compared, 'required check')} and the names the jobs report",
                         "filtered": f"{_n(compared, 'required check')} that a job reports, and its triggers",
@@ -2991,8 +3079,9 @@ def rule_015(run: _Run) -> None:
     using = [(f, j) for f, j in run.jobs() if j["actions"]]
     unpinned = [(f, j) for f, j in using if j["unpinned"]]
     value, _ = run.got("actions_permissions")
-    unknown = value is None or value["sha_pinning_required"] is None
-    required = not unknown and value["sha_pinning_required"] is True
+    # `.get`: a snapshot made by hand without the key failed the rule with a KeyError (the second review of 2b.13).
+    unknown = value is None or value.get("sha_pinning_required") is None
+    required = not unknown and value.get("sha_pinning_required") is True
     # An image, or a reference pinned only once trimmed, is a doubt wherever the requirement may hold (slice 2b.12;
     # its review: with the requirement not known, `Docker://` alone had become "does not apply").
     imaging = [file for file in run.files() if _images(file)] if required or unknown else []
@@ -3014,7 +3103,7 @@ def rule_015(run: _Run) -> None:
             run.cannot_tell("pinning to a commit", f"{what[:1].upper()}{what[1:]}: GitHub's answer did not say.")
         return
     run.compared = f"the actions of {_n(len(using), 'job')} and the pinning requirement"
-    if value["sha_pinning_required"]:
+    if value.get("sha_pinning_required"):
         by_file: dict = {}
         for file, job in unpinned:
             by_file.setdefault(file["path"], set()).update(job["unpinned"])
@@ -3024,7 +3113,7 @@ def rule_015(run: _Run) -> None:
             path = file["path"]
             run.cannot_tell(f"workflow {plain(path, 120)}",
                             f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                            f"uses {_names([_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
+                            f"uses {_names([_uses_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
                             "a container image (or reads `docker://` in another letter case as one), and whether "
                             "GitHub trims space or a line break round a reference, were not established, so whether "
                             "GitHub refuses the workflow is not known.")
@@ -3034,13 +3123,13 @@ def rule_015(run: _Run) -> None:
                 # read it); the lockfile is not read here.
                 run.cannot_tell(f"workflow {plain(path, 120)}",
                                 f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                                f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. The repository has "
+                                f"uses {_names(sorted(_uses_q(a, 100) for a in actions), 4)}. The repository has "
                                 ".github/workflows/actions.lock, which may pin them; it is not read, so whether "
                                 "GitHub refuses the workflow is not known.")
                 continue
             run.finding(f"workflow {plain(path, 120)}", "medium",
                         f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                        f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
+                        f"uses {_names(sorted(_uses_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
                         "that uses an action that is not pinned.")
     elif not unpinned and not any(_pin_unclear(ref) for file in run.files() for ref in _images(file)):
         run.finding("pinning to a commit is not required", "low",

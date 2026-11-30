@@ -223,16 +223,41 @@ def _actions(job: wf_mod.Job) -> tuple[int, list[str], list[str], list[str], lis
     return used, sorted(set(loose)), sorted(set(remote)), sorted(set(other)), sorted(set(images))
 
 
+def _numbered_steps(job: wf_mod.Job):
+    """Each step of the job with its number as the checker gives it in its problems (`_add_steps`): the steps as
+    written, from 1, entries that are not mappings counted, and every step inside a `parallel` group with its
+    group's number (the review of slice 2b.13: the flattened list numbered them otherwise, so a reason named
+    another step than the checker's problem about the same value). Each comes with its `uses` as the checker's
+    `Step.uses` gives it: text, or None."""
+    steps = job.raw.get("steps")
+    for number, raw in enumerate(steps if isinstance(steps, list) else (), 1):
+        if not isinstance(raw, dict):
+            continue
+        inner = raw.get("parallel") if "parallel" in raw else None
+        for one in ([sub for sub in inner if isinstance(sub, dict)] if isinstance(inner, list) else
+                    [] if "parallel" in raw else [raw]):
+            value = one.get("uses")
+            yield number, one, (wf_mod.as_text(value) if value is not None else None)
+
+
 def _respelled(workflow) -> list[str]:
     """Why GitHub may refuse the file because of how a `uses` is written (flagship slice 2b.12, #209 item 2): with
     space or a line break at its start, and the other forms the checker cannot place (`respelled_reference`,
     flagship slice 2d.15), which the checker reports as an error of the file. Whether GitHub trims such a value
-    or refuses the file was not established, so the file may not run, whatever the settings."""
+    or refuses the file was not established, so the file may not run, whatever the settings.
+
+    A step whose `uses` is empty or null names no action (issue #475 item 3: it was read as a file that runs). What
+    GitHub does with it was not read, so it is a doubt of the file, as an empty `uses` on a job is (_odd_job_ids)."""
     doubts = []
     for job in workflow.jobs.values():
-        for where, uses in ([(f"the job {wf_mod.one_line(repr(str(job.id)), 80)}", job.reusable)]
-                            + [(f"step {n} of the job {wf_mod.one_line(repr(str(job.id)), 80)}", step.uses)
-                               for n, step in enumerate(job.steps, 1)]):
+        shown = wf_mod.one_line(repr(str(job.id)), 80)
+        steps = list(_numbered_steps(job))
+        for n, raw, _ in steps:
+            if "uses" in raw and raw.get("uses") in (None, ""):
+                doubts.append(f"step {n} of the job {shown} has an empty uses, which names no action, and whether "
+                              "GitHub refuses the file is not established")
+        for where, uses in ([(f"the job {shown}", job.reusable)]
+                            + [(f"step {n} of the job {shown}", uses) for n, _, uses in steps]):
             why = wf_mod.respelled_reference(uses) if isinstance(uses, str) else None
             if not why and isinstance(uses, str) and uses != uses.rstrip():
                 # Read past by the checker, whose question is which action it is; here it is whether GitHub runs
@@ -241,7 +266,36 @@ def _respelled(workflow) -> list[str]:
             if why:
                 doubts.append(f"{where} has uses written as {wf_mod.one_line(repr(uses), 120)}, with {why}, and "
                               "whether GitHub reads it or refuses the file is not established")
-    return doubts
+    return list(dict.fromkeys(doubts))
+
+
+# Where the checker's problem about a `uses` it cannot place begins its own words (`respelled_problem`).
+RESPELLED_AT = " has uses written as '"
+
+
+def _restated(workflow) -> list[str]:
+    """The checker's problems with the file that a doubt of `_respelled` says again (issue #475 item 2): a `uses`
+    the checker cannot place is both its problem, which every job of the file carries as a doubt, and the doubt
+    that GitHub may refuse the file, so OBAAF-SET-011 listed it twice. Each is found by the end the checker gives
+    it (`respelled_problem`, for the value as written), looked up after each place its words may begin, so the cost
+    is the length of the problems, and kept as `_file` keeps a problem. Only the message of OBAAF-SET-011 leaves
+    these out, and only beside the doubts of `may_refuse`, so no answer turns on the match."""
+    ends = set()
+    for job in workflow.jobs.values():
+        ends.add(wf_mod.respelled_problem(job.raw.get("uses"), "workflow it calls"))
+        ends.update(wf_mod.respelled_problem(raw.get("uses"), "action it runs") for _, raw, _ in _numbered_steps(job))
+    ends.discard(None)
+    if not ends:
+        return []
+    found = []
+    for problem in workflow.problems:
+        at = problem.find(RESPELLED_AT)
+        while at != -1:
+            if problem[at + 1:] in ends:
+                found.append(wf_mod.one_line(problem, 200))
+                break
+            at = problem.find(RESPELLED_AT, at + 1)
+    return found
 
 
 def _runner(job: wf_mod.Job) -> str:
@@ -408,6 +462,8 @@ def _file(path: str, text: str) -> dict:
             # Why GitHub may refuse the file, which it otherwise reads as the audit does (slice 2b.7): its jobs
             # are never counted as reporting a check, but what their triggers say still counts.
             "may_refuse": _odd_job_ids(workflow) + _respelled(workflow),
+            # Its problems that a doubt above says again, for OBAAF-SET-011 to list once (issue #475 item 2).
+            "restated": _restated(workflow),
             # The secrets it declares for its callers, and whether each is required (slice 2b.9).
             "call_secrets": call_secrets,
             "triggers": triggers, "jobs": [_job(job) for job in workflow.jobs.values()]}

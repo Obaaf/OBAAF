@@ -20,6 +20,9 @@ CHECKS_SHOWN = 30  # required checks named in one line before "and N more"; the 
 # A rule's note says what it compared. The longest the rules can write, OBAAF-SET-005's with two branch names of
 # 40 characters in each of its clauses, is about 475 characters.
 NOTE_LIMIT = 600
+# What a rule took for granted can be two sentences, each naming up to three files (flagship slice 2b.13: the two came
+# to 626 characters and the second lost its end), so it has a longer limit of its own.
+ASSUMED_LIMIT = 1500
 
 
 def counts(snapshot: dict) -> dict[str, int]:
@@ -401,7 +404,7 @@ def findings_lines(assessment: dict, show_fixes: bool = True) -> list[str]:
             parts.append(f"{RULE_STATUS[entry['status']]}: {plain(entry['note'], NOTE_LIMIT)}")
         if entry.get("assumed"):
             # What the rule's answers took for granted is said whatever they are (slice 2d.2g).
-            parts.append(f"assumed: {plain(entry['assumed'], NOTE_LIMIT)}")
+            parts.append(f"assumed: {plain(entry['assumed'], ASSUMED_LIMIT)}")
         lines.append(f"  {entry['id']}  {'; '.join(parts)}")
     return lines
 
