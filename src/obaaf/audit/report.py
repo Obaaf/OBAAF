@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from obaaf.audit.github import plain, quoted
-from obaaf.audit.rules import RULE_TYPES
+from obaaf.audit.rules import RULE_TYPES, RULES
 from obaaf.audit.settings import BY_KEY, CUSTOM_RULES, SETTINGS
 
 HEADINGS = (("unread", "NOT READ"), ("partial", "PARTLY READ"), ("read", "READ"),
@@ -292,6 +292,41 @@ def _describe(key: str, value, settings: dict, whole: bool = True) -> list[str]:
     return [plain(value, 300)]
 
 
+def _without_files() -> str:
+    """What the rules do when the workflow files were not read, worked out from the rules themselves, so that the
+    sentence cannot go stale when a rule changes (flagship slice 2b.11)."""
+    words = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+             "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
+
+    def count(n: int) -> str:
+        return words[n] if n < len(words) else str(n)
+
+    def ids(rules) -> str:
+        names = [r.id for r in rules]
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+    need = [r for r in RULES if r.files and not r.runs_without_files]
+    settings_only = [r for r in RULES if not r.files]
+    either = [r for r in RULES if r.files and r.runs_without_files]
+    compare = len(need) + len(either)
+    if either:
+        text = (f"{'None' if not need else count(len(need)).capitalize()} of the {count(compare)} rules that compare a "
+                f"setting with what the workflows use {'answer' if len(need) > 1 else 'answers'} \"cannot tell\"; "
+                f"{ids(either)} still "
+                f"{'runs, and says' if len(either) == 1 else 'run, and say'} what is not known without them")
+    elif compare == 1:
+        text = "The one rule that compares a setting with what the workflows use answers \"cannot tell\""
+    else:
+        text = f"The {count(compare)} rules that compare a setting with what the workflows use answer \"cannot tell\""
+    if settings_only:
+        text += (f"; {ids(settings_only)} {'reads' if len(settings_only) == 1 else 'read'} settings only and "
+                 f"{'does' if len(settings_only) == 1 else 'do'} not need the files")
+    return text + "."
+
+
+WITHOUT_FILES = _without_files()
+
+
 SEVERITY_LABEL = {"high": "HIGH  ", "medium": "MEDIUM", "low": "LOW   "}
 RULE_STATUS = {"findings": "", "cannot-tell": "cannot tell", "no-finding": "no finding",
                "not-applicable": "does not apply"}
@@ -299,9 +334,7 @@ RULE_STATUS = {"findings": "", "cannot-tell": "cannot tell", "no-finding": "no f
 
 def _usage_line(usage: dict) -> str:
     if not usage["read"]:
-        return (f"The workflow files were not read: {plain(usage['reason'], 300)}. The twelve rules that compare "
-                "a setting with what the workflows use answer \"cannot tell\"; OBAAF-SET-004, OBAAF-SET-005 and "
-                "OBAAF-SET-013 read settings only and do not need the files.")
+        return f"The workflow files were not read: {plain(usage['reason'], 300)}. {WITHOUT_FILES}"
     files = usage["files"]
     unread = sum(1 for file in files if file["error"])
     line = f"Compared with {_count(len(files) - unread, 'workflow file')} in the directory {quoted(usage.get('shown') or '.', 200)}"

@@ -256,7 +256,11 @@ class ReviewCasesTest(unittest.TestCase):
     def test_a_runner_a_list_read_in_part_names_is_there(self):
         result, = self.evaluate(self.partly(runner("build-02")))
         self.assertEqual((result["state"], result["severity"]), ("finding", "high"))
-        self.assertTrue(result["message"].endswith("The list of the repository's runners was read only in part."))
+        # Slice 2b.11 (#470 item 4): "at least", and the sentences about the runners are about those read.
+        self.assertTrue(result["message"].startswith("At least 1 self-hosted runner is registered"), result["message"])
+        self.assertTrue(result["message"].endswith(
+            "The list of the repository's runners was read only in part. Of those read, not known to be ephemeral, "
+            "so able to keep what one job leaves for the next: \"build-02\"."), result["message"])
 
     def test_nothing_is_reported_where_actions_is_turned_off(self):
         def off(body):
@@ -273,12 +277,15 @@ class ReviewCasesTest(unittest.TestCase):
         self.assertIn("remove the self-hosted runners registered to the repository", fix)
         self.assertIn("moving the jobs alone is not enough", fix)
 
-    def test_with_the_workflow_files_not_read_it_is_cannot_tell_a_stated_limit(self):
+    def test_with_the_workflow_files_not_read_a_registered_runner_is_still_a_finding(self):
+        # D-173 stated this as a limit; slice 2b.11 (#470 item 3) lifts it: the runner needs no file.
         from obaaf.audit import rules, workflows
         snap, _ = take(with_runners(ADMIN, runner("build-02")), token=TOKEN)
         result, = [r for r in rules.evaluate(snap, workflows.not_read("not part of this test"))["results"]
                    if r["rule"] == "OBAAF-SET-014"]
-        self.assertEqual(result["state"], "cannot-tell")
+        self.assertEqual((result["state"], result["severity"]), ("finding", "high"))
+        self.assertIn("The workflow files were not read, so whether a job here names one is not known, and that "
+                      "does not matter", result["message"])
 
 
 class DriftTest(unittest.TestCase):

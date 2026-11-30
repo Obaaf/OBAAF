@@ -1329,7 +1329,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("The workflow files were not read:", out)
         self.assertIn("name the directory that holds them", out)
-        # The three rules that read settings only still answer; the twelve that compare cannot.
+        # The three rules that read settings only still answer; the eleven that compare cannot, and OBAAF-SET-014,
+        # which runs without the files since slice 2b.11, cannot tell here: no runner is registered.
         self.assertIn("FINDINGS: 2 (1 high, 1 medium, 0 low). CANNOT TELL: 12, from 12 of 15 rules", out)
         self.assertIn("OBAAF-SET-004, OBAAF-SET-005 and OBAAF-SET-013 read settings only", out)
         self.assertEqual(audit_command(ADMIN, None, token=True)[0], 1)
