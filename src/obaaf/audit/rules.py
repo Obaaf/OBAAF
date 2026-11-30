@@ -882,8 +882,8 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
     - "target": only by pull_request_target, which runs on the base branch's latest commit (GitHub's
       changelog of 2025-11-07), so whether its check counts on the pull request is not established;
     - "named": by an event that runs on a commit something else names (a deployment, a release, a package, a
-      new branch or tag), or one the checker knows that GitHub's page on events does not list, which may be a
-      pull request's head commit; whether it is, for every pull request, is not something the audit reads (slice
+      new branch or tag), or any other name GitHub's page on events does not list, which may be a pull request's
+      head commit; whether it is, for every pull request, is not something the audit reads (slice
       2b.15);
     - "paths": only when certain paths change;
     - "types": only for some kinds of activity (labeled, closed ...);
@@ -967,8 +967,13 @@ def _never_clause(file: dict, job: dict, skipped: bool, branch: str, blocked=fro
     else:
         events = {e for e in job["triggers"] if e in file["triggers"]
                   or (e == wf_mod.TRUSTED_WORKFLOW_RUN and "workflow_run" in file["triggers"])}
-    stopped = sorted(events & set(blocked))
-    events = sorted(events - set(blocked))
+    # workflow_call is how other workflows call this one, not an event a policy blocks (as OBAAF-SET-009 reads it), and
+    # the checker's stand-in for a workflow_run is blocked with workflow_run (the fifth review of slice 2b.15).
+    blocked = set(blocked) - {"workflow_call"}
+    if "workflow_run" in blocked:
+        blocked.add(wf_mod.TRUSTED_WORKFLOW_RUN)
+    stopped = sorted(events & blocked)
+    events = sorted(events - blocked)
     policy = (f"an enforced Actions policy blocks {_names(stopped)} for its workflow" if stopped else "")
     if not events and stopped:
         return f"{policy}, so that job never runs on the commit of a pull request into {_q(branch)}"
@@ -2642,6 +2647,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                         continue
                 lead = f"{_q(branch)} requires the check {_q(context)}, which {_job_label(file, job)} reports"
                 skipped = job["check"]["kind"] == "static"
+                stops = blocked.get(file["path"], ())
                 # Issue #209 item 4: a requirement that names no app is met by a check or commit status of that name
                 # from any app, which the audit does not read. Where a job of these files reports it on some pull
                 # requests (a paths filter, activity types), GitHub Actions is shown to be a source, and the finding
@@ -2707,17 +2713,17 @@ def _check_rules(run: _Run, kind: str) -> None:
                                           "pull request's branch. Whether that happens for every pull request "
                                           "is not something the audit reads.")
                 elif _api_reporters(run) == "no" and from_anyone:
-                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch, blocked.get(file["path"], ()))}. No "
+                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch, stops)}. No "
                                           "job's token may write checks or statuses, but the requirement does not say "
                                           "the check must come from GitHub Actions, so another app or a commit status "
                                           "may report it there; what other apps report is not read.")
                 elif _api_reporters(run) == "no":
                     run.finding(item, "medium",
-                                f"{lead}, and {_never_clause(file, job, skipped, branch, blocked.get(file["path"], ()))}. No job's token "
+                                f"{lead}, and {_never_clause(file, job, skipped, branch, stops)}. No job's token "
                                 "may write checks or statuses, so nothing else reports it there: the check "
                                 f"stays pending and the merge stays blocked.{source}")
                 else:
-                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch, blocked.get(file["path"], ()))}. A job's token "
+                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch, stops)}. A job's token "
                                           "may write checks or "
                                           "statuses (or the default for it was not read), so a step could "
                                           "report it there; whether one does is not known.")

@@ -87,6 +87,12 @@ class NamedCommitTest(unittest.TestCase):
         found = assess(requiring("lint"), {"c.yml": wf("  commit_comment:\n", job("lint"))})
         self.assertEqual(one(found)["state"], "cannot-tell")
 
+    def test_a_misspelling_in_lower_case_is_read_the_same_way(self):
+        # The fifth review of 2b.15: a name in lower-case letters and underscores raises no problem with the file, so
+        # its job is counted, and what commit such an event runs on is not known.
+        found = assess(requiring("lint"), {"c.yml": wf("  scheduled:\n", job("lint"))})
+        self.assertIn("scheduled starts that job on the commit", one(found)["message"])
+
     def test_events_on_the_default_branch_still_never_run_there(self):
         # Holds before and after: GitHub gives "Last commit on default branch" for these.
         for on in (SCHEDULE, "  issue_comment:\n", "  workflow_run:\n    workflows: [CI]\n", "  check_suite:\n",
@@ -260,6 +266,16 @@ class NeverMessageTest(unittest.TestCase):
         message = one(assess(entries, {"n.yml": wf(PR, job("lint"))}))["message"]
         self.assertIn("an enforced Actions policy blocks pull_request for its workflow, so that job never runs on the "
                       "commit of a pull request", message)
+        # The fifth review of 2b.15: the checker's stand-in for a workflow_run is blocked with workflow_run, and
+        # workflow_call, how other workflows call this one, is not named as an event a policy blocks.
+        entries = with_policies(requiring("lint (a)"), [policy(7, everywhere, ["schedule"])])
+        message = one(assess(entries, {"n.yml": wf(self.WR, job("lint", self.MATRIX + self.TRUSTED))}),
+                      "lint (a)")["message"]
+        self.assertIn("an enforced Actions policy blocks workflow_run (after push, release, dispatch or schedule) for "
+                      "its workflow, so that job never runs", message)
+        entries = with_policies(requiring("lint"), [policy(7, everywhere, ["schedule"])])
+        message = one(assess(entries, {"n.yml": wf(SCHEDULE + "  workflow_call:\n", job("lint"))}))["message"]
+        self.assertIn("started only by schedule, workflow_call, which never runs", message)
         # A plain job skipped by `if:` reports as passed on each event of its file, which the message names.
         message = one(assess(requiring("lint"), {"n.yml": wf(SCHEDULE, job("lint", "    if: github.event_name == "
                                                                               "'push'\n"))}))["message"]
