@@ -388,6 +388,11 @@ class FourthReviewTest(Expect):
             ("$(npm bin)/cross-env CI=1 claude $F", "cannot"),
             ("$GITHUB_WORKSPACE/node_modules/.bin/cross-env CI=1 claude $F", "cannot"),
             ("micromamba run -a eval.py claude $F", "cannot"),
+            # The fifth review: switches of pixi, poetry and firejail before an interpreter.
+            ("pixi run --frozen python -m evals --model qwen -y", "none"),
+            ("poetry run -q python -m evals --agent openhands --headless", "none"),
+            ("firejail --quiet python -m evals --model qwen -y", "none"),
+            ("uv run --compile-bytecode python -m evals --model qwen -y", "hit"),
             (f"ollama launch --config claude -- {D}", "hit"),
         ])
 
