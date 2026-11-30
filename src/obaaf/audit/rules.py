@@ -245,14 +245,16 @@ RULES: tuple[Rule, ...] = (
          why="Anyone who can push a branch can have a workflow approve their own pull request, so a required "
              "approval may not be a person's review."),
     Rule("OBAAF-SET-014", "Fork pull requests run on the repository's runners or with its secrets", "high",
-         ("fork_pull_requests", "repository"),
-         "the runners the jobs name (a fork's pull request runs its own copy of the workflows)",
+         ("fork_pull_requests", "repository", "self_hosted_runners"),
+         "the runners the jobs name, and the self-hosted runners registered to the repository (a fork's pull "
+         "request runs its own copy of the workflows)",
          "In a public repository approval is not required for every outside contributor and the repository "
-         "has a self-hosted runner: a stranger's code runs on a machine that keeps state, because a fork's "
-         "pull request runs its own copy of the workflow files and can name any runner. Or, in a private "
-         "repository, fork pull requests are sent secrets or a write token, which a fork's own workflow can "
-         "read whatever the jobs here do. Not followed: whether the repository has self-hosted runners that no "
-         "job here names.",
+         "has a self-hosted runner, named by a job here or registered to the repository: a stranger's code runs "
+         "on a machine that may keep state, because a fork's pull request runs its own copy of the workflow files "
+         "and can name any runner. Or, in a private repository, fork pull requests are sent secrets or a write "
+         "token, which a fork's own workflow can read whatever the jobs here do. The repository's own runners are "
+         "read where the token may (an administrator's); runners of the organisation, and runners registered for "
+         "a single job or after the read, are not seen, so an empty list is \"cannot tell\", not \"none\".",
          "Require approval for all external contributors, or move the job to a GitHub-hosted runner. In a "
          "private repository, do not send secrets or write tokens to fork pull requests.",
          why="Code in a fork's pull request may run on the repository's self-hosted runner, which may keep state, "
@@ -2858,8 +2860,14 @@ def rule_014(run: _Run) -> None:
         policy = value["approval_policy"]
         if policy == "all_external_contributors":
             return
-        # Any job on a self-hosted runner shows the repository has one; a fork's workflow can name it.
+        # Any job on a self-hosted runner shows the repository has one; a fork's workflow can name it. So does a
+        # runner registered to the repository, which a fork's workflow can name by its labels whether or not a
+        # job here does (flagship slice 2b.10). The list holds only the repository's own runners, as they were
+        # when it was read: an organisation's runners, and runners registered for one job (as runner services
+        # register them) or later, are not in it, so an empty list proves nothing.
         hosted_here = [(f, j) for f, j in run.jobs() if j["runner"] == "self-hosted"]
+        runners, whole = run.got("self_hosted_runners")
+        registered = runners if runners is not None and whole else None
         if hosted_here:
             file, job = hosted_here[0]
             run.finding("fork pull requests on self-hosted runners", "high",
@@ -2867,13 +2875,30 @@ def rule_014(run: _Run) -> None:
                         f"{_job_label(file, job)}), so the repository has one, and approval before a fork's "
                         f"workflows run is required only for {_q(policy)}. Anyone else can run their code on that "
                         "machine by opening a pull request: a fork's pull request runs its own copy of the "
-                        "workflow files and can name the runner, whatever the jobs here say.")
+                        "workflow files and can name the runner, whatever the jobs here say."
+                        + _registered_text(registered))
             return
-        run.cannot_tell("fork pull requests and self-hosted runners",
-                        f"Approval before a fork's workflows run is required only for {_q(policy)}. A fork's pull "
-                        "request runs its own copy of the workflow files, so it can ask for any runner label. No "
-                        "job here names a self-hosted runner, and whether the repository has any is not something "
-                        "the audit reads; if it has, strangers' code can run there.")
+        if registered:
+            run.finding("fork pull requests on self-hosted runners", "high",
+                        f"{_do(len(registered), 'self-hosted runner', 'is', 'are')} registered to the repository, "
+                        f"and approval before a fork's workflows run is required only for {_q(policy)}. No job "
+                        "here names one, and that does not matter: a fork's pull request runs its own copy of the "
+                        "workflow files and can name a runner's labels, so anyone else can run their code on it "
+                        "by opening a pull request." + _registered_text(registered))
+            return
+        stranger = (f"Approval before a fork's workflows run is required only for {_q(policy)}. A fork's pull "
+                    "request runs its own copy of the workflow files, so it can ask for any runner label, and if "
+                    "the repository has a self-hosted runner, strangers' code can run there. No job here names one")
+        if registered is not None:
+            elsewhere = ("" if repository["owner_type"] == "User" else
+                         "a runner of the organisation that a runner group lets this repository use, ")
+            run.cannot_tell("fork pull requests and self-hosted runners",
+                            f"{stranger}, and none was registered to the repository when it was read. Not seen in "
+                            f"that list: {elsewhere}a runner registered for a single job (as runner services "
+                            "register them) and one registered after the read.")
+            return
+        run.unread("fork pull requests and self-hosted runners",
+                   f"{stranger}, and whether the repository has one is not known", "self_hosted_runners")
         return
     private = value["private_repository"]
     kind = plain(repository["visibility"] or "private", 20)
@@ -2888,6 +2913,22 @@ def rule_014(run: _Run) -> None:
                     f"Fork pull requests run workflows here and are sent {' and '.join(sent)}. A fork's pull "
                     "request runs its own copy of the workflow files, so it can read every secret it is sent, "
                     "whatever the jobs here do.")
+
+
+def _registered_text(registered) -> str:
+    """What the list of the repository's own runners adds to a finding of OBAAF-SET-014: which of them are not
+    ephemeral, and so may keep what one job leaves for the next. Nothing when the list was not read in full."""
+    if not registered:
+        return "" if registered is None else " None is registered to the repository itself."
+    kept = [r for r in registered if r["ephemeral"] is not True]
+    if not kept:
+        return (f" The {_n(len(registered), 'runner')} registered to the repository "
+                f"{'is' if len(registered) == 1 else 'are'} ephemeral: each takes one job.")
+    unknown = [r for r in kept if r["ephemeral"] is None]
+    return (f" Registered to the repository and not ephemeral, so able to keep what one job leaves for the next: "
+            f"{_names([_q(r['name'], 60) for r in kept])}"
+            + (" (GitHub did not say whether " + ("it is" if len(unknown) == 1 else f"{len(unknown)} of them are")
+               + " ephemeral)" if unknown else "") + ".")
 
 
 def rule_015(run: _Run) -> None:

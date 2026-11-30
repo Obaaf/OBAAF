@@ -724,7 +724,9 @@ class ActionsSettingsRulesTest(unittest.TestCase):
                              lambda body: body.update(approval_policy="all_external_contributors"))
         self.assertEqual(status(assess_files(everyone, self.HOSTED), "OBAAF-SET-014"), "no-finding")
         # No job here names a self-hosted runner, but a fork's pull request runs its own copy of the workflow
-        # and can name one; whether the repository has any is not read.
+        # and can name one. The administrator's reading lists no runner registered to the repository, which
+        # leaves the organisation's runners and runners registered for one job unseen (slice 2b.10;
+        # tests/test_settings_runners.py has the cases).
         self.assertEqual(status(assess_files(ADMIN, {"ci.yml": workflow("  pull_request:\n", job("b"))}),
                                 "OBAAF-SET-014"), "cannot-tell")
         self.assertEqual(status(assess_files(ADMIN, {"ci.yml": workflow("  push:\n", job("b"))}),

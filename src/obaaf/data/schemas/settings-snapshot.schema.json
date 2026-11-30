@@ -56,7 +56,8 @@
         "workflow_permissions": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/workflow_permissions"}}},
         "fork_pull_requests": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/fork_pull_requests"}}},
         "actions_policies": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/policy"}}}},
-        "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}}
+        "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}},
+        "self_hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner"}}}}
       }
     },
     "requests": {
@@ -351,6 +352,26 @@
         }
       }
     },
+    "runner": {
+      "description": "A self-hosted runner registered to the repository (since flagship slice 2b.10). ephemeral is null where GitHub did not say.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "os", "ephemeral", "labels"],
+      "properties": {
+        "name": {"type": "string"},
+        "os": {"$ref": "#/$defs/text_or_null"},
+        "ephemeral": {"$ref": "#/$defs/flag_or_null"},
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {"name": {"type": "string"}, "type": {"$ref": "#/$defs/text_or_null"}}
+          }
+        }
+      }
+    },
     "problem": {
       "type": "object",
       "additionalProperties": false,
@@ -364,7 +385,7 @@
       }
     },
     "reason_code": {
-      "enum": ["no_token", "unauthorized", "forbidden", "not_found", "rate_limited", "network", "server_error", "unexpected", "withheld", "depends"]
+      "enum": ["no_token", "unauthorized", "forbidden", "not_found", "rate_limited", "network", "server_error", "unexpected", "withheld", "depends", "not_recorded"]
     },
     "entry": {
       "type": "object",
