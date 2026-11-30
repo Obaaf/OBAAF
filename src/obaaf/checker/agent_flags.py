@@ -806,6 +806,10 @@ class _Context:
     runs: list | None = None
     # Set by `runs_program` (flagship slice 2d.38): each time the reader takes a command for the program.
     started: list | None = None
+    # Set while the program's name is read among the arguments of a command not known to run them (flagship slice
+    # 2d.44): a word the checker cannot read there is not "cannot tell"; a warned option written out is still found,
+    # and so is one that takes a value given a word the checker cannot read.
+    weak: bool = False
 
     def cannot_tell(self, word: str) -> None:
         if self.mentioned:
@@ -827,15 +831,17 @@ def _read_program_args(words: list, ctx: _Context) -> None:
                                                       and words[n - 1].text != "--"):
             break
         if w.expr or w.unquoted or w.splits or w.glob:
-            for flag in ctx.flags:
-                ctx.reading.cannot_tell(flag, w.shown)
+            if not ctx.weak:
+                for flag in ctx.flags:
+                    ctx.reading.cannot_tell(flag, w.shown)
             known.append("\x00")                        # a word whose text is not known
             continue
         if w.brace:
             expansions = _brace_expansions(w.text)
             if expansions is None:
-                for flag in ctx.flags:
-                    ctx.reading.cannot_tell(flag, w.shown)
+                if not ctx.weak:
+                    for flag in ctx.flags:
+                        ctx.reading.cannot_tell(flag, w.shown)
                 known.append("\x00")
             else:
                 for expansion in expansions:
@@ -980,8 +986,8 @@ _DATA_COMMANDS = frozenset({
 # openhands`, `node index.js goose`, `./run-agent.sh claude`) is read only for a warned option written after it, and
 # not at all where it is an option's value: such a command may or may not run it, and "cannot tell" there failed the
 # default gate on ordinary evaluation scripts. The commands `_command_positions` already reads as running the next
-# command (`sudo`, `env`, `timeout`, `nohup`, `nice`, `time`, `xargs` and the others of `workflow._RUNNERS`) are
-# read before this list is consulted; they are here too, for a form that reader does not take.
+# command (`sudo`, `env`, `timeout`, `nohup`, `nice`, `time`, `xargs` and the others of `workflow._RUNNERS`) are read
+# past before this list is consulted, so their entries here are only for completeness.
 _ARGUMENT_RUNNERS = frozenset({
     # sessions and terminals
     "ssh", "mosh", "autossh", "sshpass", "tmux", "screen", "byobu", "dtach", "abduco", "script", "expect",
@@ -1000,7 +1006,10 @@ _ARGUMENT_RUNNERS = frozenset({
     "chamber", "sops", "teller", "envchain", "berglas", "direnv", "nix", "nix-shell", "devbox", "flox", "mise", "rtx",
     "asdf", "pixi", "rye", "micromamba", "bundle", "rbenv", "pyenv", "nvm", "fnm", "volta",
     # watchers and runners of several commands
-    "watchexec", "entr", "nodemon", "concurrently", "npm-run-all", "run-p", "run-s", "hyperfine",
+    "watchexec", "entr", "nodemon", "concurrently", "npm-run-all", "npm-run-all2", "run-p", "run-s", "hyperfine",
+    # found by 2d.44's review: development containers, sessions and sandboxes, and packages named otherwise
+    "devcontainer", "@devcontainers/cli", "dbus-run-session", "gtimeout", "nsjail", "distrobox", "toolbox", "pkgx",
+    "dotenv-cli", "@dotenvx/dotenvx",
 })
 # Subcommands of a command on the data list above that run a command named among their arguments (`conda run -n e
 # claude ...`, `poetry run claude ...`, `gem exec ...`); `npm`, `pnpm`, `yarn` and `bun` give theirs to a package
@@ -1008,8 +1017,10 @@ _ARGUMENT_RUNNERS = frozenset({
 # script or program, as `python eval.py` does, and are read as any other command.
 _SUBCOMMAND_RUNS = {"conda": ("run",), "mamba": ("run",), "poetry": ("run",), "pipenv": ("run",), "hatch": ("run",),
                     "pdm": ("run",), "uv": ("run",), "gem": ("exec",)}
+# Ollama's subcommands that take a model's name and run no program (its `--help`): `qwen` and `gemini` there are models.
+_OLLAMA_DATA = frozenset({"pull", "push", "run", "create", "show", "cp", "rm", "list", "ls", "ps", "stop", "serve"})
 # An option before the program's name whose value is a command line (`--exec claude`, `--entrypoint claude`).
-_COMMAND_OPTION_RE = re.compile(r"--?(exec|execute|command|cmd|entrypoint|run|shell|wrapper)|-c", re.I)
+_COMMAND_OPTION_RE = re.compile(r"--?(exec|execute|command|cmd|entrypoint|run|shell|wrapper)|-c")
 
 
 def _runs_arguments(name0: str, sub: str, texts: list, first: int) -> bool:
@@ -1019,7 +1030,7 @@ def _runs_arguments(name0: str, sub: str, texts: list, first: int) -> bool:
     if sub in _SUBCOMMAND_RUNS.get(name0, ()):
         return True
     target = _runner_target(name0, sub, texts, first)
-    return target is not None and target in _ARGUMENT_RUNNERS
+    return target is not None and bool(_runner_names(target) & _ARGUMENT_RUNNERS)
 
 
 def _runner_target(name0: str, sub: str, texts: list, first: int) -> str | None:
@@ -1039,8 +1050,19 @@ def _runner_target(name0: str, sub: str, texts: list, first: int) -> str | None:
         if t.startswith("-"):
             n += 1
             continue
-        return _base(t)
+        return t
     return None
+
+
+def _runner_names(word: str) -> set:
+    """The names a package runner's target goes by: the package without its version, and its base name
+    (`cross-env@7` is `cross-env`, `@dotenvx/dotenvx@1` is `@dotenvx/dotenvx` and `dotenvx`; found by 2d.44's review)."""
+    if word.startswith("@") and "/" in word:
+        scope, rest = word.split("/", 1)
+        package = scope + "/" + _VERSION_SUFFIX_RE.sub("", rest)
+    else:
+        package = _VERSION_SUFFIX_RE.sub("", word)
+    return {package, _base(package)}
 
 
 def _option_word(word: Word) -> bool:
@@ -1061,33 +1083,74 @@ def _module_at(name0: str, words: list, first: int) -> int | None:
     m = _INTERPRETER_RE.fullmatch(name0)
     if not m or m.group(1) not in ("python", "python2", "python3", "pypy", "pypy3"):
         return None
-    takes_value = _VALUE_OPTIONS.get("pypy" if m.group(1).startswith("pypy") else "python", frozenset())
+    group = "pypy" if m.group(1).startswith("pypy") else "python"
+    takes_value, switches = _VALUE_OPTIONS.get(group, frozenset()), _SWITCHES.get(group, "")
     n = first + 1
     while n < len(words):
         t = words[n].text
-        if words[n].computed or not t.startswith("-") or t in ("-", "--"):
+        if words[n].computed:
+            n += 1                      # a word the checker cannot read may be any option (`python $FLAGS -m x`)
+            continue
+        if not t.startswith("-") or t in ("-", "--"):
             return None
-        if t == "-m":
-            return n + 1
+        if t == "-m" or (len(t) > 2 and t[0] == "-" and t[1] != "-" and t.endswith("m") and all(
+                ch in switches for ch in t[1:-1])):
+            return n + 1                # `-m`, and `-um`, `-Im` with switches before it
         n += 2 if t in takes_value else 1
+    return None
+
+
+def _interpreter_word(word: Word) -> bool:
+    """Whether a word names an interpreter by its name or an absolute path (`python3`, `/usr/bin/node`), not a file of the
+    repository that bears one's name (`./cmd`, `tools/node`)."""
+    return not word.computed and ("/" not in word.text or word.text.startswith("/"))
+
+
+def _script_at(name0: str, words: list, first: int) -> int | None:
+    """The script file an interpreter runs (`node /usr/local/bin/claude ...`, `bun run claude ...`): the first word after
+    its own options, past `run` for bun and deno; None where it is given code, a module or no script, or the word is
+    one the checker cannot read."""
+    m = _INTERPRETER_RE.fullmatch(name0)
+    if not m:
+        return None
+    family = m.group(1)
+    group = "pypy" if family.startswith("pypy") else family[:-1] if family in ("gawk", "mawk") else family
+    if group in ("python2", "python3"):
+        group = "python"
+    takes_value, codes = _VALUE_OPTIONS.get(group, frozenset()), _CODE_OPTIONS.get(family, ())
+    n = first + 1
+    while n < len(words):
+        w = words[n]
+        if w.computed:
+            return None
+        t = w.text
+        if t in codes or t == "-m" or t in ("-", "--"):
+            return None
+        if t in takes_value:
+            n += 2
+            continue
+        if t.startswith("-"):
+            n += 1
+            continue
+        if family in ("bun", "deno") and t == "run":
+            n += 1
+            continue
+        return n
     return None
 
 
 def _start_weakly(words: list, bases: list, i: int, ctx: "_Context", command: "Command",
                   runs_input: int | None) -> bool:
     """Read the program named at word `i` among the arguments of a command not known to run them (flagship slice
-    2d.44): a warned option written after it is kept, and what the checker cannot read there is not "cannot tell",
-    nor is the program taken as started (`runs_program`)."""
-    kept, started = ctx.reading, ctx.started
-    ctx.reading, ctx.started = Reading(), None
+    2d.44): a warned option written after it is found, and one that takes a value given a word the checker cannot
+    read is "cannot tell"; any other word the checker cannot read there is not, nor is the program taken as started
+    (`runs_program`)."""
+    weak, started = ctx.weak, ctx.started
+    ctx.weak, ctx.started = True, None
     try:
-        done = _start(words, bases, i, ctx, command, runs_input)
-        found = ctx.reading
+        return _start(words, bases, i, ctx, command, runs_input)
     finally:
-        ctx.reading, ctx.started = kept, started
-    for fid, hit in found.hits.items():
-        kept.hits.setdefault(fid, hit)
-    return done
+        ctx.weak, ctx.started = weak, started
 
 
 _INTERPRETER_RE = re.compile(r"(python|python2|python3|pypy|pypy3|ruby|perl|node|nodejs|php|lua|bun|deno|osascript|tclsh|"
@@ -1177,6 +1240,8 @@ def _read_command(command: Command, ctx: _Context) -> None:
         # A run-type word anywhere among them is read (an option's value spelled `build` decides nothing).
         if not any(t in runs for t in leading) and any(t in data for t in leading):
             return
+    if name0 == "ollama" and sub in _OLLAMA_DATA:
+        return                      # a model's name, not a program (`ollama pull qwen --insecure`; 2d.44's review)
     # uv takes its global options before and between its subcommand's words (`uv -q tool run`), so a `run`
     # among its next words is enough (found by 2d.5c2b's second review).
     uv_runs = name0 == "uv" and "run" in texts[first + 1:first + 12]
@@ -1188,7 +1253,13 @@ def _read_command(command: Command, ctx: _Context) -> None:
     # is not (`ollama run qwen $P`, `python eval.py --agent openhands $A`), the program's name among its arguments is
     # read only for a warned option written after it, and not where it is an option's value.
     runs_arguments = runner or _runs_arguments(name0, sub, texts, first)
-    module = None if runs_arguments else _module_at(name0, words, first)
+    # The command whose arguments the words are: an interpreter running a script, wherever it stands among a
+    # runner's arguments (`uv run python eval.py ...`, `docker run img node eval.js ...`), begins a scope of its own,
+    # in which the module after Python's `-m` and the script file itself are the program (`python -m openhands`, `node
+    # /usr/local/bin/claude`) and the other words its arguments (found by 2d.44's review).
+    scope = first
+    module, script = (_module_at(name0, words, first), _script_at(name0, words, first)) if _interpreter_word(
+        words[first]) else (None, None)
     # Any other command (`cross-env`, `tmux`, `docker run`, `ssh`, `trap`): a word among its arguments may
     # start the program, a shell or another runner, or be a command line of its own.
     for j in range(first + 1, len(words)):
@@ -1221,9 +1292,9 @@ def _read_command(command: Command, ctx: _Context) -> None:
                 name = bare
                 bases = bases[:j] + [bare] + bases[j + 1:]      # rare: only for a runner's versioned program
         if not runs_arguments and (name in ctx.programs or _is_package(w.text, ctx.packages)) and not (
-                j == module or _names_a_command(words[j - 1])):
+                j in (module, script) or _names_a_command(words[j - 1])):
             # The program's name among the arguments of a command not known to run them (flagship slice 2d.44).
-            if j - 1 > first and _option_word(words[j - 1]):
+            if j - 1 > scope and _option_word(words[j - 1]):
                 continue                # the value of the option before it (`--agent openhands`, `--model gemini`)
             if _start_weakly(words, bases, j, ctx, command, runs_input):
                 return
@@ -1232,6 +1303,11 @@ def _read_command(command: Command, ctx: _Context) -> None:
                 "npx", "bunx", "pnpx", "env") or _INTERPRETER_RE.fullmatch(name) or _names_package_path(
                 w.text, ctx.packages)) and _start(words, bases, j, ctx, command, runs_input):
             return
+        if j > scope and _INTERPRETER_RE.fullmatch(name) and _interpreter_word(w):
+            # An interpreter that runs a script or a module (its own code, if any, was read by `_start`): what follows
+            # is its arguments.
+            scope, runs_arguments = j, False
+            module, script = _module_at(name, words, j), _script_at(name, words, j)
         if (" " in w.text or "\n" in w.text) and mentions(w.text, ctx.programs, ctx.packages):
             _read_nested(w.text, ctx, prose=True)
 
@@ -1293,7 +1369,7 @@ def _start(words: list, bases: list, i: int, ctx: _Context, command: Command, ru
     else:
         rest = _arguments(words[i + 1:])
     if name in ctx.programs or _is_package(w.text, ctx.packages):
-        if runs_input is not None and runs_input < i:
+        if runs_input is not None and runs_input < i and not ctx.weak:
             ctx.cannot_tell(f"{bases[runs_input]}: " + _pipeline(command))
         _read_program_args(rest, ctx)
         return True

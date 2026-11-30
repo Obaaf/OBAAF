@@ -195,6 +195,74 @@ class InterpreterInputTest(Expect):
         ])
 
 
+class FirstReviewTest(Expect):
+    """What the first review of slice 2d.44 found, each a case."""
+
+    def test_an_interpreter_started_by_a_runner_reads_its_script_s_arguments_as_any_other(self):
+        # The runner decided for every later word (blocking 1): each was still a finding.
+        self.expect([
+            ("uv run python eval.py --agent openhands $ARGS", "none"),
+            ("uv run python eval.py --model qwen -y", "none"),
+            ("poetry run python -m swebench.harness.run_evaluation --model claude $ARGS", "none"),
+            ("docker run img python eval.py --model qwen -y", "none"),
+            ("doppler run -- python eval.py --model qwen -y", "none"),
+            ("op run -- python eval.py --agent openhands --headless", "none"),
+            ("xvfb-run -a python eval.py --agent openhands $X", "none"),
+            ("cross-env NODE_ENV=test node eval.js --agent claude $F", "none"),
+            # The runner's own reading stays where it runs the program.
+            ("uv run claude $F", "cannot"),
+            ("docker run img claude $F", "cannot"),
+            ("docker run img python -m openhands --headless", "hit"),
+        ])
+
+    def test_a_package_runner_s_target_with_a_version_or_another_name(self):
+        # Blocking 2: each was "cannot tell" on the base and nothing on the first head.
+        self.expect([
+            ("npx cross-env@7 CI=1 claude $F", "cannot"),
+            ("npx -y cross-env@7.0.3 CI=1 claude $F", "cannot"),
+            ("npx @dotenvx/dotenvx@1 run -- claude $F", "cannot"),
+            ("npx env-cmd@10 -f .env claude $F", "cannot"),
+            ("pnpm dlx concurrently@8 claude $F", "cannot"),
+            ("npx dotenv-cli -- claude $F", "cannot"),
+            ("npx @devcontainers/cli exec --workspace-folder . claude $F", "cannot"),
+            ("devcontainer exec --workspace-folder . claude $F", "cannot"),
+        ])
+
+    def test_python_s_module_and_an_interpreter_s_script_named_for_the_program(self):
+        # Blocking 3 and point 5: each was a finding on the base and nothing on the first head.
+        self.expect([
+            ("mywrap python -m openhands --headless", "hit"),
+            ("./run.sh python -m openhands --always-approve", "hit"),
+            ("gtimeout 600 python -m openhands --headless", "hit"),
+            ("npx dotenv-cli -- python -m openhands --headless", "hit"),
+            ("python -um openhands --headless", "hit"),
+            ("python3 -Im openhands --headless", "hit"),
+            ("python $PYFLAGS -m openhands --headless", "hit"),
+            ("node /usr/local/bin/claude $F", "cannot"),
+            ("node ./node_modules/.bin/claude $F", "cannot"),
+            ("bun run claude $F", "cannot"),
+            ("go run ./cmd --agent claude $F", "none"),
+        ])
+
+    def test_a_runner_s_long_options(self):
+        # Point 4: `_command_positions` took the long option's value for the command.
+        self.expect([
+            ("sudo --user runner claude $F", "cannot"),
+            ("sudo --group g claude $F", "cannot"),
+            ("xargs --max-procs 4 claude $F < list", "cannot"),
+            ("flock --timeout 10 /tmp/l claude $F", "cannot"),
+            ("runuser --user x -- claude $F", "cannot"),
+            ("ionice --class 3 claude $F", "cannot"),
+        ])
+
+    def test_a_warned_option_that_takes_a_value_and_ollama_s_own_flags(self):
+        self.expect([
+            ("mywrap claude --permission-mode $MODE", "cannot"),
+            ("ollama pull qwen --insecure", "none"),
+            ("python eval.py -C claude $F", "none"),
+        ])
+
+
 class RunsProgramTest(unittest.TestCase):
     """`runs_program` (D-164) follows the same reading: a value that names the tool only as another command's
     option's value does not count as the step naming it."""
@@ -207,7 +275,8 @@ class RunsProgramTest(unittest.TestCase):
     def test_runs_program(self):
         for text, want in [("python eval.py --agent openhands", False), ("python bench.py --model gemini", False),
                            ("ssh host claude", True), ("npx cross-env A=1 claude", True), ("claude -p x", True),
-                           ("python -m openhands", True), ("xvfb-run -a claude", True)]:
+                           ("python -m openhands", True), ("xvfb-run -a claude", True),
+                           ("node ./node_modules/.bin/claude", True), ("uv run python eval.py --agent openhands", False)]:
             with self.subTest(text=text):
                 self.assertIs(agent_flags.runs_program(text, self.programs, self.packages), want)
 
