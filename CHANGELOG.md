@@ -4,6 +4,16 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The settings audit says what it assumed when GitHub does not say whether pinning is required
+
+Slice 2b.13, #475 items 1 to 4; decision D-177, proposed. Four things the reviews of slice 2b.12 found.
+
+- **The check rules say what they took for granted.** GitHub's answer for the Actions permissions can be read and still not say whether the repository requires actions pinned to a full commit (`sha_pinning_required` absent or null: an older GitHub, or a snapshot written before the field was read). `OBAAF-SET-006` to `008` then took a file with an action not pinned, or a container image, as running, and said "no finding" with nothing assumed. Their line in the report now names each such file ("assumed: 1 workflow file that uses an action not pinned to a full commit or a container image (...) was taken as running ..."), as it did when the setting was not read at all. No answer, finding, "cannot tell" or exit status changes; `OBAAF-SET-015` still says "cannot tell" about the requirement.
+- **A step whose `uses` is empty or null** (`uses: ''`, `uses:`) makes its file one GitHub may not run, as an empty `uses` on a job already did. A required check that only such a file reports is now "cannot tell" for `OBAAF-SET-006` to `008`, where it was read as reported, so `--fail-on-cannot-tell` can fail where it passed. What GitHub does with such a step was not read.
+- **`OBAAF-SET-011` lists each doubt once.** A `uses` the checker cannot place (space at its start, `owner//repo`) was listed twice in other words, once as the checker's problem and once as a reason GitHub may refuse the file, so the message ended "and 2 more" with nothing more in it. The answer is unchanged.
+- **A `uses` of only space, or with a line break round it, is said in words** in the messages of `OBAAF-SET-015` and in the reasons the other rules give for a file GitHub does not run, or may not run: `a reference that is only space`, `"<sha>" with a line break after it`, where they showed `" "` and `"<sha>?"`.
+- `obaaf check` is unchanged. This repository's and Expectrail's recorded audit reports, text, JSON and drift, are byte-identical.
+
 ### The settings audit does not guess what the pinning requirement does with images and padded references
 
 Slice 2b.12, #209 items 1 to 3; decision D-176, proposed. Under the repository's requirement that actions be pinned to a full commit, `obaaf audit` took a `docker://` image in lower case to pass and `Docker://` in another letter case, or a `uses` with space round it, to be refused. What GitHub does with any of them was not established.

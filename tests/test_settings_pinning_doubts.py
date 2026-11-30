@@ -150,7 +150,13 @@ class RequirementNotKnownTest(unittest.TestCase):
         self.assertIn("an action that is not pinned", result["message"])
 
     def test_the_file_is_not_taken_to_be_stopped(self):
+        # It is taken as running, and since slice 2b.13 (#475 item 1) the check rules say so in what they assumed;
+        # tests/test_settings_pinning_follow_ups.py has the rest.
         self.assertEqual(stops(files_with("docker://alpine:3.20"), permissions(None)), (None, None))
+        snap, _ = take(permissions(None), token=TOKEN)
+        *_, assumed = rules._stops(rules._Run(rules.RULES[0], snap, usage_of(files_with("docker://alpine:3.20"))))
+        self.assertEqual(len(assumed), 1)
+        self.assertIn("(.github/workflows/ci.yml) was taken as running", assumed[0])
 
 
 class WithoutTheRequirementTest(unittest.TestCase):

@@ -227,9 +227,16 @@ def _respelled(workflow) -> list[str]:
     """Why GitHub may refuse the file because of how a `uses` is written (flagship slice 2b.12, #209 item 2): with
     space or a line break at its start, and the other forms the checker cannot place (`respelled_reference`,
     flagship slice 2d.15), which the checker reports as an error of the file. Whether GitHub trims such a value
-    or refuses the file was not established, so the file may not run, whatever the settings."""
+    or refuses the file was not established, so the file may not run, whatever the settings.
+
+    A step whose `uses` is empty or null names no action (issue #475 item 3: it was read as a file that runs). What
+    GitHub does with it was not read, so it is a doubt of the file, as an empty `uses` on a job is (_odd_job_ids)."""
     doubts = []
     for job in workflow.jobs.values():
+        for n, step in enumerate(job.steps, 1):
+            if "uses" in step.raw and step.raw.get("uses") in (None, ""):
+                doubts.append(f"step {n} of the job {wf_mod.one_line(repr(str(job.id)), 80)} has an empty uses, "
+                              "which names no action, and whether GitHub refuses the file is not established")
         for where, uses in ([(f"the job {wf_mod.one_line(repr(str(job.id)), 80)}", job.reusable)]
                             + [(f"step {n} of the job {wf_mod.one_line(repr(str(job.id)), 80)}", step.uses)
                                for n, step in enumerate(job.steps, 1)]):
@@ -242,6 +249,20 @@ def _respelled(workflow) -> list[str]:
                 doubts.append(f"{where} has uses written as {wf_mod.one_line(repr(uses), 120)}, with {why}, and "
                               "whether GitHub reads it or refuses the file is not established")
     return doubts
+
+
+def _restated(workflow) -> list[str]:
+    """The checker's problems with the file that a doubt of `_respelled` says again (issue #475 item 2): a `uses`
+    the checker cannot place is both its problem, which every job of the file carries as a doubt, and the doubt
+    that GitHub may refuse the file, so OBAAF-SET-011 listed it twice. Each is found by the end the checker gives
+    it (`respelled_problem`, for the value as written), and kept as `_file` keeps a problem. Only the message of
+    OBAAF-SET-011 leaves these out, and only beside the doubts of `may_refuse`, so no answer turns on the match."""
+    ends = set()
+    for job in workflow.jobs.values():
+        ends.add(wf_mod.respelled_problem(job.raw.get("uses"), "workflow it calls"))
+        ends.update(wf_mod.respelled_problem(step.raw.get("uses"), "action it runs") for step in job.steps)
+    ends.discard(None)
+    return [wf_mod.one_line(p, 200) for p in workflow.problems if any(p.endswith(" " + end) for end in ends)]
 
 
 def _runner(job: wf_mod.Job) -> str:
@@ -408,6 +429,8 @@ def _file(path: str, text: str) -> dict:
             # Why GitHub may refuse the file, which it otherwise reads as the audit does (slice 2b.7): its jobs
             # are never counted as reporting a check, but what their triggers say still counts.
             "may_refuse": _odd_job_ids(workflow) + _respelled(workflow),
+            # Its problems that a doubt above says again, for OBAAF-SET-011 to list once (issue #475 item 2).
+            "restated": _restated(workflow),
             # The secrets it declares for its callers, and whether each is required (slice 2b.9).
             "call_secrets": call_secrets,
             "triggers": triggers, "jobs": [_job(job) for job in workflow.jobs.values()]}

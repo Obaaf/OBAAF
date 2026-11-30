@@ -28,6 +28,7 @@ import fnmatch
 import heapq
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from obaaf.audit.github import plain, quoted
@@ -284,6 +285,32 @@ RULE_BY_ID = {rule.id: rule for rule in RULES}
 # ---------------------------------------------------------------- small helpers
 def _q(name, limit: int = 80) -> str:
     return quoted(name, limit)
+
+
+def _uses_q(value, limit: int = 100) -> str:
+    """A step's or a job's `uses` for a message (issue #475 item 4): quoted, except that a value of only blank
+    characters, and the blank characters before or after the rest, are said in words. Quoted as they are, `plain`
+    shows a line break as `?` and a run of spaces as one space, so `" "` and `"?"` said nothing a reader could use.
+    The blank characters are what `str.strip()` removes, as the reader trims a `uses` (workflows._actions)."""
+    if not isinstance(value, str) or value == value.strip():
+        return _q(value, limit)
+    core = value.strip()
+    if not core:
+        return f"a reference that is only {_blank_words(value)}"
+    before, after = value[: len(value) - len(value.lstrip())], value[len(value.rstrip()):]
+    sides = ([f"{_blank_words(before)} before it"] if before else []) + (
+        [f"{_blank_words(after)} after it"] if after else [])
+    return f"{_q(core, limit)} with {' and '.join(sides)}"
+
+
+def _blank_words(text: str) -> str:
+    """The kinds of blank character in ``text``, in words: "space", "a line break", "space and a tab"."""
+    kinds = {"space": False, "a tab": False, "a line break": False, "another blank character": False}
+    for ch in text:
+        key = ("a tab" if ch == "\t" else "a line break" if ch in "\n\r" else
+               "space" if unicodedata.category(ch) == "Zs" else "another blank character")
+        kinds[key] = True
+    return " and ".join(kind for kind, seen in kinds.items() if seen)
 
 
 def _n(count: int, noun: str, plural: str | None = None) -> str:
@@ -884,9 +911,18 @@ def _report_run(file: dict, job: dict, branch: str, pushes: bool = True, skipped
 
 def _stops(run: _Run):
     """What the settings say about whether GitHub runs each workflow file at all (flagship slice 2d.2g): the
-    files it does not run, each with why; the events an enforced Actions policy blocks for each file; and the
-    settings this depends on that were not read in full, as clauses. A check reported only by a job GitHub
-    does not run never reports."""
+    files it does not run, each with why; the events an enforced Actions policy blocks for each file; and what
+    was taken for granted because a setting this depends on was not read in full, as sentences for the rules'
+    `assumed`. A check reported only by a job GitHub does not run never reports.
+
+    GitHub's answer for the Actions permissions can be read whole and still not say whether the repository
+    requires actions pinned to a full commit (`sha_pinning_required` absent or null: an older GitHub, or a snapshot
+    written before the field was read). A file that uses an action not pinned or a container image is then still
+    taken as running, and the sentence names it (issue #475 item 1: such a file
+    was taken as running, and the rules said "no finding" with nothing assumed). It is an assumption and not a
+    "cannot tell", as for the setting not read at all: OBAAF-SET-015 already says "cannot tell" about the
+    requirement itself, and the rules that ask whether a check reports would otherwise give one "cannot tell" for
+    every check such a file reports."""
     stopped: dict = {}
     maybe: dict = {}            # files GitHub may not run, with why: never counted as reporting
     blocked: dict = {}
@@ -907,15 +943,15 @@ def _stops(run: _Run):
                 stopped[path] = "GitHub Actions is turned off for the repository"
             elif value.get("sha_pinning_required") is True and loose and not run.usage.get("actions_lock"):
                 stopped[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                                 f"{_names([_q(a, 100) for a in loose], 2)}, so GitHub refuses it")
+                                 f"{_names([_uses_q(a, 100) for a in loose], 2)}, so GitHub refuses it")
             elif value.get("sha_pinning_required") is True and loose:
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                               f"{_names([_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
+                               f"{_names([_uses_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
                                "them, and it is not read")
             elif value.get("sha_pinning_required") is True and _images(file):
                 # Whether the requirement covers a container image was not established (#209 items 1 and 3).
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
-                               f"{_names([_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
+                               f"{_names([_uses_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
                                "covers a container image, or a reference with space round it, was not established")
             elif value.get("allowed_actions") == "local_only" and remote:
                 # GitHub's own words for this value, by the second review of slice 2d.2g, are "Allow OWNER actions
@@ -938,7 +974,7 @@ def _stops(run: _Run):
                 unread_here = sorted({a for job in file["jobs"] for a in job["unread_actions"]})
                 if unread_here:
                     maybe[path] = (f"the repository allows only some actions and reusable workflows (allowed_actions: "
-                                   f"{value['allowed_actions']}), and it uses {_names([_q(a, 100) for a in unread_here], 2)}, "
+                                   f"{value['allowed_actions']}), and it uses {_names([_uses_q(a, 100) for a in unread_here], 2)}, "
                                    "whose own steps, or whether the setting covers it, the audit does not read")
     policies, whole = run.got("actions_policies")
     if policies is None or not whole:
@@ -968,7 +1004,26 @@ def _stops(run: _Run):
         elif file.get("may_refuse"):
             maybe[file["path"]] = file["may_refuse"][0]     # a job id GitHub may refuse (slice 2b.7)
     _spread_to_callers(run, stopped, maybe)
-    return stopped, maybe, blocked, unread
+    assumed = []
+    if unread:
+        assumed.append("every workflow file was taken as running, because whether GitHub Actions is on, requires "
+                       "pinning, or has a policy that blocks an event was not read (" + "; ".join(unread) + ")")
+    if value is not None and whole and value.get("sha_pinning_required") is None:
+        # Issue #475 item 1. Only a file the requirement could refuse, and that is taken as running, is named: one
+        # GitHub does not run, or may not run for another reason, is not counted as reporting anyway. A reference
+        # with space round it is never among them: its file may not run whatever the settings (`_respelled`).
+        taken = [plain(file["path"], 120) for file in run.files()
+                 if file["path"] not in stopped and file["path"] not in maybe
+                 and (any(job["unpinned"] for job in file["jobs"]) or _images(file))]
+        if taken:
+            assumed.append(f"{_n(len(taken), 'workflow file')} that "
+                           f"{'uses' if len(taken) == 1 else 'use'} an action not pinned to a full commit or a "
+                           f"container image ({_names(taken, 3)}) "
+                           f"{'was' if len(taken) == 1 else 'were'} taken as running, because GitHub's answer for "
+                           f"\"{BY_KEY['actions_permissions'].title}\" did not say whether the repository requires "
+                           "actions pinned to a full commit (sha_pinning_required), and if it does GitHub may "
+                           f"refuse {'it' if len(taken) == 1 else 'them'}")
+    return stopped, maybe, blocked, assumed
 
 
 def _spread_to_callers(run: _Run, stopped: dict, maybe: dict) -> None:
@@ -1135,7 +1190,7 @@ def _not_selected(actions: list[str], workflows: list[str], selected) -> list[st
 
 def _selection_doubt(unsure: list[str], selected) -> str:
     """Why a file GitHub may refuse under `allowed_actions: selected` may not run."""
-    names = ", ".join(_q(a, 100) for a in unsure[:2]) + (f" and {len(unsure) - 2} more" if len(unsure) > 2 else "")
+    names = ", ".join(_uses_q(a, 100) for a in unsure[:2]) + (f" and {len(unsure) - 2} more" if len(unsure) > 2 else "")
     if not isinstance(selected, dict):
         return (f"the repository allows only selected actions and reusable workflows (allowed_actions: selected), "
                 f"the list was not read, and it uses {names}")
@@ -1864,7 +1919,11 @@ def _weigh_call(run: _Run, file: dict, job: dict, kept: _Secrets, listed: str, g
     target = job["calls"] or ""
     passes = job["passes"]
     local = _called(run, job)
-    doubt = list(job.get("doubt") or []) + list(file.get("may_refuse") or []) + \
+    # A `uses` the checker cannot place is a problem of the file, which its jobs carry as a doubt, and also a reason
+    # GitHub may refuse the file (`may_refuse`): it is listed once, with the latter (issue #475 item 2). Left out only
+    # beside the file's own `may_refuse`, so the list is never emptied by it and the answer stays "cannot tell".
+    restated = set(file.get("restated") or []) if file.get("may_refuse") else set()
+    doubt = [d for d in job.get("doubt") or [] if d not in restated] + list(file.get("may_refuse") or []) + \
         (list(local.get("may_refuse") or []) if local else []) + graph.get(file["path"], [])
     if doubt:
         # The caller's file, or the file it calls, may be read by GitHub otherwise than by this reader (a YAML
@@ -2236,7 +2295,7 @@ def rule_005(run: _Run) -> None:
 def _check_rules(run: _Run, kind: str) -> None:
     """OBAAF-SET-006, 007 and 008 share their reading of the required checks."""
     branches = _branches(run)
-    stopped, maybe, blocked, runs_unread = _stops(run)
+    stopped, maybe, blocked, assumed = _stops(run)
 
     def reports(file: dict, job: dict, context: str):
         """_reports, and never True for a job in a file GitHub may not run (slice 2d.2g)."""
@@ -2558,12 +2617,11 @@ def _check_rules(run: _Run, kind: str) -> None:
                                 "pattern in the triggers decides whether it runs there (patterns are not "
                                 f"evaluated), so whether {'it' if unsure == 1 else 'each'} can fail without "
                                 "blocking a merge was not compared.")
-    if runs_unread and (compared or run.results):
+    if assumed and (compared or run.results):
         # Not a "cannot tell": these settings need an administrator's token, and without one every check rule
         # would answer nothing. The rule's line says what its answers took for granted, whatever they are
-        # (slice 2d.2g).
-        run.assumed = ("every workflow file was taken as running, because whether GitHub Actions is on, requires "
-                       "pinning, or has a policy that blocks an event was not read (" + "; ".join(runs_unread) + ")")
+        # (slice 2d.2g), and so does it when GitHub's answer did not say whether pinning is required (#475).
+        run.assumed = "; ".join(assumed)
     if compared:
         run.compared = {"missing": f"{_n(compared, 'required check')} and the names the jobs report",
                         "filtered": f"{_n(compared, 'required check')} that a job reports, and its triggers",
@@ -3024,7 +3082,7 @@ def rule_015(run: _Run) -> None:
             path = file["path"]
             run.cannot_tell(f"workflow {plain(path, 120)}",
                             f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                            f"uses {_names([_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
+                            f"uses {_names([_uses_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
                             "a container image (or reads `docker://` in another letter case as one), and whether "
                             "GitHub trims space or a line break round a reference, were not established, so whether "
                             "GitHub refuses the workflow is not known.")
@@ -3034,13 +3092,13 @@ def rule_015(run: _Run) -> None:
                 # read it); the lockfile is not read here.
                 run.cannot_tell(f"workflow {plain(path, 120)}",
                                 f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                                f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. The repository has "
+                                f"uses {_names(sorted(_uses_q(a, 100) for a in actions), 4)}. The repository has "
                                 ".github/workflows/actions.lock, which may pin them; it is not read, so whether "
                                 "GitHub refuses the workflow is not known.")
                 continue
             run.finding(f"workflow {plain(path, 120)}", "medium",
                         f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
-                        f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
+                        f"uses {_names(sorted(_uses_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
                         "that uses an action that is not pinned.")
     elif not unpinned and not any(_pin_unclear(ref) for file in run.files() for ref in _images(file)):
         run.finding("pinning to a commit is not required", "low",

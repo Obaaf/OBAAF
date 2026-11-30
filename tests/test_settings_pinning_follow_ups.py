@@ -1,0 +1,290 @@
+"""The settings audit after slice 2b.12 (flagship slice 2b.13, issue #475 items 1 to 4).
+
+1. GitHub's answer for the Actions permissions can be read whole and still not say whether the repository requires
+   actions pinned to a full commit (`sha_pinning_required` absent or null). A file that uses an action not pinned, a
+   container image or a reference with space round it was then taken as running, and OBAAF-SET-006 to 008 said "no
+   finding" with nothing assumed. Now their line names the file and what was taken for granted, as it does when the
+   setting was not read at all.
+2. OBAAF-SET-011 listed a `uses` the checker cannot place twice: once as the checker's problem, which every job of the
+   file carries, and once as a reason GitHub may refuse the file. It lists it once.
+3. A step whose `uses` is empty or null is a doubt of its file, as an empty `uses` on a job is.
+4. A `uses` of only space, or with a line break round it, is said in words, not shown as `" "` or `"?"`.
+"""
+
+import copy
+import unittest
+
+from test_settings_audit import entry_for
+from test_settings_audit_gaps import steps
+from test_settings_bypasses import (ACTIONS_PERMISSIONS, ADMIN, PIN, PR, answer, answered, assess, job, of, requiring,
+                                    status, wf)
+from test_settings_pinning_doubts import W, permissions, stops, usage_of
+
+from obaaf.audit import report, rules
+
+PINNING = permissions(True)
+FREE = permissions(False)
+CHECK_RULES = ("OBAAF-SET-006", "OBAAF-SET-007", "OBAAF-SET-008")
+
+
+def silent(base=ADMIN):
+    """GitHub's answer has no `sha_pinning_required` at all."""
+    return answer(base, ACTIONS_PERMISSIONS, {"enabled": True, "allowed_actions": "all"})
+
+
+def one_job(*uses):
+    return {"ci.yml": wf(PR, job("test", "", steps(*uses)))}
+
+
+def assumed(found, rule_id):
+    return next(r["assumed"] for r in found["rules"] if r["id"] == rule_id)
+
+
+def full_stops(files, entries):
+    """`rules._stops` with all four parts."""
+    from test_settings_audit import take
+    from test_settings_audit import TOKEN
+    snap, _ = take(entries, token=TOKEN)
+    return rules._stops(rules._Run(rules.RULES[0], snap, usage_of(files)))
+
+
+class RequirementNotSaidTest(unittest.TestCase):
+    """Item 1."""
+
+    def test_the_check_rules_name_the_file_they_took_as_running(self):
+        for entries in (permissions(None), silent()):
+            for uses in ("actions/checkout@v4", "docker://alpine:3.20", "Docker://alpine:3.20"):
+                with self.subTest(uses=uses):
+                    found = assess(requiring("test", entries=entries), one_job(uses))
+                    for rule_id in CHECK_RULES:
+                        self.assertEqual(status(found, rule_id), "no-finding")
+                        said = assumed(found, rule_id)
+                        self.assertIn(".github/workflows/ci.yml", said)
+                        self.assertIn("was taken as running", said)
+                        self.assertIn("sha_pinning_required", said)
+                        self.assertIn("did not say whether the repository requires actions pinned", said)
+                    # OBAAF-SET-015 still says "cannot tell" about the requirement itself.
+                    self.assertEqual(answered(found, "OBAAF-SET-015"), "cannot-tell")
+
+    def test_the_report_shows_it_on_each_rules_line(self):
+        from test_settings_audit import TOKEN, take
+        entries = requiring("test", entries=permissions(None))
+        found = assess(entries, one_job("actions/checkout@v4"))
+        snap, _ = take(entries, token=TOKEN)
+        text = report.to_text(snap, assessment=found, usage=usage_of(one_job("actions/checkout@v4")))
+        lines = [line for line in text.splitlines() if line.strip().startswith(CHECK_RULES)]
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            self.assertIn("assumed: 1 workflow file that uses an action not pinned to a full commit or a container "
+                          "image (.github/workflows/ci.yml) was taken as running", line)
+
+    def test_nothing_changes_but_the_line(self):
+        # The answers, the findings and "cannot tell" are those of the requirement read as not required.
+        base = assess(requiring("test", entries=FREE), one_job("actions/checkout@v4"))
+        now = assess(requiring("test", entries=permissions(None)), one_job("actions/checkout@v4"))
+        for rule_id in CHECK_RULES:
+            self.assertEqual(of(base, rule_id), of(now, rule_id))
+            self.assertEqual(status(base, rule_id), status(now, rule_id))
+            self.assertEqual(assumed(base, rule_id), "")
+
+    def test_two_files_are_both_named(self):
+        files = {"a.yml": wf(PR, job("test", "", steps("actions/checkout@v4"))),
+                 "b.yml": wf(PR, job("lint", "", steps("docker://alpine:3.20")))}
+        found = assess(requiring("test", "lint", entries=permissions(None)), files)
+        said = assumed(found, "OBAAF-SET-006")
+        self.assertIn("2 workflow files that use", said)
+        self.assertIn(".github/workflows/a.yml, .github/workflows/b.yml", said)
+        self.assertIn("were taken as running", said)
+        self.assertIn("refuse them", said)
+
+    def test_a_file_whose_every_action_is_pinned_needs_no_assumption(self):
+        found = assess(requiring("test", entries=permissions(None)), one_job(PIN, "./local"))
+        for rule_id in CHECK_RULES:
+            self.assertEqual(assumed(found, rule_id), "")
+        _, _, _, said = full_stops(one_job(PIN), permissions(None))
+        self.assertEqual(said, [])
+
+    def test_a_file_already_doubtful_or_stopped_is_not_named(self):
+        off = answer(ADMIN, ACTIONS_PERMISSIONS, {"enabled": False, "allowed_actions": "all"})
+        stopped, maybe, _, said = full_stops(one_job("actions/checkout@v4"), off)
+        self.assertIn(W + "ci.yml", stopped)
+        self.assertEqual(said, [])
+        local = answer(ADMIN, ACTIONS_PERMISSIONS, {"enabled": True, "allowed_actions": "local_only"})
+        stopped, maybe, _, said = full_stops(one_job("actions/checkout@v4"), local)
+        self.assertIn(W + "ci.yml", maybe)
+        self.assertEqual(said, [])
+        # A reference with space round it makes its file one GitHub may not run whatever the settings.
+        for uses in (f"' {PIN}'", "' actions/checkout@v4'", "'docker://alpine:3.20 '"):
+            with self.subTest(uses):
+                _, maybe, _, said = full_stops(one_job(uses), permissions(None))
+                self.assertIn(W + "ci.yml", maybe)
+                self.assertEqual(said, [])
+                found = assess(requiring("test", entries=permissions(None)), one_job(uses))
+                self.assertEqual(answered(found, "OBAAF-SET-006"), "cannot-tell")
+
+    def test_with_the_requirement_known_nothing_is_assumed(self):
+        for entries in (PINNING, FREE):
+            with self.subTest(entries is PINNING):
+                _, _, _, said = full_stops(one_job("actions/checkout@v4", "docker://alpine:3.20"), entries)
+                self.assertEqual(said, [])
+
+    def test_with_the_setting_not_read_the_sentence_is_as_before(self):
+        refused = copy.deepcopy(ADMIN)
+        entry_for(refused, ACTIONS_PERMISSIONS).update(
+            {"status": 403, "body": {"message": "Resource not accessible by integration"}})
+        found = assess(requiring("test", entries=refused), one_job("actions/checkout@v4"))
+        self.assertEqual(assumed(found, "OBAAF-SET-006"),
+                         "every workflow file was taken as running, because whether GitHub Actions is on, requires "
+                         "pinning, or has a policy that blocks an event was not read (\"Which actions may run, and "
+                         "whether they must be pinned\" was not read (forbidden))")
+
+    def test_with_the_setting_read_in_part_only_the_old_sentence(self):
+        # The list of selected actions was refused: the old sentence says pinning was not read, and is not repeated.
+        partial = answer(ADMIN, ACTIONS_PERMISSIONS, {"enabled": True, "allowed_actions": "selected"})
+        selected = ACTIONS_PERMISSIONS + "/selected-actions"
+        if not any(e.get("path") == selected or e.get("url", "").endswith(selected) for e in partial):
+            self.skipTest("the recording has no entry for the selected actions")
+        entry_for(partial, selected).update({"status": 403, "body": {"message": "Forbidden"}})
+        _, _, _, said = full_stops(one_job(PIN), partial)
+        self.assertEqual(len(said), 1)
+        self.assertTrue(said[0].startswith("every workflow file was taken as running"))
+
+
+class OnceInSet011Test(unittest.TestCase):
+    """Item 2, the case of the issue."""
+
+    CALLER = wf(PR, "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: \" " + PIN + "\"\n"
+                    "  c:\n    uses: \" ./.github/workflows/r.yml\"\n    secrets: inherit\n"
+                    "  d:\n    uses: ./.github/workflows/r.yml\n    secrets: inherit\n")
+    CALLED = wf("  workflow_call:\n", "  t:\n    runs-on: ubuntu-latest\n    environment: prod\n    steps:\n"
+                                      "      - run: echo ${{ secrets.X }}\n")
+
+    def test_each_doubt_is_listed_once(self):
+        found = assess(ADMIN, {"ci.yml": self.CALLER, "r.yml": self.CALLED})
+        results = of(found, "OBAAF-SET-011")
+        self.assertEqual({r["subject"] for r in results}, {"job .github/workflows/ci.yml#c",
+                                                           "job .github/workflows/ci.yml#d"})
+        for result in results:
+            self.assertEqual(result["state"], "cannot-tell")
+            self.assertNotIn("more)", result["message"])
+            self.assertNotIn("so the checker cannot tell which", result["message"])
+            self.assertEqual(result["message"].count("has uses written as"), 2)
+
+    def test_the_checker_still_reports_the_problem_and_the_file_is_still_doubtful(self):
+        usage = usage_of({"ci.yml": self.CALLER, "r.yml": self.CALLED})
+        ci = next(f for f in usage["files"] if f["path"].endswith("ci.yml"))
+        self.assertEqual(len(ci["restated"]), 2)
+        for problem in ci["restated"]:
+            self.assertIn(problem, ci["doubt"])
+            self.assertIn(problem, ci["jobs"][0]["doubt"])
+        self.assertEqual(len(ci["may_refuse"]), 2)
+
+    def test_a_doubt_of_another_kind_is_kept(self):
+        # A merge key is a problem of the file that `may_refuse` does not say again.
+        caller = "x: &x\n  runs-on: ubuntu-latest\n" + self.CALLER + "  e:\n    <<: *x\n    steps:\n      - run: echo\n"
+        found = assess(ADMIN, {"ci.yml": caller, "r.yml": self.CALLED})
+        result = next(r for r in of(found, "OBAAF-SET-011") if r["subject"].endswith("#d"))
+        self.assertEqual(result["state"], "cannot-tell")
+        self.assertIn("merge key", result["message"])
+
+    def test_the_problem_is_kept_where_nothing_says_it_again(self):
+        # Only beside the file's own `may_refuse` is it left out, so the list is never emptied by the match and the
+        # answer stays "cannot tell": here `may_refuse` is emptied by hand, and the checker's problem is listed.
+        from test_settings_audit import TOKEN, take
+        usage = usage_of({"ci.yml": self.CALLER, "r.yml": self.CALLED})
+        ci = next(f for f in usage["files"] if f["path"].endswith("ci.yml"))
+        self.assertTrue(ci["restated"])
+        ci["may_refuse"] = []
+        snap, _ = take(ADMIN, token=TOKEN)
+        found = rules.evaluate(snap, usage)
+        result = next(r for r in of(found, "OBAAF-SET-011") if r["subject"].endswith("#d"))
+        self.assertEqual(result["state"], "cannot-tell")
+        self.assertIn("so the checker cannot tell which", result["message"])
+
+    def test_space_at_the_end_only_is_one_doubt_too(self):
+        # The checker reads past space after a reference with an `@`, so only the audit's doubt is there.
+        caller = wf(PR, "  c:\n    uses: \"./.github/workflows/r.yml\"\n    secrets: inherit\n"
+                        "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: \"" + PIN + " \"\n")
+        found = assess(ADMIN, {"ci.yml": caller, "r.yml": self.CALLED})
+        result, = of(found, "OBAAF-SET-011")
+        self.assertEqual(result["message"].count("has uses written as"), 1)
+
+
+class EmptyStepUsesTest(unittest.TestCase):
+    """Item 3."""
+
+    def test_an_empty_or_null_step_uses_is_a_doubt_whatever_the_settings(self):
+        for written in ("''", '""', "", "null", "~"):
+            files = {"ci.yml": wf(PR, job("test", "", f"      - uses: {written}\n      - run: echo\n"))}
+            with self.subTest(written=written):
+                reasons = usage_of(files)["files"][0]["may_refuse"]
+                self.assertEqual(reasons, ["step 1 of the job 'test' has an empty uses, which names no action, and "
+                                           "whether GitHub refuses the file is not established"])
+                for entries in (PINNING, FREE, permissions(None)):
+                    stopped, maybe = stops(files, entries)
+                    self.assertIsNone(stopped)
+                    self.assertIn("has an empty uses", maybe)
+
+    def test_a_check_only_that_file_reports_is_cannot_tell(self):
+        files = {"ci.yml": wf(PR, job("test", "", "      - uses: ''\n      - run: echo\n"))}
+        found = assess(requiring("test", entries=FREE), files)
+        self.assertEqual(answered(found, "OBAAF-SET-006"), "cannot-tell")
+        before = assess(requiring("test", entries=FREE), one_job(PIN))
+        self.assertEqual(answered(before, "OBAAF-SET-006"), "no-finding")
+
+    def test_a_step_without_uses_and_a_value_of_only_space_are_as_before(self):
+        files = {"ci.yml": wf(PR, job("test", "", "      - run: echo\n"))}
+        self.assertEqual(usage_of(files)["files"][0]["may_refuse"], [])
+        spaced = {"ci.yml": wf(PR, job("test", "", "      - uses: '   '\n"))}
+        reasons = usage_of(spaced)["files"][0]["may_refuse"]
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("with space or a line break at its start", reasons[0])
+
+    def test_a_uses_that_is_not_text_is_the_checkers_problem_as_before(self):
+        files = {"ci.yml": wf(PR, job("test", "", "      - uses: 0\n")),
+                 "b.yml": wf(PR, job("b", "", "      - uses: false\n"))}
+        for file in usage_of(files)["files"]:
+            with self.subTest(file["path"]):
+                self.assertFalse(any("empty uses" in r for r in file["may_refuse"]))
+                self.assertTrue(file["doubt"])
+
+
+class UsesInWordsTest(unittest.TestCase):
+    """Item 4."""
+
+    def test_what_a_message_shows(self):
+        cases = {
+            "actions/checkout@v4": '"actions/checkout@v4"',
+            "   ": "a reference that is only space",
+            "\n": "a reference that is only a line break",
+            " \n": "a reference that is only space and a line break",
+            "\t": "a reference that is only a tab",
+            "\u00a0": "a reference that is only space",
+            "\x1f": "a reference that is only another blank character",
+            " actions/x@v1": '"actions/x@v1" with space before it',
+            PIN + "\n": f'"{PIN}" with a line break after it',
+            " " + PIN + "\n": f'"{PIN}" with space before it and a line break after it',
+            "''": "\"''\"",
+        }
+        for value, shown in cases.items():
+            with self.subTest(repr(value)):
+                self.assertEqual(rules._uses_q(value), shown)
+
+    def test_the_messages_of_the_issue(self):
+        stopped, _ = stops(one_job("'   '"), PINNING)
+        self.assertIn("it uses a reference that is only space, so GitHub refuses it", stopped)
+        stopped, _ = stops(one_job('"\\n"'), PINNING)
+        self.assertIn("it uses a reference that is only a line break, so GitHub refuses it", stopped)
+        found = assess(PINNING, one_job(f'" {PIN}\\n"'))
+        result, = [r for r in found["results"] if r["rule"] == "OBAAF-SET-015"]
+        self.assertIn(f'uses "{PIN}" with space before it and a line break after it. Whether', result["message"])
+        self.assertNotIn('?"', result["message"])
+
+    def test_a_long_value_is_still_cut(self):
+        long = " " + "a" * 300 + "@v1"
+        shown = rules._uses_q(long, 100)
+        self.assertTrue(shown.endswith('…" with space before it'))
+
+
+if __name__ == "__main__":
+    unittest.main()
