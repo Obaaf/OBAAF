@@ -873,7 +873,8 @@ NOT_NAMED_EVENTS = RANKED_EVENTS | DEFAULT_BRANCH_EVENTS | {"workflow_call"}
 def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipped: bool = False,
                   blocked=frozenset(), cache: dict | None = None) -> dict:
     """How each event that reaches the job comes to run it on the head commit of a pull request into the branch,
-    as {event: kind}; an event that never does is left out. The kinds, best first:
+    as {event: kind}; an event that never does is left out, and every "named" event is one entry, under the key None
+    (`_named_events` lists them). The kinds, best first:
 
     - "always": for every pull request, whenever it is opened or updated;
     - "maybe": a branch pattern decides, and patterns are not evaluated;
@@ -902,10 +903,10 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
         return cache[key]
     events = set(file["triggers"]) if skipped else set(job["triggers"])
     events -= set(blocked)
-    # Every event the file runs on that is not ranked otherwise below is "named", taken in one set operation: a file
-    # may list thousands of events (the review of slice 2b.15), and their order does not matter, since no message
-    # names them unsorted and no filtered route is among them.
-    routes: dict = dict.fromkeys((events & file["triggers"].keys()) - NOT_NAMED_EVENTS, "named")
+    # Every event the file runs on that is not ranked otherwise below is "named". They are one entry, under the key
+    # None, which `_named_events` spells out for a message: a file may list thousands of events, and an entry for each
+    # in every job's answer, kept in ``cache``, took gigabytes (the second review of slice 2b.15).
+    routes: dict = {None: "named"} if (events & file["triggers"].keys()) - NOT_NAMED_EVENTS else {}
     for event in sorted(events & RANKED_EVENTS):
         filters = file["triggers"].get(event)
         if event in PULL_REQUEST_EVENTS:
@@ -943,6 +944,19 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
     if cache is not None:
         cache[key] = routes
     return routes
+
+
+def _named_events(file: dict, job: dict, skipped: bool, blocked=frozenset()) -> list:
+    """The events that give `_event_routes` its "named" entry, sorted."""
+    events = (set(file["triggers"]) if skipped else set(job["triggers"])) - set(blocked)
+    return sorted((events & file["triggers"].keys()) - NOT_NAMED_EVENTS)
+
+
+def _own_events(file: dict, job: dict) -> list:
+    """The events that start the job, sorted: those of its file that reach it, and its callers' in this repository.
+    An event only the job's `if:` names, which the checker adds for callers in other repositories, is left out (the
+    second review of slice 2b.15)."""
+    return sorted({e for e in job["triggers"] if e in file["triggers"]} | set(job["called_from"]))
 
 
 def _report_run(file: dict, job: dict, branch: str, pushes: bool = True, skipped: bool = False,
@@ -2630,9 +2644,11 @@ def _check_rules(run: _Run, kind: str) -> None:
                 elif how in ("named", "review"):
                     # Issue #209 item 7, from GitHub's page "Events that trigger workflows" (read 2026-11-30): what
                     # these events run on is in REVIEW_EVENTS' and DEFAULT_BRANCH_EVENTS' comments.
-                    events = sorted(e for e, k in _event_routes(
-                        file, job, branch, skipped=job["check"]["kind"] == "static",
-                        blocked=blocked.get(file["path"], ()), cache=routes_seen).items() if k == how)
+                    skipped = job["check"]["kind"] == "static"
+                    events = (_named_events(file, job, skipped, blocked.get(file["path"], ())) if how == "named" else
+                              sorted(e for e, k in _event_routes(file, job, branch, skipped=skipped,
+                                                                 blocked=blocked.get(file["path"], ()),
+                                                                 cache=routes_seen).items() if k == how))
                     shown = _names(plain(e, 60) for e in events)
                     if how == "named":
                         run.cannot_tell(item, f"{lead}. {shown} {'starts' if len(events) == 1 else 'start'} that job on "
@@ -2671,20 +2687,20 @@ def _check_rules(run: _Run, kind: str) -> None:
                                           "pull request's branch. Whether that happens for every pull request "
                                           "is not something the audit reads.")
                 elif _api_reporters(run) == "no" and from_anyone:
-                    run.cannot_tell(item, f"{lead}, and that job is started only by {_names(sorted(_events(job)))}, "
+                    run.cannot_tell(item, f"{lead}, and that job is started only by {_names(_own_events(file, job))}, "
                                           f"which never runs on the commit of a pull request into {_q(branch)}. No "
                                           "job's token may write checks or statuses, but the requirement does not say "
                                           "the check must come from GitHub Actions, so another app or a commit status "
                                           "may report it there; what other apps report is not read.")
                 elif _api_reporters(run) == "no":
                     run.finding(item, "medium",
-                                f"{lead}, and that job is started only by {_names(sorted(_events(job)))}, which "
+                                f"{lead}, and that job is started only by {_names(_own_events(file, job))}, which "
                                 f"never runs on the commit of a pull request into {_q(branch)}. No job's token "
                                 "may write checks or statuses, so nothing else reports it there: the check "
                                 f"stays pending and the merge stays blocked.{source}")
                 else:
                     run.cannot_tell(item, f"{lead}, and that job is started only by "
-                                          f"{_names(sorted(_events(job)))}, which never runs on the commit of a "
+                                          f"{_names(_own_events(file, job))}, which never runs on the commit of a "
                                           f"pull request into {_q(branch)}. A job's token may write checks or "
                                           "statuses (or the default for it was not read), so a step could "
                                           "report it there; whether one does is not known.")
@@ -2693,7 +2709,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                 continue
             unrequired, unsure, foreign, shared, targets = [], 0, [], [], []
             hows = {(file["path"], job["id"]): _report_run(file, job, branch, pushes=False,
-                                                           blocked=blocked.get(file["path"], ()), cache=routes_seen)
+                                                           blocked=blocked.get(file["path"], ()))
                     for file, job in reporting}
             # A check name more than one job that may run on a pull request into the branch reports: GitHub
             # weighs one check run of a name (not verified), so which job's result holds a merge up is not

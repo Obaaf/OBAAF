@@ -182,6 +182,34 @@ class EventsOnlyInIfTest(unittest.TestCase):
         self.assertEqual(answered(found, "OBAAF-SET-007"), "finding medium")
 
 
+class CostTest(unittest.TestCase):
+    """The second review of 2b.15: an entry for every "named" event in every job's answer, kept for the run, took
+    gigabytes on a 600 KB file of 40,000 events; the base finished it."""
+
+    def test_named_events_are_one_entry(self):
+        from obaaf.audit import rules
+        file = {"path": "w", "triggers": {f"ev{n}": {} for n in range(5000)}}
+        routes = rules._event_routes(file, {"triggers": []}, "main", skipped=True)
+        self.assertEqual(routes, {None: "named"})
+        self.assertEqual(len(rules._named_events(file, {"triggers": []}, True)), 5000)
+
+
+class OwnEventsTest(unittest.TestCase):
+    """The second review of 2b.15: a message about a job that never runs on a pull request's commit listed the events
+    only its `if:` names, so it said pull_request_review "never runs on the commit of a pull request"."""
+
+    def test_the_message_names_only_the_events_that_start_the_job(self):
+        on = SCHEDULE + "  workflow_call:\n"
+        body = ("    strategy:\n      matrix:\n        os: [a]\n"
+                "    if: github.event_name == 'pull_request_review' || github.event_name == 'schedule'\n")
+        for permissions in ("permissions:\n  contents: read\n", WRITES):
+            with self.subTest(permissions=permissions):
+                found = assess(requiring("lint (a)"), {"ci.yml": wf(on, job("lint", body), permissions=permissions)})
+                message = one(found, "lint (a)")["message"]
+                self.assertIn("started only by schedule, workflow_call, which never runs", message)
+                self.assertNotIn("pull_request_review", message)
+
+
 class SharedNameTest(unittest.TestCase):
     """Item 7 for OBAAF-SET-008: a job that may run on a pull request's commit and reports a name another job reports."""
 
