@@ -34,7 +34,7 @@ from obaaf.audit.github import plain, quoted
 from obaaf.audit.settings import BY_KEY, CLASSIC_TOP, CUSTOM_RULES
 from obaaf.audit.workflows import HEAD_COMMIT_EVENTS, PULL_REQUEST_EVENTS
 from obaaf.audit.workflows import called_path, self_repository_call
-from obaaf.checker.workflow import PRIVILEGED_UNTRUSTED_TRIGGERS
+from obaaf.checker.workflow import COMMIT_SHA_RE, PRIVILEGED_UNTRUSTED_TRIGGERS, is_local_reference
 
 FORMAT = "obaaf-settings-findings/v0.1"
 SEVERITIES = ("high", "medium", "low")
@@ -912,6 +912,11 @@ def _stops(run: _Run):
                 maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
                                f"{_names([_q(a, 100) for a in loose], 2)}; .github/workflows/actions.lock may pin "
                                "them, and it is not read")
+            elif value.get("sha_pinning_required") is True and _images(file):
+                # Whether the requirement covers a container image was not established (#209 items 1 and 3).
+                maybe[path] = (f"the repository requires actions pinned to a full commit and it uses "
+                               f"{_names([_q(a, 100) for a in _images(file)], 2)}, and whether that requirement "
+                               "covers a container image, or a reference with space round it, was not established")
             elif value.get("allowed_actions") == "local_only" and remote:
                 # GitHub's own words for this value, by the second review of slice 2d.2g, are "Allow OWNER actions
                 # and reusable workflows": which owner's actions that lets through is not matched here.
@@ -2965,16 +2970,42 @@ def _registered_text(registered, whole: bool = True) -> str:
             f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
 
 
+def _pin_unclear(ref: str) -> bool:
+    """Whether a reference of `_images` is another repository's action whose ref, as written, is not a pin: one
+    pinned only once the space after it is trimmed (`"<sha>\\n"`, `'<sha> '`). It keeps OBAAF-SET-015's low finding
+    ("every action is pinned") from being given. A pin with space before it is a pin in either reading, and an
+    image or a local action is no action from another repository (slice 2b.12, its second review)."""
+    read = ref.strip()
+    if is_local_reference(read) or read.lower().startswith("docker://"):
+        return False
+    return not COMMIT_SHA_RE.fullmatch(ref.split("@", 1)[1] if "@" in ref else "")
+
+
+def _images(file: dict) -> list[str]:
+    """The references of a file of which whether the pinning requirement refuses them is not established: container
+    images in any letter case, and references pinned only once the space round them is trimmed (slice 2b.12)."""
+    return sorted({a for job in file["jobs"] for a in job.get("pin_unsure", ())})
+
+
 def rule_015(run: _Run) -> None:
     using = [(f, j) for f, j in run.jobs() if j["actions"]]
     unpinned = [(f, j) for f, j in using if j["unpinned"]]
-    if not using:
+    value, _ = run.got("actions_permissions")
+    unknown = value is None or value["sha_pinning_required"] is None
+    required = not unknown and value["sha_pinning_required"] is True
+    # An image, or a reference pinned only once trimmed, is a doubt wherever the requirement may hold (slice 2b.12;
+    # its review: with the requirement not known, `Docker://` alone had become "does not apply").
+    imaging = [file for file in run.files() if _images(file)] if required or unknown else []
+    if not using and not imaging:
         run.idle = "no job uses an action from another repository"
         return
-    value, _ = run.got("actions_permissions")
-    if value is None or value["sha_pinning_required"] is None:
+    if unknown:
+        unsure = sum(1 for _, job in run.jobs() if job.get("pin_unsure"))
         what = (f"{_do(len(unpinned), 'job', 'uses', 'use')} an action that is not pinned to a full commit, and whether "
                 "the repository requires pinning is not known" if unpinned else
+                f"{_do(unsure, 'job', 'uses', 'use')} a container image, or a reference written with space round it, "
+                "and whether the repository requires pinning, and what that requirement does with those, is not "
+                "known" if imaging else
                 "every action the jobs use is pinned to a full commit, and whether the repository requires "
                 "that is not known")
         if value is None:
@@ -2987,6 +3018,16 @@ def rule_015(run: _Run) -> None:
         by_file: dict = {}
         for file, job in unpinned:
             by_file.setdefault(file["path"], set()).update(job["unpinned"])
+        for file in imaging:
+            if file["path"] in by_file:
+                continue        # refused for an action that is not pinned, whatever becomes of its images
+            path = file["path"]
+            run.cannot_tell(f"workflow {plain(path, 120)}",
+                            f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
+                            f"uses {_names([_q(a, 100) for a in _images(file)], 4)}. Whether that requirement covers "
+                            "a container image (or reads `docker://` in another letter case as one), and whether "
+                            "GitHub trims space or a line break round a reference, were not established, so whether "
+                            "GitHub refuses the workflow is not known.")
         for path, actions in sorted(by_file.items()):
             if run.usage.get("actions_lock"):
                 # GitHub's lockfile may pin a tag (its changelog of 2026-10-28, as the review of slice 2d.2g
@@ -3001,7 +3042,7 @@ def rule_015(run: _Run) -> None:
                         f"The repository requires actions to be pinned to a full commit, and {plain(path, 120)} "
                         f"uses {_names(sorted(_q(a, 100) for a in actions), 4)}. GitHub refuses a workflow "
                         "that uses an action that is not pinned.")
-    elif not unpinned:
+    elif not unpinned and not any(_pin_unclear(ref) for file in run.files() for ref in _images(file)):
         run.finding("pinning to a commit is not required", "low",
                     f"Every action in the {_n(len(using), 'job')} that use one is pinned to a full commit, and "
                     "the repository does not require it, so nothing stops the next change from adding one that "
