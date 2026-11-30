@@ -3735,3 +3735,9 @@ Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` wr
 | 4 | `07aeff60` | 2 | Pass 3's two classes fixed only as spelt: `[[ -n x && -v $TITLE ]]` (the lexer splits at `&&`, so the second command's name is `-v`), and a shell behind `timeout`, `env`, `nice`, `stdbuf`, `setsid` or `exec` given a here-string. The quadratic case is linear (6,000 lines 0.40 s). The documents' corrections are right but claimed more than the code did until these two were fixed. |
 
 **Fixed after pass 4**, each a test in `FourthReviewTest`: `-v` and `-R` before a word the checker cannot read count in any command; a command with a here-string or here-document counts as a shell given text where any of its words names a shell or is one the checker cannot read.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 5 | `6bb2f5a9` | 0 | Pass 4's two fixed (33 probes reported). The search for other spellings was not finished; it named two untried: a shell given the text otherwise than by its own here-string, and `-v` of a literal word with an index. The run tried both in bash 5.2.21 and both got past: `exec 3<<< "$TITLE"` then `bash <&3`, and `[[ -v 'a[TITLE]' ]]`. |
+
+**Fixed after pass 5** (by the run, each a test in `FourthReviewTest`): `-v` and `-R` before a word with an index count; a shell given an input redirection counts, and so does `exec` given a here-string or an input. These two changes were not reviewed again by a sub-agent before merging, beyond the run's own tests (F-563).

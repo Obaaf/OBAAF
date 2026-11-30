@@ -1803,15 +1803,19 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         # The third review: `-v` and `-R` take a word as a variable's name, whose index bash evaluates
         # (`[[ -v $TITLE ]]` with the title `a[$(...)]`, in `test` and `[` too), read in any command, since the
         # lexer splits `[[ x && -v $TITLE ]]` at `&&` (the fourth review).
-        or any(w.text in ("-v", "-R") and n + 1 < len(info[0].words) and info[0].words[n + 1].computed
+        or any(w.text in ("-v", "-R") and n + 1 < len(info[0].words) and (
+            info[0].words[n + 1].computed or "[" in info[0].words[n + 1].text)   # `-v 'a[TITLE]'` (the fifth)
                for info in infos for n, w in enumerate(info[0].words)))
     # A shell given text on its standard input (`bash <<< "$TITLE"`, `sh <<EOF`) runs it as a script, as `bash -c`
     # does (the third review); and what may run beside the line, read once for the whole script (`line_name`).
     # A shell named anywhere in the command is read as given its input: behind `env`, `nice`, `timeout`, `exec`,
     # `stdbuf` or `setsid` it takes the command's here-string too (the fourth review).
+    # So is one given any input, and `exec` given a here-string or an input, which every later command may read
+    # (`exec 3<<< "$TITLE"` then `bash <&3`; the fifth review).
     shell_input = free_forms and any(
-        info[0].stdin and any(not w.redirect and (w.computed or w.text.rsplit("/", 1)[-1] in _SHELL_PROGRAMS)
-                              for w in info[0].words)
+        (info[0].stdin or any(w.redirect and w.redirect_op in ("<", "<&", "<>") for w in info[0].words)) and (
+            info[1] == "exec" or any(not w.redirect and (w.computed or w.text.rsplit("/", 1)[-1] in _SHELL_PROGRAMS)
+                                     for w in info[0].words))
         for info in infos)
     concurrent = free_forms and bool(_BACKGROUND_RE.search(script) or re.search(r"[<>]\(", script))
 

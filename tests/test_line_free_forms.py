@@ -463,7 +463,15 @@ class FourthReviewTest(unittest.TestCase):
     def test_a_shell_behind_a_wrapper(self):
         for other in ('timeout 5 bash <<< "$TITLE"', 'env bash <<< "$TITLE"', '/usr/bin/env bash <<< "$TITLE"',
                       'nice bash <<< "$TITLE"', 'stdbuf -o0 bash <<< "$TITLE"', 'setsid sh <<< "$TITLE"',
-                      'exec bash <<< "$TITLE"', '$SHELL <<< "$TITLE"', 'env bash <<EOF\n$TITLE\nEOF'):
+                      'exec bash <<< "$TITLE"', '$SHELL <<< "$TITLE"', 'env bash <<EOF\n$TITLE\nEOF',
+                      # The fifth review's: a descriptor `exec` opens on the text, and a shell given an input.
+                      'exec 3<<< "$TITLE"\nbash <&3', 'bash < "$RUNNER_TEMP/t"'):
+            with self.subTest(other=other):
+                assert_kept(self, f"{other}\n{self.LINE}")
+
+    def test_a_name_test_of_a_literal_index(self):
+        # `[[ -v 'a[TITLE]' ]]` evaluates `TITLE` as an index, and its value `a[$(...)]` in turn (the fifth review).
+        for other in ("[[ -v 'a[TITLE]' ]] || true", "test -v a[TITLE] || true", '[[ -R "a[TITLE]" ]] || true'):
             with self.subTest(other=other):
                 assert_kept(self, f"{other}\n{self.LINE}")
 
