@@ -4,6 +4,16 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### An outsider's text cleaned into text with no line break is no longer a high when written to GITHUB_ENV
+
+Slice 2d.45, #424; decision D-171, proposed. OBAAF-GHA-028 reported a title cleaned before it was written, `echo "SAFE_TITLE=${TITLE//[^a-zA-Z0-9._-]/}" >> "$GITHUB_ENV"`, `echo "HAS_TITLE=${TITLE:+yes}"`, `printf 'TITLE_QUOTED=%q\n' "$TITLE"` and the same through a variable set from such a form, as a high an adopter could only accept, though none can write a line break.
+
+- **Now** such a line is not a finding, on every term slice 2d.41 sets (GitHub's own shell forms, no container, GITHUB_ENV only, a name no tool reads as code or a path, and no later step that reads it through `${{ }}`), where its outsider text goes only through `${X:+word}`, `${X+word}`, `${X//[^SET]}` or `${X//[!SET]/word}` with a set of letters, digits, `_.,:@+=%`, space, `-` and the classes `alnum`, `alpha`, `digit`, `lower`, `upper`, `xdigit`, `word` and `blank`; bash's builtin `printf` with a literal one-line format and `%q` (in bash, not `sh`); or a variable the script sets once, at its top and before the line, from those. The line must be quoted, in a script with no pipeline, background job, process substitution, subshell, arithmetic that names a variable, `-v` test of a variable's word, or shell given text on its input. (`${#X}`, a length, was not a finding before and may be part of such a variable.)
+- **It is still reported** for `punct`, `graph`, `print`, `space` and `cntrl`, `tr` and `sed`, `${X@Q}`, a here-document, a group, a branch's name in `printf`, and in every case 2d.41 still reports.
+- **Also:** a branch's variable set by `printf -vHEAD''_REF` or by `${HEAD_REF:=...}` in a redirection's target, which slice 2d.41's reader did not see, is now reported.
+- **A gate can go green** (and, for the case just above, red). A baseline entry that accepted such a finding no longer matches.
+- **New CI job:** "Runner premise: text with no line break written after NAME=", on Linux, macOS and Windows (advisory).
+
 ### An agent's name among another command's arguments no longer makes an evaluation script a finding
 
 Slice 2d.44, #264; decision D-170, proposed. OBAAF-GHA-026 read an agent program's name wherever it stood among the arguments of a command not on its data list, so every evaluation script that named a tool was a finding: `ollama run qwen $PROMPT`, `python eval.py --agent openhands $ARGS` and `python bench.py --model gemini $EXTRA` were medium "cannot tell", and `python eval.py --model qwen -y` and `python eval.py --agent openhands --headless` high.

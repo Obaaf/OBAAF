@@ -1223,7 +1223,7 @@ rules:
       text a step reads from the repository's files, an artifact or the network; values set while the job
       runs (step outputs, an earlier step's GITHUB_ENV); the head branch's name in `GITHUB_HEAD_REF` read
       without an `env:` entry; the deprecated `set-env` and `add-path` commands in a step's output. A
-      sanitized value is reported as any other. Not a finding (slice 2d.41): a step whose every write of the
+      sanitized value is reported as any other, but for the forms of slice 2d.45 below. Not a finding (slice 2d.41): a step whose every write of the
       text is the builtin `echo`, with no option, of one line that begins with a literal `NAME=` and whose
       every expansion is a variable the step's own `env` sets whose every value, in any scope and letter case, is
       a branch's, a tag's or a repository's name (`github.head_ref`, the head's `ref`, `label` and
@@ -1264,7 +1264,19 @@ rules:
       context, and that no assignment and no `env` sets `PATH`, `BASH_CMDS` or another name bash or a program
       steers by. The text was fixed when the event started the run, before the delimiter was drawn, so no
       line of it ends the value. A fixed delimiter (`EOF`), or one drawn otherwise (`$RANDOM`, `date +%s`),
-      is reported as before.
+      is reported as before. Not a finding either (slice 2d.45): a line of 2d.41's kind, on its terms, whose
+      text the step makes into text with no line break whatever the outsider wrote, read only quoted, in a
+      script with no pipeline, background job, process substitution, subshell, arithmetic that names a
+      variable, `-v` test of a word the checker cannot read, or shell given text on its input: an expansion
+      `${#X}`, `${X:+word}` or `${X+word}` with a literal word, or `${X//[^SET]}` or `${X//[!SET]/word}` where
+      SET is only the classes `alnum`, `alpha`, `digit`, `lower`, `upper`, `xdigit`, `word` and `blank`,
+      letter-to-letter and digit-to-digit ranges and the characters `_.,:@+=%`, space and `-` (first or
+      last), and the word only letters, digits and `_.,:@+=/%-`; bash's builtin `printf` (in bash, not `sh`)
+      with a literal format of one line ending `\n` whose directives are `%q`, which quotes its argument on
+      one line, `%s` and `%%`, with no more arguments than directives (a branch's name of 2d.41 in `printf`
+      is still reported); and a variable the script sets once,
+      at its top and before the line, by an assignment of its own (not `local`) whose value is literal text
+      and such expansions, that nothing else in the script names or sets and the step's `env` does not set.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same
       expression in its own `env:` (`env: TITLE: ${{ github.event.pull_request.title }}`) and read it there
@@ -1274,8 +1286,11 @@ rules:
       reads it as `"$BRANCH"`, never as `${{ env.BRANCH }}`. Other text may be written in the runner's
       multi-line form with a delimiter drawn in the same step, `EOF=$(dd if=/dev/urandom bs=15 count=1
       status=none | base64)`, then `echo "NOTES<<$EOF"`, `echo "$TEXT"` and `echo "$EOF"`, each appended to
-      GITHUB_ENV with `>>`. If what is written is not that text (the checker said it cannot tell), accept the
-      finding and say why.
+      GITHUB_ENV with `>>`. Where one line is enough, take out every character but those of a set with no
+      line break first, `echo "SAFE_TITLE=${TITLE//[^a-zA-Z0-9 ._-]/}" >> "$GITHUB_ENV"`, or quote it with
+      bash's `printf 'TITLE_QUOTED=%q\n' "$TITLE" >> "$GITHUB_ENV"`, and read it in a later step as
+      `"$SAFE_TITLE"`, never as `${{ env.SAFE_TITLE }}`. If what is written is not that text (the checker
+      said it cannot tell), accept the finding and say why.
 
   # The checker's own configuration. A declaration that tells the checker which rules a job gets
   # is a control like any other: one that does nothing is reported, never dropped without a word.
