@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        reader: ['9b136a100ee701068548ce5d6cd67ed3208afed4', 'be3b52eb45a4402d395cda68f8274bdac711a1de']
+        reader: ['be3b52eb45a4402d395cda68f8274bdac711a1de', '10cf18ee177be34bca28014ff7408919e47a8354']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 01f57b8158bab433818e1f8ab85c7ab96a8dbaca
+          ref: dbd146a46ee5e14d9264bba63827a4d596d2d923
           path: target
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -32,16 +32,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api /repos/Obaaf/OBAAF/actions/artifacts/15370660907/zip > "$RUNNER_TEMP/settings-469.zip"
+          gh api /repos/Obaaf/OBAAF/actions/artifacts/15385133246/zip > "$RUNNER_TEMP/settings-471.zip"
           cd "$RUNNER_TEMP"
-          echo '5d13ed5e77d07b0ef874465ab657110b0a0bb9623d8b0438257616c86a4cadbb  settings-469.zip' | sha256sum --check
+          echo '54a2f8648b9be7ef6f19394a0a06015f82bd41aff6bca881133f738e4ecdd904  settings-471.zip' | sha256sum --check
           python - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
-          with ZipFile("settings-469.zip") as archive:
+          with ZipFile("settings-471.zip") as archive:
               info = archive.getinfo("with-token.json")
               assert 0 < info.file_size <= 20_000_000
-              Path("settings-469.json").write_bytes(archive.read(info))
+              Path("settings-471.json").write_bytes(archive.read(info))
           PY
       - name: Check the committed and published snapshots with the installed CLI
         env:
@@ -51,7 +51,7 @@ jobs:
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/obaaf-snapshot.XXXXXX")"
           if git -C "$TMPDIR" rev-parse --git-dir >/dev/null 2>&1; then exit 1; fi
           test "$(git -C reader rev-parse HEAD)" = "$READER"
-          test "$(git -C target rev-parse HEAD)" = 01f57b8158bab433818e1f8ab85c7ab96a8dbaca
+          test "$(git -C target rev-parse HEAD)" = dbd146a46ee5e14d9264bba63827a4d596d2d923
           python -m pip install --constraint reader/actions/setup-obaaf/constraints.txt ./reader
           cd target
           python - <<'PY'
@@ -62,11 +62,11 @@ jobs:
 
           snapshot = Path(".github/obaaf-settings.json")
           old = snapshot.read_bytes()
-          new = (Path(os.environ["RUNNER_TEMP"]) / "settings-469.json").read_bytes()
+          new = (Path(os.environ["RUNNER_TEMP"]) / "settings-471.json").read_bytes()
           without_inventory = json.loads(new)
-          inventory = without_inventory["settings"].pop("self_hosted_runners")
-          assert inventory["status"] == "unread" and inventory["reason_code"] == "forbidden"
-          assert "self_hosted_runners" not in json.loads(old)["settings"]
+          inventory = without_inventory["settings"].pop("hosted_runners")
+          assert inventory["status"] == "unread" and inventory["reason_code"] == "not_found"
+          assert "hosted_runners" not in json.loads(old)["settings"]
           try:
               for label, contents in (("committed", old), ("published", new),
                                       ("published minus runner entry", json.dumps(without_inventory).encode())):
@@ -76,11 +76,11 @@ jobs:
                           ["obaaf", command, ".", option, str(snapshot), "--fail-on", "never"],
                           text=True, capture_output=True,
                       )
-                      rejected = os.environ["READER"] == "9b136a100ee701068548ce5d6cd67ed3208afed4" and label == "published"
+                      rejected = os.environ["READER"] == "be3b52eb45a4402d395cda68f8274bdac711a1de" and label == "published"
                       print(label, command, "exit", result.returncode, flush=True)
                       if rejected:
                           assert result.returncode == 2
-                          assert "self_hosted_runners" in result.stderr + result.stdout or "additionalProperties" in result.stderr + result.stdout
+                          assert "hosted_runners" in result.stderr + result.stdout or "additionalProperties" in result.stderr + result.stdout
                           print("The reader rejected an unrecognized property in the snapshot.")
                       else:
                           assert result.returncode == 0, result.stderr[:500]
