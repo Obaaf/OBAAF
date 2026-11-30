@@ -1204,8 +1204,10 @@ def _command_path(text: str) -> bool:
 
 # The folders a package manager installs commands into, inside a repository or the home directory.
 # A Windows virtual environment keeps its programs in `Scripts` (`.venv\\Scripts\\python.exe`, flagship slice 2d.46).
+# A path under a Windows environment variable's folder (`$env:ProgramFiles\\...`, `${env:pythonLocation}\\...`,
+# `%ProgramFiles%\\...`) is an installed program's too (flagship slice 2d.46, from its third review).
 _BIN_FOLDER_RE = re.compile(r"(^|/)(node_modules/\.bin|\.?venv/bin|\.?venv/[Ss]cripts|vendor/bin|\.local/bin)/[^/]+\Z"
-                            r"|^(/|~/|\$\{?HOME\b)")
+                            r"|^(/|~/|\$\{?HOME\b|\$\{?env:\w+\}?/|%\w+%/)", re.I)
 
 
 def _in_bin_folder(text: str) -> bool:
@@ -2088,7 +2090,10 @@ def _shell_widest(words: list, programs: list, packages: list, flags: list, read
         if not rest:
             return
         head = _base(rest[0])
-    rest = rest[:1] + ["./" if path_fragment(w, programs, packages) else w for w in rest[1:]]
+    if not any(_base(w) in programs or _is_package(w, packages) or _names_package_path(w, packages) for w in rest) and (
+            not code_pipe):
+        return                      # nothing here names the tool's program or package (the common case, kept cheap)
+    rest = rest[:1] + ["./" if path_fragment(w, rest[n], programs, packages) else w for n, w in enumerate(rest[1:])]
     if len(rest) > 2 and _base(rest[0]) in _SHELLS | {"pwsh", "powershell", "cmd"} and re.fullmatch(
             r"[-/][A-Za-z]*[cC](?:ommand)?", rest[1]):
         # `Start-Process bash -ArgumentList "-c 'claude ...'"`: the words after `-c` are one command line once the
@@ -2102,15 +2107,17 @@ def _shell_widest(words: list, programs: list, packages: list, flags: list, read
         reading.hit(*hit)
 
 
-def path_fragment(word: str, programs: list, packages: list) -> bool:
-    """Whether a word of a PowerShell or cmd command, given as an argument, is a program's name only as the end of a
-    path left in pieces (flagship slice 2d.46): relative, with a folder, not begun with `./` or `../`, not under a
-    drive, a variable or a bin folder (`Files/Anthropic/Claude.exe` of `& C:\\Program Files\\Anthropic\\Claude.exe`
-    once its quotes are out, which PowerShell runs as `C:\\Program` given `Files\\...`). Such a word is not read as the
-    program among another command's arguments."""
-    w = word.replace("\\", "/")
-    return "/" in w and not (w.startswith(("./", "../", "/", "~/", "$", "%", "@")) or re.match(r"[A-Za-z]:/", w) or (
-        _in_bin_folder(w))) and (_base(w) in programs or _is_package(w, packages))
+def path_fragment(word: str, previous: str, programs: list, packages: list) -> bool:
+    """Whether a word of a PowerShell or cmd command is a program's name only as the end of a path a space left in two
+    pieces once its quotes are out (flagship slice 2d.46): the word before it begins a path under a drive or a share and
+    names no file (`C:/Program`, `\\\\server\\Program`), and this word is relative, with a folder (`Files/Anthropic/
+    Claude.exe` of `& C:\\Program Files\\Anthropic\\Claude.exe`, which PowerShell runs as `C:\\Program` given
+    `Files\\...`). Such a word is not read as the program among another command's arguments; any other relative path
+    is (`docker run img bin/claude ...`, from the third review)."""
+    w, before = word.replace("\\", "/"), previous.replace("\\", "/")
+    return "/" in w and not w.startswith(("./", "../", "/", "~/", "$", "%", "@")) and bool(
+        re.fullmatch(r"(?:[A-Za-z]:|/)/[^\s]*", before) and not re.search(r"\.[A-Za-z0-9]{1,4}$", before)) and (
+        _base(w) in programs or _is_package(w, packages))
 
 
 # `Start-Process`'s parameters (PowerShell 7's and 5.1's): the one whose value is the program, the one whose value is its

@@ -406,7 +406,7 @@ class FirstReviewTest(Expect):
         # Stated in D-172: an interpreter at a path the checker cannot read is "cannot tell", where the base was high
         # too; the widest reading takes the backslashes out, and taking them for folders' separators instead made a
         # path with a space in it (`C:\\Program Files\\...`) a program's name (the generated cases of `test_shell_lanes`).
-        self.expect([("& \"$env:pythonLocation\\python.exe\" -m openhands --headless", "cannot")], PWSH_PLACES)
+        self.expect([("& \"$env:pythonLocation\\python.exe\" -m openhands --headless", "both")], PWSH_PLACES)
 
     def test_a_splat_with_a_scope(self):
         self.expect([("claude -p hi @script:flags", "cannot"), ("claude -p hi @global:AgentArgs", "cannot")],
@@ -483,6 +483,61 @@ class SecondReviewTest(Expect):
             (f"echo 'claude {D}' | ForEach-Object {{ iex $_ }}", "hit"),
             (f"echo 'claude {D}' | ssh host", "hit"),
         ], PWSH_PLACES)
+
+
+class ThirdReviewTest(Expect):
+    """What the third review of slice 2d.46 found, each a case."""
+
+    def test_a_relative_path_is_still_the_program(self):
+        # The rule for a path in pieces dropped every relative path with a folder (base high, bash high).
+        self.expect([
+            (f"docker run img bin/claude {D}", "hit"),
+            (f"kubectl exec pod -- usr/local/bin/claude {D}", "hit"),
+            (f"ssh host bin/claude {D}", "hit"),
+            (f"wsl opt/claude/bin/claude {D}", "hit"),
+            (f"python report.py tools/claude {D}", "hit"),
+            (f"Start-Process wsl -ArgumentList 'opt/claude/bin/claude {D}'", "hit"),
+            ("docker run img bin/claude $F", "cannot"),
+        ], PWSH_PLACES)
+
+    def test_more_ways_to_run_a_written_script(self):
+        self.expect([
+            (f"Set-Content run.cmd 'claude {D}'; cmd /c run.cmd", "cannot"),
+            (f"Set-Content run.cmd 'claude {D}'; cmd.exe /c .\\run.cmd", "cannot"),
+            (f"Set-Content run.ps1 'claude {D}'; powershell -ExecutionPolicy Bypass -File .\\run.ps1", "cannot"),
+            (f"Set-Content run.cmd 'claude {D}'; Start-Process run.cmd -Wait", "cannot"),
+            (f"Set-Content run.ps1 'claude {D}'; Start-Process pwsh -ArgumentList '-File run.ps1'", "cannot"),
+            (f"Set-Content run.ps1 'claude {D}'; iex (Get-Content run.ps1 -Raw)", "cannot"),
+            (f"Set-Content run.sh 'claude {D}'; wsl ./run.sh", "cannot"),
+            (f"Set-Content -Path:run.ps1 -Value 'claude {D}'; ./run.ps1", "cannot"),
+        ], PWSH_PLACES)
+        self.expect([
+            (f"echo claude {D} > run.cmd\ncmd /c run.cmd", "cannot"),
+            (f"echo claude {D} > run.cmd\nrun", "cannot"),
+        ], CMD_PLACES)
+
+    def test_a_written_folder_or_program_is_no_script(self):
+        self.expect([
+            (f"New-Item -ItemType Directory -Force -Path docker; docker run --rm img claude {D}", "hit"),
+            ("New-Item -ItemType Directory -Force -Path docker; docker run --rm img claude -p review", "none"),
+            ("New-Item -ItemType Directory -Force -Path ssh; ssh host claude -p review", "none"),
+            ("Set-Content python 'x'; python eval.py --agent claude -p review", "none"),
+        ], PWSH_PLACES)
+        # A copy of an interpreter in a folder of the repository is read as bash reads `./tools/python -m openhands`
+        # (D-170: a file of the repository that bears an interpreter's name is not that interpreter): no finding; the base
+        # was high by its widest reading. Stated in D-172.
+        self.expect([("Copy-Item C:\\Python312\\python.exe .\\tools\\python.exe; .\\tools\\python.exe -m openhands "
+                      "--headless", "none")], PWSH_PLACES)
+        self.expect([("./tools/python -m openhands --headless", "none")], [(None, "ubuntu-latest")])
+        self.expect([("echo x > docker & docker run --rm img claude -p review", "none")], CMD_PLACES)
+
+    def test_an_interpreter_under_an_environment_variable_s_folder(self):
+        self.expect([
+            ("Start-Process -FilePath \"$env:ProgramFiles\\Python312\\python.exe\" -ArgumentList '-m openhands --headless'",
+             "hit"),
+            ("& \"$env:pythonLocation\\python.exe\" -m openhands --headless", "both"),
+        ], PWSH_PLACES)
+        self.expect([("\"%ProgramFiles%\\Python312\\python.exe\" -m openhands --headless", "hit")], CMD_PLACES)
 
 
 class TheWindowsPythonLauncherTest(Expect):
