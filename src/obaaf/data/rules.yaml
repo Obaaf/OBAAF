@@ -535,7 +535,8 @@ rules:
       (a third-party runner service's, for one), and "cannot tell" where a list was not read, the labels
       are worked out when the job runs, or a label differs from a name only in letter case or space or
       stands beside another label. Labels that a runner registered to the repository, not known to be
-      ephemeral, carries every one of make the finding high (`registered`), naming the runners. A group
+      ephemeral, carries every one of make the finding high (`registered`), naming the runners; a set that
+      is empty, or one of GitHub's standard labels, is passed over there, as the rule takes those at their word. A group
       in `runs-on` is not read against the snapshot. The organisation's own self-hosted runners and an
       enterprise's are not read: one given a larger runner's name as a label could take the job, as with
       GitHub's standard labels.

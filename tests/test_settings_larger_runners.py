@@ -388,10 +388,6 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(status, 1, err)
         self.assertIn("no longer found", out + err)
 
-    def test_the_control_is_in_the_result_files_vocabulary(self):
-        from obaaf import result
-        self.assertIn("larger-runner", result.CONTROL_IDS)
-
     def test_a_matrix_of_larger_and_standard_runners_clears_and_one_other_does_not(self):
         matrix = "    strategy:\n      matrix:\n        os: [{0}, ubuntu-latest]\n"
         self.workflow("${{ matrix.os }}", matrix.format(LARGER))

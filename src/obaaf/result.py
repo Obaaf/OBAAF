@@ -54,7 +54,7 @@ SEVERITIES = ("high", "medium", "low", "info")
 STATES = ("new", "accepted", "fixed", "cannot-tell")
 VERDICTS = ("verified", "not met", "cannot tell")
 CONTROL_IDS = ("secrets-protected", "environment-restricted", "no-outsider-input", "egress-enforced",
-               "key-out-of-reach", "larger-runner")
+               "key-out-of-reach")
 LANES = ("agent", "effect", "release", "untrusted", "trusted", "unknown")
 PLATFORMS = ("auto", "github", "jenkins")
 SYSTEMS = ("linux", "darwin", "windows")
