@@ -3707,3 +3707,41 @@ Slice 2d.43 (#461; D-169). OBAAF-GHA-028 makes a script opaque when it turns tra
 | 9 | `0e3bbac5` | 0 introduced | Older and kept as stated limits (D-169): such a glob with no two letters in a row (`t?a?`), under `nocaseglob`, or an extended glob the lexer splits (`@(tr)ap`). No noise or cost added. |
 
 Over the passes the reviewer also ran a 1,102-script sweep of 15 spellings behind 70 wrappers (887 of the 894 where bash wrote the marker caught; the 7 left are the first stated limit), 462 ordinary scripts (identical with the base), 30,000 fuzzed scripts (no exception) and long inputs (linear, and within 1.6 times the base but for 2,000 commands each named by eight braces, 1.2 s against 0.09 s). The noise the slice accepts is listed in D-169.
+
+## 2d.45: an outsider's text made into text with no line break before it is written
+
+Slice 2d.45 (#424; D-171). OBAAF-GHA-028 no longer reports a one-line `NAME=` write to GITHUB_ENV whose outsider text goes only through a form that cannot give a line break (`${TITLE//[^a-zA-Z0-9._-]/}`, `${TITLE:+yes}`, bash's `printf %q`, or a variable set once from such forms), on the terms of 2d.41. One Opus 5.5 sub-agent that wrote none of it reviewed it in passes, running each way past in bash 5.2.21 with a temporary GITHUB_ENV and the checker on a workflow file, with only marker text (`MARKER_X=1`) as the second line.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 1 | `02e0a999` | 8 | An unquoted result of `[:print:]`, `[:punct:]` or `[:graph:]`, or a free value's literal `*`, globbed against a file whose name holds a line feed (`echo PRINTABLE=${TITLE//[^[:print:]]/}` with the title `x *`); two long `printf %q` lines written in the background, which bash wrote in 4,096-byte pieces that interleaved (172 of 200 runs gave a line `MARKER_X=1`); a class that keeps a backslash under `shopt -s xpg_echo`, where `echo` read `\n` and `\c` (and, the reviewer believes, macOS's `sh`); `printf "B=%s\n" "$HEAD_REF"`, vouched for against D-167's statement, which turned `test_line_free_env` red; `${SAFE=$TITLE}` in a redirection's target or `$(( ))`, which no reader of defaults sees; `printf -vS''AFE` (D-167's scan had the same gap: `printf -vHEAD''_REF`); a read before the assignment, which takes what an earlier remote action exported; a quote in a comment inside `$( )`, which the lexer reads as a quote. Not blocking: the mention scan was quadratic in the number of names (8,000 names 14.5 s against 1.2 s); forged lexer marks (`$'\x03'`) and `~+` as a word, both older than the slice; the premise job covered bash only. No finding added in 6,000 random scripts; the forms held in bash 5.2 under eight option settings and three locales against 65 byte strings. |
+
+**Fixed after pass 1**, each a test in `FirstReviewTest`: the classes that hold a backslash or `*?[` are out; a line that holds a form of its own is read only quoted, outside a pipeline, in a script with no `&`, process substitution or subshell; a branch's name is read in `echo` only, as before; a free name must be set at the top of the script, before the line, by an assignment of its own not after `&&`, `||` or `|`; every mention is counted in the words as written and as bash makes them and in the raw text, which must agree, and an expansion that sets the name (`${X:=...}`, `${X=...}`, `${X[0]:=...}`) is a mention; D-167's scan reads the words as bash makes them and keeps a setting expansion a mention; the scan is linear.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 2 | `e5cc5e2e` | 4 | The first pass's eight kept. Got past: an index the mention reader could not read to its end before `:=` (`: "${SAFE[${#X[0]}]:=$TITLE}"`; D-167's reader the same with `${HEAD_REF[a[0]]:=$TITLE}`); assignments bash does not run while the lexer shows them at the top (`local` outside a function, a `case` arm with the pattern `fi)`, an assignment inside a here-document whose body bash continues after `x\`); compound commands on both sides of a pipeline (`{ ...; } \| { ...; }`, loops, `if`, subshells), whose long lines interleaved in 55 to 98 of 100 runs; `: $(( TITLE ))` beside the line, which ran the title's `a[$(...)]`. No finding added in 8,000 random scripts. The pass stopped before its write-up; the run reran its probes (`probe2_*.py`) for the bytes above. |
+
+**Fixed after pass 2**, each a test in `SecondReviewTest`: any index after `${NAME` is a mention (also in D-167's reader); `local` defines nothing; a free name needs a script whose openers and closers pair, with no subshell and no continued line beside a here-document; a line with a form of its own needs a script with no pipeline, no subshell (the lexer keeps neither `(` nor a `|` after `)`) and no arithmetic that names a variable.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 3 | `56e25645` | 2 | By a second sub-agent. Got past: a `-v` test given the title (`[[ -v $TITLE ]]`, `[[ -v "$TITLE" ]]`, `test -v`, `[ -v ]`) beside the line, where bash evaluates the index of the title `a[$(echo MARKER_X=1 >> "$GITHUB_ENV")]`; a shell given the title on its input (`bash <<< "$TITLE"`, `bash -s`, `sh`, a here-document), which runs it. Not blocking: `free_ok` searched the whole script once for each line (6,000 lines 14.1 s against 0.36 s); `${#TITLE}` named as a finding that goes, though it was never one; `rules.yaml` did not say a branch's name in `printf` is still reported. `coproc` beside a `%q` line is reported; `%#q` quotes a line feed in bash 5.2.21. |
+
+**Fixed after pass 3**, each a test in `ThirdReviewTest`: a `-v` or `-R` test of a word the checker cannot read, or a shell (`bash`, `sh`, `dash` and others, by name or path) given text on its input, makes no line with a form of its own vouched for; what may run beside the line is read once for the script; the documents are corrected.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 4 | `07aeff60` | 2 | Pass 3's two classes fixed only as spelt: `[[ -n x && -v $TITLE ]]` (the lexer splits at `&&`, so the second command's name is `-v`), and a shell behind `timeout`, `env`, `nice`, `stdbuf`, `setsid` or `exec` given a here-string. The quadratic case is linear (6,000 lines 0.40 s). The documents' corrections are right but claimed more than the code did until these two were fixed. |
+
+**Fixed after pass 4**, each a test in `FourthReviewTest`: `-v` and `-R` before a word the checker cannot read count in any command; a command with a here-string or here-document counts as a shell given text where any of its words names a shell or is one the checker cannot read.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 5 | `6bb2f5a9` | 0 | Pass 4's two fixed (33 probes reported). The search for other spellings was not finished; it named two untried: a shell given the text otherwise than by its own here-string, and `-v` of a literal word with an index. The run tried both in bash 5.2.21 and both got past: `exec 3<<< "$TITLE"` then `bash <&3`, and `[[ -v 'a[TITLE]' ]]`. |
+
+**Fixed after pass 5** (by the run, each a test in `FourthReviewTest`): `-v` and `-R` before a word with an index count; a shell given an input redirection counts, and so does `exec` given a here-string or an input.
+
+| Pass | Head | Blocking | Found |
+| --- | --- | --- | --- |
+| 6 | `b3c186fc` | 0 | Both fixed (`exec 3<<<` then `bash <&3`; `[[ -v 'a[TITLE]' ]]`), and so were `exec 0<<<` then `bash`, `exec 4<<<` then `cat <&4 \| bash`, `bash 3<&0 <<<`, `exec 3< <(...)`, `source /dev/fd/3`, `test -v 'a[TITLE]'`, `[[ -z x && -v 'a[TITLE]' ]]`, `eval` and a script written then sourced. `declare -p 'a[TITLE]'` is read as a name and runs nothing. Not blocking: `[[ -v arr[0] ]]` beside such a line now keeps the finding (the narrow direction). |

@@ -787,6 +787,67 @@ jobs:
           assert "PREMISE_EMPTY_INJ" not in os.environ
           assert os.environ["OUTCOME"] == "failure", os.environ["OUTCOME"]
 
+  github-env-free-forms-premise:
+    # What slice 2d.45 (#424) assumes before OBAAF-GHA-028 lets an outsider's text stand that a step makes into text
+    # with no line break and writes after a literal `NAME=`: that in the runner's bash each such form prints one
+    # line whatever the text holds, so the runner sets that one variable and nothing else. The text is a literal
+    # value of the step's own `env` with line feeds, a CR LF, `NAME=` lines, quotes, a command substitution, glob
+    # characters and characters outside ASCII; nothing an outsider writes reaches the job. It checks nothing out,
+    # holds no secret and writes only to the steps' own GITHUB_ENV.
+    name: "Runner premise: text with no line break written after NAME= (2d.45, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Write the text through each form the checker reads as one line
+        shell: bash
+        env:
+          TEXT: "Fix it\nPREMISE_X=1\r\nPREMISE_Y=2\n\u2028\u00e9 $(id) `id` '\" \\ *?[x] %s%q\n-n\n"
+        run: |
+          bash --version | head -n 1
+          # One redirection for each line, as an adopter writes it (shellcheck's SC2129 suggests a group).
+          # shellcheck disable=SC2129
+          echo "PREMISE_F1=${TEXT:+yes}" >> "$GITHUB_ENV"
+          echo "PREMISE_F2=${TEXT+set}" >> "$GITHUB_ENV"
+          echo "PREMISE_F3=${TEXT//[^a-zA-Z0-9._-]/}" >> "$GITHUB_ENV"
+          echo "PREMISE_F4=${TEXT//[![:alnum:]]/-}" >> "$GITHUB_ENV"
+          echo "PREMISE_F5=${TEXT//[^[:alpha:][:blank:]]/}" >> "$GITHUB_ENV"
+          echo "PREMISE_F6=${#TEXT}" >> "$GITHUB_ENV"
+          printf 'PREMISE_F7=%q\n' "$TEXT" >> "$GITHUB_ENV"
+          SAFE="${TEXT//[^a-z0-9 ]/}"
+          # shellcheck disable=SC2129
+          echo "PREMISE_F8=$SAFE" >> "$GITHUB_ENV"
+          printf '%s=%q\n' PREMISE_F9 "$TEXT" >> "$GITHUB_ENV"
+          printf 'PREMISE_F10=%s\n' "${TEXT//[^a-z]/}" >> "$GITHUB_ENV"
+          echo "what was written:"
+          cat -v "$GITHUB_ENV"
+
+      - name: The runner set those ten variables and nothing else
+        shell: python
+        run: |
+          import os
+          text = "Fix it\nPREMISE_X=1\r\nPREMISE_Y=2\n\u2028\u00e9 $(id) `id` '\" \\ *?[x] %s%q\n-n\n"
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = {name: os.environ[name] for name in sorted(os.environ) if name.upper().startswith("PREMISE_")}
+          for name, value in got.items():
+              print(name, ascii(value))
+          assert sorted(got) == sorted(f"PREMISE_F{n}" for n in range(1, 11)), sorted(got)
+          assert got["PREMISE_F1"] == "yes" and got["PREMISE_F2"] == "set"
+          # Where bash reads a range in the locale's order, it keeps more than the ASCII letters (macOS's /bin/bash
+          # 3.2.57 kept `\u00e9` for `a-z`, and the capitals for `[^a-z0-9 ]`, in runs 46357115836 and
+          # 46357748747), so only what matters is asserted: each value is taken from the text and holds no line feed.
+          for name in ("PREMISE_F3", "PREMISE_F8", "PREMISE_F10"):
+              assert set(got[name]) <= set(text) and got[name].strip(), (name, ascii(got[name]))
+          for name in got:
+              assert "\n" not in got[name] and got[name], (name, ascii(got[name]))
+
   shell-quote-premise:
     # What slice 2d.43 (#461) assumes when OBAAF-GHA-028 reads tracing turned on in a step's `shell:` or its script:
     # that the runner hands the words after the program to it with double quotes taken out, so `bash -"x" {0}` and
