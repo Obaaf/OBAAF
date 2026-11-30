@@ -38,9 +38,9 @@ HEAD_COMMIT_EVENTS = ("pull_request",)
 # - any other event (deployment and deployment_status: "Commit to be deployed"; release: "Last commit in the tagged
 #   release"; registry_package: "Commit of the published package"; create: "Last commit on the created branch or
 #   tag"; and any other name the page does not list: commit_comment, the project events, a misspelling in lower-case
-#   letters): a commit something else names, which may be a pull request's head. A name not written in lower-case
-#   letters and underscores makes the checker report a problem with its file, whose jobs are then never counted as
-#   reporting.
+#   letters): a commit something else names, which may be a pull request's head. A name that is not a lower-case
+#   letter followed by lower-case letters and underscores makes the checker report a problem with its file, whose
+#   jobs are then never counted as reporting.
 REVIEW_EVENTS = ("pull_request_review", "pull_request_review_comment")
 DEFAULT_BRANCH_EVENTS = frozenset({
     "branch_protection_rule", "check_run", "check_suite", "delete", "discussion", "discussion_comment", "fork",
