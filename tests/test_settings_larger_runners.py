@@ -9,7 +9,7 @@ from GitHub with a token that may see the list.
 """
 
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -188,6 +188,24 @@ class EvidenceTest(unittest.TestCase):
             with self.subTest(sets=sets):
                 self.assertEqual(self.verdict(sets).verdict, "cannot tell")
 
+    def test_an_empty_set_cannot_tell_and_confirms_nothing(self):
+        # From the review of slice 2d.47: `matrix: {os: [[]]}` gave a traceback, and `[[], [gpu]]` a false high.
+        self.assertEqual(self.verdict([[]]).verdict, "cannot tell")
+        self.assertEqual(self.verdict([[LARGER], []]).verdict, "cannot tell")
+        self.settings["self_hosted_runners"] = {"status": "read", "value": [
+            {"name": "box", "os": "linux", "ephemeral": False, "labels": [{"name": "self-hosted", "type": "read-only"},
+                                                                          {"name": "linux", "type": "read-only"}]}]}
+        self.assertEqual(self.evidence().persistent_runners([[], ["gpu"]]), [])
+
+    def test_a_standard_label_is_taken_at_its_word_when_confirming(self):
+        self.settings["self_hosted_runners"] = {"status": "read", "value": [
+            {"name": "box", "os": "linux", "ephemeral": False, "labels": [{"name": "self-hosted", "type": "read-only"},
+                                                                          {"name": "ubuntu-latest", "type": "custom"}]}]}
+        evidence = self.evidence()
+        self.assertEqual(evidence.persistent_runners([["ubuntu-latest"], ["depot-x"]]), [])
+        self.assertEqual(evidence.persistent_runners([["Ubuntu-Latest", "ubuntu-latest"]]), [])
+        self.assertEqual(evidence.persistent_runners([["ubuntu-latest", "self-hosted"]]), ["box"])
+
     def test_labels_worked_out_when_the_job_runs_cannot_tell(self):
         self.assertEqual(self.verdict(None).verdict, "cannot tell")
 
@@ -348,6 +366,31 @@ class CheckTest(unittest.TestCase):
         self.workflow("[16]")
         found = self.runner_findings(self.report())
         self.assertEqual(found[0]["controls"][0]["verdict"], "cannot tell")
+
+    def test_an_empty_matrix_row_is_a_report_not_a_traceback(self):
+        self.workflow("${{ matrix.os }}", "    strategy:\n      matrix:\n        os: [[]]\n")
+        found = self.runner_findings(self.report())
+        self.assertEqual([(f["kind"], f["controls"][0]["verdict"]) for f in found], [("other-labels", "cannot tell")])
+
+    def test_a_baseline_entry_for_a_finding_the_control_clears_goes_stale(self):
+        # Said in docs/upgrading.md, CHANGELOG.md and D-174 (from the review of slice 2d.47).
+        self.workflow(LARGER)
+        baseline = self.root / ".github/obaaf-baseline.json"
+        status, _, err = run_cli("check", str(self.root), "--write-baseline", str(baseline), "--owner", "@example/build",
+                                 "--reason", "larger runner", "--expires",
+                                 (datetime.now(timezone.utc) + timedelta(days=60)).strftime("%Y-%m-%d"))
+        self.assertIn(status, (0, 1), err)
+        status, _, err = run_cli("check", str(self.root), "--baseline", str(baseline), "--fail-on", "medium")
+        self.assertEqual(status, 0, err)
+        snapshot_mod.write(self.data, self.path)
+        status, out, err = run_cli("check", str(self.root), "--baseline", str(baseline), "--fail-on", "medium",
+                                   "--settings", str(self.path))
+        self.assertEqual(status, 1, err)
+        self.assertIn("no longer found", out + err)
+
+    def test_the_control_is_in_the_result_files_vocabulary(self):
+        from obaaf import result
+        self.assertIn("larger-runner", result.CONTROL_IDS)
 
     def test_a_matrix_of_larger_and_standard_runners_clears_and_one_other_does_not(self):
         matrix = "    strategy:\n      matrix:\n        os: [{0}, ubuntu-latest]\n"

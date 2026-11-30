@@ -289,16 +289,29 @@ class SettingsEvidence:
         of one of ``label_sets``. Empty where the evidence does not qualify or the list was not read in full: the
         finding then stays what the workflow alone gives. Labels are compared with space round them trimmed and in
         any letter case, the wider reading, so that more runners match, not fewer."""
+        from obaaf.checker.workflow import is_hosted_label
+
         entry = self.data["settings"]["self_hosted_runners"]
         if self.limitations or entry["status"] != "read":
             return []
+        carried = self._carried()
         found = set()
         for labels in label_sets:
             wanted = {_label_key(label) for label in labels}
-            for runner in entry["value"]:
-                if runner["ephemeral"] is not True and wanted <= {_label_key(l["name"]) for l in runner["labels"]}:
-                    found.add(runner["name"])
+            # An empty set asks for no label, which is no runner's (the review of slice 2d.47); a set that is one of
+            # GitHub's standard labels is taken at its word, as the rule takes `runs-on: ubuntu-latest` alone.
+            if not wanted or len({label.lower() for label in labels}) == 1 and is_hosted_label(labels[0]):
+                continue
+            found.update(name for name, ephemeral, keys in carried if ephemeral is not True and wanted <= keys)
         return sorted(found)
+
+    def _carried(self) -> list[tuple[str, object, frozenset]]:
+        """Each registered runner's name, ephemeral flag and label keys, worked out once per snapshot."""
+        if getattr(self, "_carried_keys", None) is None:
+            self._carried_keys = [(runner["name"], runner["ephemeral"],
+                                   frozenset(_label_key(label["name"]) for label in runner["labels"]))
+                                  for runner in self.data["settings"]["self_hosted_runners"].get("value") or []]
+        return self._carried_keys
 
     def larger_runner(self, label_sets: list[list[str]] | None) -> Assessment:
         """Whether every set of labels a job may run on names a GitHub-hosted runner: one of GitHub's standard
@@ -326,6 +339,8 @@ class SettingsEvidence:
         unsure: list[str] = []
         for labels in label_sets:
             distinct = list(dict.fromkeys(labels))
+            if not distinct:
+                return Assessment(CANNOT_TELL, "a set of labels the job may run on is empty")
             if len({label.lower() for label in distinct}) == 1 and is_hosted_label(distinct[0]):
                 continue        # one of GitHub's standard labels, taken at its word as the rule takes it
             if len(distinct) == 1 and distinct[0] in names and not _YAML12_SCALAR_RE.fullmatch(distinct[0]):
@@ -342,8 +357,8 @@ class SettingsEvidence:
         repo = entries["self_hosted_runners"]
         if named and repo["status"] != "read":
             return Assessment(CANNOT_TELL, self._unread("self_hosted_runners"))
-        clash = sorted({runner["name"] for runner in (repo["value"] if named else [])
-                        if {_label_key(name) for name in named} & {_label_key(l["name"]) for l in runner["labels"]}})
+        named_keys = {_label_key(name) for name in named}
+        clash = sorted({name for name, _, keys in (self._carried() if named else []) if named_keys & keys})
         if clash:
             return Assessment(NOT_MET, f"runner(s) registered to the repository also carry the label: "
                                        f"{', '.join(quoted_name(name) for name in clash[:5])}")
