@@ -68,10 +68,11 @@ def _filters(config) -> dict:
         return [str(v) for v in value] if isinstance(value, list) else []
 
     def plain(key: str):
-        """The filter as written, when it is absent, one text or a list of texts; otherwise ValueError."""
-        value = config.get(key)
-        if value is None:
+        """The filter as written, when it is absent, one text or a list of texts; otherwise ValueError (a filter
+        written with no value is not taken for an absent one: the review of slice 2b.15)."""
+        if key not in config:
             return None
+        value = config[key]
         if isinstance(value, str):
             return (value,)
         if isinstance(value, list) and all(isinstance(v, str) for v in value):

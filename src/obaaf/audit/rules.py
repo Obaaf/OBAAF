@@ -864,10 +864,14 @@ def _every_update(types) -> bool:
 ORDER = ("always", "maybe", "target", "named", "paths", "types", "review", "manual", "never")
 # The routes that report a check on only some pull requests, by a filter of their own (flagship slice 2b.15).
 FILTERED = ("paths", "types", "review")
+# The events `_event_routes` ranks by name, and those that never run on a pull request's commit; any other event the
+# file runs on is "named".
+RANKED_EVENTS = frozenset(PULL_REQUEST_EVENTS + REVIEW_EVENTS + ("push", "workflow_dispatch"))
+NOT_NAMED_EVENTS = RANKED_EVENTS | DEFAULT_BRANCH_EVENTS | {"workflow_call"}
 
 
 def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipped: bool = False,
-                  blocked=frozenset()) -> dict:
+                  blocked=frozenset(), cache: dict | None = None) -> dict:
     """How each event that reaches the job comes to run it on the head commit of a pull request into the branch,
     as {event: kind}; an event that never does is left out. The kinds, best first:
 
@@ -890,11 +894,19 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
     With ``skipped`` a job counts for every event its workflow runs on, whatever its `if:` or the jobs it
     needs: a job they skip still reports its check, as passed (slice 2d.2g; OBAAF-SET-007 asks whether the
     check reports, not whether the job's steps run). Events in ``blocked`` (an enforced Actions policy's)
-    start nothing."""
+    start nothing. With ``cache`` (a dict the caller keeps for one run) each answer is worked out once: OBAAF-SET-007
+    asks again for every required check (the review of slice 2b.15 measured 93 s become 134 s on a 600 KB file)."""
+    # A job counted for every event of its file has its file's routes, so such jobs share one answer.
+    key = (id(file), None if skipped else id(job), branch, pushes, skipped, frozenset(blocked))
+    if cache is not None and key in cache:
+        return cache[key]
     events = set(file["triggers"]) if skipped else set(job["triggers"])
     events -= set(blocked)
-    routes: dict = {}
-    for event in sorted(events):
+    # Every event the file runs on that is not ranked otherwise below is "named", taken in one set operation: a file
+    # may list thousands of events (the review of slice 2b.15), and their order does not matter, since no message
+    # names them unsorted and no filtered route is among them.
+    routes: dict = dict.fromkeys((events & file["triggers"].keys()) - NOT_NAMED_EVENTS, "named")
+    for event in sorted(events & RANKED_EVENTS):
         filters = file["triggers"].get(event)
         if event in PULL_REQUEST_EVENTS:
             if filters is None:
@@ -905,6 +917,12 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
             kind = ("maybe" if admitted is None else "paths" if filters["paths"]
                     else "always" if _every_update(filters["types"]) else "types")
             routes[event] = "target" if event not in HEAD_COMMIT_EVENTS and kind == "always" else kind
+        elif filters is None:
+            # An event that reaches the job but that the file does not run on: in a file that callers may use, the
+            # checker adds the events a job's `if:` names, for callers in other repositories, and a called job reports
+            # under its caller's name, not its own (the review of slice 2b.15: `if: github.event_name ==
+            # 'pull_request_review'` in such a file gave a finding about a trigger the file does not have).
+            continue
         elif event in REVIEW_EVENTS:
             # GitHub's page names no branch or path filter for these events; one written is not weighed, so the
             # route is taken at its widest where it may cover another's gaps, and a finding from it, which says the
@@ -921,35 +939,38 @@ def _event_routes(file: dict, job: dict, branch: str, pushes: bool = True, skipp
                     or push["branches_ignore"] is not None:
                 routes[event] = "maybe"
         elif event == "workflow_dispatch":
-            if filters is not None:
-                routes[event] = "manual"
-        elif event in DEFAULT_BRANCH_EVENTS or event == "workflow_call":
-            continue
-        else:
-            routes[event] = "named"
+            routes[event] = "manual"
+    if cache is not None:
+        cache[key] = routes
     return routes
 
 
 def _report_run(file: dict, job: dict, branch: str, pushes: bool = True, skipped: bool = False,
-                blocked=frozenset()) -> str:
+                blocked=frozenset(), cache: dict | None = None) -> str:
     """How the job comes to run on the head commit of a pull request into the branch: the best of
     `_event_routes`, or "never" when nothing in its triggers runs it there."""
-    routes = _event_routes(file, job, branch, pushes=pushes, skipped=skipped, blocked=blocked)
+    routes = _event_routes(file, job, branch, pushes=pushes, skipped=skipped, blocked=blocked, cache=cache)
     return min(routes.values(), key=ORDER.index, default="never")
 
 
 def _route_key(file: dict, event: str, kind: str):
     """What decides which pull requests a filtered route reports on, beyond the branch filters it has passed: two
     routes with the same key leave the same pull requests out, wherever they are written (flagship slice 2b.15,
-    issue #209 item 6). A path filter is the same on pull_request and on push when no activity types limit it: a
-    pull request none of whose changes it lets through is missed by both. Anything not written as plain text has a
-    key of its own."""
+    issue #209 item 6). A path filter is the same on pull_request, pull_request_target and push when no activity
+    types limit it, and the same activity types are the same on pull_request and pull_request_target: some pull
+    requests are missed by both (those whose changes the filter never lets through, or that never have that
+    activity). Every review route counts once: none runs on a pull request that has no review activity. Anything not
+    written as plain text has a key of its own."""
+    if kind == "review":
+        return ("review",)
     shape = (file["triggers"].get(event) or {}).get("shape")
     if shape is None:
         return ("own", file["path"], event)
     paths, ignore, types = shape
-    if kind == "paths" and types is None and event in ("pull_request", "push"):
-        return ("paths", paths, ignore)
+    if kind == "paths" and event in ("pull_request", "pull_request_target", "push"):
+        return ("paths", paths, ignore, types)
+    if kind == "types" and event in PULL_REQUEST_EVENTS:
+        return ("types", types)
     return (kind, event, paths, ignore, types)
 
 
@@ -2365,6 +2386,7 @@ def _check_rules(run: _Run, kind: str) -> None:
     """OBAAF-SET-006, 007 and 008 share their reading of the required checks."""
     branches = _branches(run)
     stopped, maybe, blocked, assumed = _stops(run)
+    routes_seen: dict = {}      # _event_routes' answers, kept for this run
 
     def reports(file: dict, job: dict, context: str):
         """_reports, and never True for a job in a file GitHub may not run (slice 2d.2g)."""
@@ -2481,7 +2503,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                 # expands and before a called workflow runs, so a skipped matrix job or caller reports its bare
                 # name, not the required one (the review of slice 2d.2g).
                 runs = sorted(((_report_run(f, j, branch, skipped=j["check"]["kind"] == "static",
-                                            blocked=blocked.get(f["path"], ())), f, j)
+                                            blocked=blocked.get(f["path"], ()), cache=routes_seen), f, j)
                                for f, j in matches), key=lambda item: ORDER.index(item[0]))
                 item = f"{subject}: required check {_q(context)}"
                 # A route through a file GitHub may not run never stands for the check (the second review of slice
@@ -2504,7 +2526,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                         if _reports(j, context) is None:
                             widest = j["check"]["kind"] in ("static", "computed")
                             unknown.append(("always" if j.get("doubt") else _report_run(
-                                f, j, branch, skipped=widest, blocked=blocked.get(f["path"], ())), f, j))
+                                f, j, branch, skipped=widest, blocked=blocked.get(f["path"], ()), cache=routes_seen), f, j))
                     def why(other: dict, other_job: dict) -> str:
                         return (f", in a workflow GitHub may not run ({maybe[other['path']]})," if other["path"] in maybe
                                 else ", under names that could not be written out or in a file GitHub may read "
@@ -2527,14 +2549,14 @@ def _check_rules(run: _Run, kind: str) -> None:
                     covering: dict = {}
                     for _, f, j in runs:
                         for event, kind in _event_routes(f, j, branch, skipped=j["check"]["kind"] == "static",
-                                                         blocked=blocked.get(f["path"], ())).items():
+                                                         blocked=blocked.get(f["path"], ()), cache=routes_seen).items():
                             if kind in FILTERED:
                                 covering.setdefault(_route_key(f, event, kind), (f, j, event))
                     if len(covering) > 1:
                         (f1, j1, e1), (f2, j2, e2) = list(covering.values())[:2]
                         if j1 is j2:
                             pair = (f"{_job_label(f1, j1)} reports it on only some pull requests, through {e1} and "
-                                    f"through {e2}, whose filters differ")
+                                    f"through {e2}, with filters the audit cannot show to be the same")
                         else:
                             pair = (f"{_job_label(f1, j1)} reports it on only some pull requests ({e1}), and "
                                     f"{_job_label(f2, j2)}{why(f2, j2)} may also report it, through a filter of its "
@@ -2573,7 +2595,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                     every = {r[1]["path"] for r in runs if r[0] == "always"}
                     unsure = [("always" if j.get("doubt") else _report_run(
                         f, j, branch, skipped=j["check"]["kind"] in ("static", "computed"),
-                        blocked=blocked.get(f["path"], ())), f, j)
+                        blocked=blocked.get(f["path"], ()), cache=routes_seen), f, j)
                         for f, j in reporting if _reports(j, context) is None]
                     others = [r for r in runs[1:] + unsure if r[0] != "never" and r[1]["path"] not in every]
                     if others:
@@ -2610,7 +2632,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                     # these events run on is in REVIEW_EVENTS' and DEFAULT_BRANCH_EVENTS' comments.
                     events = sorted(e for e, k in _event_routes(
                         file, job, branch, skipped=job["check"]["kind"] == "static",
-                        blocked=blocked.get(file["path"], ())).items() if k == how)
+                        blocked=blocked.get(file["path"], ()), cache=routes_seen).items() if k == how)
                     shown = _names(plain(e, 60) for e in events)
                     if how == "named":
                         run.cannot_tell(item, f"{lead}. {shown} {'starts' if len(events) == 1 else 'start'} that job on "
@@ -2671,7 +2693,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                 continue
             unrequired, unsure, foreign, shared, targets = [], 0, [], [], []
             hows = {(file["path"], job["id"]): _report_run(file, job, branch, pushes=False,
-                                                           blocked=blocked.get(file["path"], ()))
+                                                           blocked=blocked.get(file["path"], ()), cache=routes_seen)
                     for file, job in reporting}
             # A check name more than one job that may run on a pull request into the branch reports: GitHub
             # weighs one check run of a name (not verified), so which job's result holds a merge up is not

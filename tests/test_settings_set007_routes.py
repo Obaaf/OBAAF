@@ -128,10 +128,55 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result["state"], "cannot-tell")
         self.assertIn("r.yml#lint may also report it", result["message"])
 
+    def test_both_review_events_are_still_a_finding(self):
+        # The review of 2b.15: the two events were counted as two filters that might cover every pull request.
+        for on in ("  pull_request_review:\n  pull_request_review_comment:\n",
+                   "  pull_request_review:\n    types: [submitted]\n  pull_request_review_comment:\n"):
+            with self.subTest(on=on):
+                result = one(assess(requiring("lint"), {"r.yml": wf(on, job("lint"))}))
+                self.assertEqual((result["state"], result["severity"]), ("finding", "medium"), result["message"])
+                self.assertIn("only through pull_request_review, pull_request_review_comment, which GitHub runs when "
+                              "a review is submitted", result["message"])
+                self.assertIn("or a comment on the pull request's diff is created, edited or deleted",
+                              result["message"])
+
+    def test_a_review_route_in_two_files_counts_once(self):
+        files = {"a.yml": wf("  pull_request_review:\n", job("lint")),
+                 "b.yml": wf("  pull_request_review_comment:\n", job("x", "    name: lint\n"))}
+        self.assertEqual(answered(assess(requiring("lint"), files), "OBAAF-SET-007"), "finding medium")
+
     def test_beside_a_route_on_every_pull_request_nothing_is_said(self):
         # Holds before and after.
         found = assess(requiring("lint"), {"ci.yml": wf(PR + "  pull_request_review:\n", job("lint"))})
         self.assertEqual(set007(found), [])
+
+
+class EventsOnlyInIfTest(unittest.TestCase):
+    """The review of 2b.15: in a file callers may use, the checker adds to a job the events its `if:` names, for callers
+    in other repositories. A called job reports under its caller's name, so only the file's own events count."""
+
+    MATRIX = "    strategy:\n      matrix:\n        os: [a]\n"
+
+    def test_a_dispatch_only_matrix_job(self):
+        on = "  workflow_dispatch:\n  workflow_call:\n"
+        cond = "    if: github.event_name == 'pull_request_review' || github.event_name == 'workflow_dispatch'\n"
+        result = one(assess(requiring("lint (a)"), {"ci.yml": wf(on, job("lint", self.MATRIX + cond))}), "lint (a)")
+        self.assertEqual(result["state"], "cannot-tell", result["message"])
+        self.assertNotIn("pull_request_review", result["message"])
+
+    def test_a_calling_job(self):
+        called = "name: C\non:\n  workflow_call:\npermissions:\n  contents: read\njobs:\n" + job("t")
+        caller = ("  ci:\n    if: github.event_name == 'pull_request_review' || github.event_name == 'workflow_dispatch'\n"
+                  "    uses: ./.github/workflows/called.yml\n")
+        found = assess(requiring("ci / t"), {"called.yml": called,
+                                             "x.yml": wf("  workflow_dispatch:\n  workflow_call:\n", caller)})
+        self.assertEqual(answered(found, "OBAAF-SET-007"), "cannot-tell")
+
+    def test_a_named_event_in_if_does_not_hide_a_paths_finding(self):
+        on = PATHS + "  workflow_call:\n"
+        cond = "    if: github.event_name == 'pull_request' || github.event_name == 'deployment_status'\n"
+        found = assess(requiring("lint (a)"), {"ci.yml": wf(on, job("lint", self.MATRIX + cond))})
+        self.assertEqual(answered(found, "OBAAF-SET-007"), "finding medium")
 
 
 class SharedNameTest(unittest.TestCase):
@@ -159,8 +204,8 @@ class FilterPerEventTest(unittest.TestCase):
         on = PATHS + "  push:\n    paths-ignore: ['src/**']\n"
         jobs = (job("a", "    name: lint\n    if: github.event_name == 'pull_request'\n")
                 + job("b", "    name: lint\n    if: github.event_name == 'push'\n"))
-        for files in ({"ci.yml": wf(on, jobs)}, {"ci.yml": wf(on, job("lint"))}):
-            with self.subTest(jobs=sorted(files)):
+        for label, files in (("two jobs", {"ci.yml": wf(on, jobs)}), ("one job", {"ci.yml": wf(on, job("lint"))})):
+            with self.subTest(label):
                 result = one(assess(requiring("lint"), files))
                 self.assertEqual(result["state"], "cannot-tell")
                 self.assertIn("may cover every pull request between them", result["message"])
@@ -177,6 +222,15 @@ class FilterPerEventTest(unittest.TestCase):
         self.assertEqual(answered(assess(requiring("lint"), {"ci.yml": wf(on, job("lint"))}), "OBAAF-SET-007"),
                          "finding medium")
 
+    def test_the_same_filter_on_pull_request_and_pull_request_target(self):
+        # The review of 2b.15: the same paths, and the same activity types, leave the same pull requests out on both
+        # events; the answer said their filters differed.
+        for on in (PATHS + "  pull_request_target:\n    paths: ['src/**']\n",
+                   "  pull_request:\n    types: [labeled]\n  pull_request_target:\n    types: [labeled]\n"):
+            with self.subTest(on=on):
+                self.assertEqual(answered(assess(requiring("lint"), {"ci.yml": wf(on, job("lint"))}),
+                                          "OBAAF-SET-007"), "finding medium")
+
     def test_the_same_filter_in_two_files_leaves_the_same_pull_requests_out(self):
         files = {"a.yml": wf(PATHS, job("lint")), "b.yml": wf(PATHS, job("x", "    name: lint\n"))}
         result = one(assess(requiring("lint"), files))
@@ -189,13 +243,16 @@ class FilterPerEventTest(unittest.TestCase):
         self.assertEqual(one(assess(requiring("lint"), files))["state"], "cannot-tell")
 
     def test_a_filter_written_otherwise_is_never_taken_for_the_same(self):
-        # Holds before and after: one list in another order, or a value that is not text, may let other pull requests
-        # through.
-        for other in ("  pull_request:\n    paths: ['src/**', 'lib/**']\n", "  pull_request:\n    paths: [3]\n",
-                      "  pull_request:\n    paths: {a: b}\n"):
-            with self.subTest(other=other):
-                files = {"a.yml": wf("  pull_request:\n    paths: ['lib/**', 'src/**']\n", job("lint")),
-                         "b.yml": wf(other, job("lint"))}
+        # Holds before and after, but for `paths` and `paths-ignore` with no value: one list in another order, or a
+        # value that is not text, may let other pull requests through.
+        for first, other in (("  pull_request:\n    paths: ['lib/**', 'src/**']\n",
+                              "  pull_request:\n    paths: ['src/**', 'lib/**']\n"),
+                             ("  pull_request:\n    paths: [3]\n", "  pull_request:\n    paths: [3]\n"),
+                             ("  pull_request:\n    paths: {a: b}\n", "  pull_request:\n    paths: {a: b}\n"),
+                             # The review of 2b.15: written with no value, `paths` and `paths-ignore` were one key.
+                             ("  pull_request:\n    paths:\n", "  pull_request:\n    paths-ignore:\n")):
+            with self.subTest(first=first, other=other):
+                files = {"a.yml": wf(first, job("lint")), "b.yml": wf(other, job("x", "    name: lint\n"))}
                 self.assertEqual(one(assess(requiring("lint"), files))["state"], "cannot-tell")
 
     def test_the_same_activity_types_in_two_files(self):
