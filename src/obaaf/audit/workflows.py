@@ -448,7 +448,10 @@ def _file(path: str, text: str) -> dict:
         # GitHub refuses the whole file, so none of its jobs runs: reading the others as if they did would
         # count checks that never report.
         return {"path": path, "error": wf_mod.one_line(f"{refused}, and GitHub refuses such a file", 200),
-                "problems": [], "triggers": {}, "jobs": []}
+                "problems": [], "triggers": {}, "jobs": [],
+                # Read, and known to run nothing (flagship slice 2b.14: OBAAF-SET-007 does not weigh it as a file
+                # whose jobs may report a check).
+                "refused": True}
     triggers = {event: _filters(config) for event, config in workflow.triggers.items()}
     call_secrets = _call_secrets(workflow)
     problems = [wf_mod.one_line(p, 200) for p in workflow.problems]
