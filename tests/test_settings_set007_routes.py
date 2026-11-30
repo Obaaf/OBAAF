@@ -210,6 +210,41 @@ class OwnEventsTest(unittest.TestCase):
                 self.assertNotIn("pull_request_review", message)
 
 
+class NeverMessageTest(unittest.TestCase):
+    """The third review of 2b.15: the message must still name workflow_run when the checker has put its stand-in for a
+    workflow_run after trusted events in the job's events, and it named callers' events and, for a job whose `if:`
+    rules out every event, nothing at all (both before the slice too)."""
+
+    WR = "  workflow_run:\n    workflows: [CI]\n    types: [completed]\n"
+    TRUSTED = "    if: github.event.workflow_run.event == 'push'\n"
+    MATRIX = "    strategy:\n      matrix:\n        os: [a]\n"
+
+    def test_workflow_run_is_named(self):
+        for on, context, body, events in ((self.WR, "lint", self.TRUSTED, "workflow_run"),
+                                          (SCHEDULE + self.WR, "lint", self.TRUSTED, "schedule, workflow_run"),
+                                          (self.WR, "lint (a)", self.MATRIX + self.TRUSTED,
+                                           "workflow_run (after push, release, dispatch or schedule)")):
+            with self.subTest(on=on, context=context):
+                found = assess(requiring(context), {"n.yml": wf(on, job("lint", body))})
+                self.assertIn(f"started only by {events}, which never runs", one(found, context)["message"])
+
+    def test_a_callers_events_are_not_named(self):
+        called = wf(SCHEDULE + "  workflow_call:\n", job("t"))
+        caller = wf(PR, "  ci:\n    uses: ./.github/workflows/c.yml\n")
+        message = one(assess(requiring("t"), {"c.yml": called, "ci.yml": caller}), "t")["message"]
+        self.assertIn("started only by schedule, workflow_call, which never runs", message)
+
+    def test_a_job_whose_if_rules_out_every_event(self):
+        body = self.MATRIX + "    if: github.event_name == 'push'\n"
+        message = one(assess(requiring("lint (a)"), {"n.yml": wf(SCHEDULE, job("lint", body))}), "lint (a)")["message"]
+        self.assertIn("that job runs for none of its workflow's events (its `if:` rules each out), so never on the "
+                      "commit of a pull request", message)
+        # A plain job skipped by `if:` reports as passed on each event of its file, which the message names.
+        message = one(assess(requiring("lint"), {"n.yml": wf(SCHEDULE, job("lint", "    if: github.event_name == "
+                                                                              "'push'\n"))}))["message"]
+        self.assertIn("started only by schedule, which never runs", message)
+
+
 class SharedNameTest(unittest.TestCase):
     """Item 7 for OBAAF-SET-008: a job that may run on a pull request's commit and reports a name another job reports."""
 

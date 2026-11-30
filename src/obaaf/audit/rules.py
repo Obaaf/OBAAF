@@ -35,6 +35,7 @@ from obaaf.audit.github import plain, quoted
 from obaaf.audit.settings import BY_KEY, CLASSIC_TOP, CUSTOM_RULES
 from obaaf.audit.workflows import DEFAULT_BRANCH_EVENTS, HEAD_COMMIT_EVENTS, PULL_REQUEST_EVENTS, REVIEW_EVENTS
 from obaaf.audit.workflows import called_path, self_repository_call
+from obaaf.checker import workflow as wf_mod
 from obaaf.checker.workflow import COMMIT_SHA_RE, PRIVILEGED_UNTRUSTED_TRIGGERS, is_local_reference
 
 FORMAT = "obaaf-settings-findings/v0.1"
@@ -952,11 +953,23 @@ def _named_events(file: dict, job: dict, skipped: bool, blocked=frozenset()) -> 
     return sorted((events & file["triggers"].keys()) - NOT_NAMED_EVENTS)
 
 
-def _own_events(file: dict, job: dict) -> list:
-    """The events that start the job, sorted: those of its file that reach it, and its callers' in this repository.
-    An event only the job's `if:` names, which the checker adds for callers in other repositories, is left out (the
-    second review of slice 2b.15)."""
-    return sorted({e for e in job["triggers"] if e in file["triggers"]} | set(job["called_from"]))
+def _never_clause(file: dict, job: dict, skipped: bool, branch: str) -> str:
+    """What starts a job that never runs on a pull request's commit, for OBAAF-SET-007's message: the events of its
+    file that reach it, as `_event_routes` reads them (all of them for a job counted for every event of its file),
+    the checker's stand-in for a workflow_run after trusted events included. An event only the job's `if:` names,
+    which the checker adds for callers in other repositories, and its callers' events, under which it reports its
+    caller's name, are left out (the second and third reviews of slice 2b.15; before, the message could say
+    pull_request "never runs on the commit of a pull request", or name no event)."""
+    if skipped:
+        events = set(file["triggers"])
+    else:
+        events = {e for e in job["triggers"] if e in file["triggers"]
+                  or (e == wf_mod.TRUSTED_WORKFLOW_RUN and "workflow_run" in file["triggers"])}
+    if not events:
+        return (f"that job runs for none of its workflow's events (its `if:` rules each out), so never on the commit of "
+                f"a pull request into {_q(branch)}")
+    return f"that job is started only by {_names(sorted(events))}, which never runs on the commit of a pull request " \
+           f"into {_q(branch)}"
 
 
 def _report_run(file: dict, job: dict, branch: str, pushes: bool = True, skipped: bool = False,
@@ -2621,6 +2634,7 @@ def _check_rules(run: _Run, kind: str) -> None:
                                               "request is not known.")
                         continue
                 lead = f"{_q(branch)} requires the check {_q(context)}, which {_job_label(file, job)} reports"
+                skipped = job["check"]["kind"] == "static"
                 # Issue #209 item 4: a requirement that names no app is met by a check or commit status of that name
                 # from any app, which the audit does not read. Where a job of these files reports it on some pull
                 # requests (a paths filter, activity types), GitHub Actions is shown to be a source, and the finding
@@ -2644,7 +2658,6 @@ def _check_rules(run: _Run, kind: str) -> None:
                 elif how in ("named", "review"):
                     # Issue #209 item 7, from GitHub's page "Events that trigger workflows" (read 2026-11-30): what
                     # these events run on is in REVIEW_EVENTS' and DEFAULT_BRANCH_EVENTS' comments.
-                    skipped = job["check"]["kind"] == "static"
                     events = (_named_events(file, job, skipped, blocked.get(file["path"], ())) if how == "named" else
                               sorted(e for e, k in _event_routes(file, job, branch, skipped=skipped,
                                                                  blocked=blocked.get(file["path"], ()),
@@ -2687,21 +2700,18 @@ def _check_rules(run: _Run, kind: str) -> None:
                                           "pull request's branch. Whether that happens for every pull request "
                                           "is not something the audit reads.")
                 elif _api_reporters(run) == "no" and from_anyone:
-                    run.cannot_tell(item, f"{lead}, and that job is started only by {_names(_own_events(file, job))}, "
-                                          f"which never runs on the commit of a pull request into {_q(branch)}. No "
+                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch)}. No "
                                           "job's token may write checks or statuses, but the requirement does not say "
                                           "the check must come from GitHub Actions, so another app or a commit status "
                                           "may report it there; what other apps report is not read.")
                 elif _api_reporters(run) == "no":
                     run.finding(item, "medium",
-                                f"{lead}, and that job is started only by {_names(_own_events(file, job))}, which "
-                                f"never runs on the commit of a pull request into {_q(branch)}. No job's token "
+                                f"{lead}, and {_never_clause(file, job, skipped, branch)}. No job's token "
                                 "may write checks or statuses, so nothing else reports it there: the check "
                                 f"stays pending and the merge stays blocked.{source}")
                 else:
-                    run.cannot_tell(item, f"{lead}, and that job is started only by "
-                                          f"{_names(_own_events(file, job))}, which never runs on the commit of a "
-                                          f"pull request into {_q(branch)}. A job's token may write checks or "
+                    run.cannot_tell(item, f"{lead}, and {_never_clause(file, job, skipped, branch)}. A job's token "
+                                          "may write checks or "
                                           "statuses (or the default for it was not read), so a step could "
                                           "report it there; whether one does is not known.")
         else:
