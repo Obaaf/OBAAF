@@ -189,7 +189,8 @@ class FilterPerEventTest(unittest.TestCase):
         self.assertEqual(one(assess(requiring("lint"), files))["state"], "cannot-tell")
 
     def test_a_filter_written_otherwise_is_never_taken_for_the_same(self):
-        # One list in another order, or a value that is not text, may let other pull requests through.
+        # Holds before and after: one list in another order, or a value that is not text, may let other pull requests
+        # through.
         for other in ("  pull_request:\n    paths: ['src/**', 'lib/**']\n", "  pull_request:\n    paths: [3]\n",
                       "  pull_request:\n    paths: {a: b}\n"):
             with self.subTest(other=other):
