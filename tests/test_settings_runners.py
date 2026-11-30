@@ -102,7 +102,8 @@ class ReaderTest(unittest.TestCase):
         self.assertIn('"jit" (linux, ephemeral)', text)
         self.assertIn('"odd" (linux, not said whether ephemeral)', text)
         empty, _ = take(ADMIN, token=TOKEN)
-        self.assertIn("none is registered to the repository (runners of the organisation", report.to_text(empty))
+        self.assertIn("none is registered to the repository (runners of the organisation and larger runners are not "
+                      "in this list, and runners registered for one job may not be)", report.to_text(empty))
 
 
 class OlderSnapshotTest(unittest.TestCase):
@@ -159,7 +160,8 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         self.assertEqual((finding["state"], finding["severity"]), ("finding", "high"))
         self.assertIn("1 self-hosted runner is registered to the repository", finding["message"])
         self.assertIn('required only for "first_time_contributors"', finding["message"])
-        self.assertIn('not ephemeral, so able to keep what one job leaves for the next: "build-02"', finding["message"])
+        self.assertIn('not known to be ephemeral, so able to keep what one job leaves for the next: "build-02"',
+                      finding["message"])
 
     def test_only_ephemeral_runners_are_still_a_finding_and_say_so(self):
         finding, = of(assess_files(with_runners(ADMIN, runner("a", ephemeral=True), runner("b", ephemeral=True)),
@@ -188,7 +190,7 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         self.assertEqual(result["unread"], [])
         self.assertIn("none was registered to the repository when it was read", result["message"])
         self.assertIn("a runner of the organisation that a runner group lets this repository use", result["message"])
-        self.assertIn("a runner registered for a single job", result["message"])
+        self.assertIn("may not show a runner of the organisation", result["message"])
         # A repository of a user has no organisation, and so no runner of one.
         result, = of(assess_files(owned_by_user(ADMIN), QUIET), "OBAAF-SET-014")
         self.assertEqual(result["state"], "cannot-tell")
@@ -224,6 +226,61 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         self.assertEqual(status(assess_files(entries, QUIET), "OBAAF-SET-014"), "no-finding")
 
 
+class ReviewCasesTest(unittest.TestCase):
+    """Cases the review of slice 2b.10 found."""
+
+    def evaluate(self, snap, files=QUIET):
+        from obaaf.audit import rules, workflows
+        from test_settings_rules import tree
+        with TempDir() as tmp:
+            usage = workflows.read(tree(tmp, files))
+        return [r for r in rules.evaluate(snap, usage)["results"] if r["rule"] == "OBAAF-SET-014"]
+
+    def partly(self, *runners):
+        snap, _ = take(with_runners(ADMIN, *runners), token=TOKEN)
+        value = snap["settings"]["self_hosted_runners"]["value"]
+        snap["settings"]["self_hosted_runners"] = {
+            "status": "partial", "value": value, "needs": "x",
+            "problems": [{"key": "2", "what": "the second page", "reason_code": "forbidden", "reason": "refused"}]}
+        self.assertEqual(snapshot_mod.problems(snap), [])
+        return snap
+
+    def test_a_list_read_in_part_is_never_none(self):
+        snap = self.partly()
+        self.assertIn("no runner was read", report.to_text(snap))
+        self.assertNotIn("none is registered", report.to_text(snap))
+        result, = self.evaluate(snap)
+        self.assertEqual((result["state"], result["unread"]), ("cannot-tell", ["self_hosted_runners"]))
+        self.assertIn("was only partly read", result["message"])
+
+    def test_a_runner_a_list_read_in_part_names_is_there(self):
+        result, = self.evaluate(self.partly(runner("build-02")))
+        self.assertEqual((result["state"], result["severity"]), ("finding", "high"))
+        self.assertTrue(result["message"].endswith("The list of the repository's runners was read only in part."))
+
+    def test_nothing_is_reported_where_actions_is_turned_off(self):
+        def off(body):
+            body["enabled"] = False
+        entries = with_body(with_runners(ADMIN, runner("build-02")), f"{R}/actions/permissions", off)
+        for files in (QUIET, NAMED):
+            self.assertEqual(status(assess_files(entries, files), "OBAAF-SET-014"), "no-finding")
+        from obaaf.audit import rules
+        self.assertIn("actions_permissions", next(r for r in rules.RULES if r.id == "OBAAF-SET-014").reads)
+
+    def test_the_fix_does_not_say_moving_the_jobs_is_enough(self):
+        from obaaf.audit import rules
+        fix = next(r for r in rules.RULES if r.id == "OBAAF-SET-014").fix
+        self.assertIn("remove the self-hosted runners registered to the repository", fix)
+        self.assertIn("moving the jobs alone is not enough", fix)
+
+    def test_with_the_workflow_files_not_read_it_is_cannot_tell_a_stated_limit(self):
+        from obaaf.audit import rules, workflows
+        snap, _ = take(with_runners(ADMIN, runner("build-02")), token=TOKEN)
+        result, = [r for r in rules.evaluate(snap, workflows.not_read("not part of this test"))["results"]
+                   if r["rule"] == "OBAAF-SET-014"]
+        self.assertEqual(result["state"], "cannot-tell")
+
+
 class DriftTest(unittest.TestCase):
     def snap(self, *runners):
         return take(with_runners(ADMIN, *runners), token=TOKEN)[0]
@@ -248,11 +305,13 @@ class DriftTest(unittest.TestCase):
         self.assertEqual(unknown["outcomes"]["self_hosted_runners"], "differs")
 
     def test_two_entries_with_one_name_in_a_file_are_refused_even_if_one_is_ephemeral(self):
-        snap = self.snap(runner("a"))
-        snap["settings"]["self_hosted_runners"]["value"].append(
-            {"name": "a", "os": "linux", "ephemeral": True, "labels": []})
-        with self.assertRaises(drift.DriftError):
-            drift.compare(snap, self.snap(runner("a")))
+        twin = {"name": "a", "os": "linux", "ephemeral": True, "labels": []}
+        for first in (True, False):   # the ephemeral one first, then last (the review of slice 2b.10)
+            snap = self.snap(runner("a"))
+            listed = snap["settings"]["self_hosted_runners"]["value"]
+            listed.insert(0 if first else len(listed), dict(twin))
+            with self.assertRaises(drift.DriftError, msg=first):
+                drift.compare(snap, self.snap(runner("a")))
 
     def test_an_expected_snapshot_from_before_is_not_compared_when_the_list_is_read_now(self):
         before = self.snap(runner("build-02"))

@@ -272,8 +272,8 @@ def _describe(key: str, value, settings: dict, whole: bool = True) -> list[str]:
                 for p in value]
     if key == "self_hosted_runners":
         if not value:
-            return ["none is registered to the repository (runners of the organisation, larger runners and runners "
-                    "registered for one job are not in this list)"]
+            return ["none is registered to the repository (runners of the organisation and larger runners are not "
+                    "in this list, and runners registered for one job may not be)" if whole else "no runner was read"]
         kinds = {True: "ephemeral", False: "not ephemeral", None: "not said whether ephemeral"}
         return [f"{quoted(r['name'])} ({_token(r['os'], 20) if r['os'] else 'system not given'}, "
                 f"{kinds[r['ephemeral']]}): labels " + (_list([l["name"] for l in r["labels"]], 12) if r["labels"]

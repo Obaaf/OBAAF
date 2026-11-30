@@ -190,14 +190,17 @@ SETTINGS: tuple[Setting, ...] = (
     # page says it can be read without a token. Its answer is {"total_count", "runners": [...]}, each runner
     # with `id`, `name`, `os`, `status`, `busy`, `ephemeral`, `version` and `labels` ({"id", "name", "type"},
     # the type "read-only" for the labels GitHub gives and "custom" for the others). Runners registered to the
-    # organisation (which reach a repository through a runner group's policy), GitHub-hosted larger runners and
-    # runners registered just in time for one job are not in this list.
+    # organisation (which reach a repository through a runner group's policy) and GitHub-hosted larger runners
+    # are not in this list, and runners registered just in time for one job are in it only while they exist.
+    # On 2026-11-30 GitHub answered a workflow's own token 403, "Resource not accessible by integration", with
+    # X-Accepted-GitHub-Permissions "administration=read" (the live workflow on slice 2b.10's pull request).
     Setting("self_hosted_runners", "The repository's own self-hosted runners",
             '"Administration" repository permission (read)', False, ("/repos/{owner}/{repo}/actions/runners",),
             "whether a fork's pull request can name a self-hosted runner of the repository, and which of them "
             "are not ephemeral (names, systems and labels only)",
-            "GitHub shows this list only to an administrator of the repository. An administrator can see it in "
-            "the repository's settings, under Actions, Runners."),
+            "GitHub shows this list only to an administrator of the repository, or to an app with the "
+            "\"Administration\" permission. An administrator can see it in the repository's settings, under "
+            "Actions, Runners."),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
