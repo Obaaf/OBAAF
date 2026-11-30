@@ -375,6 +375,49 @@ class FirstReviewTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 20)
 
 
+class SecondReviewTest(unittest.TestCase):
+    """The second review's ways past `e5cc5e2`, each run in bash 5.2.21 (a second line `MARKER_X=1`, with the step's
+    environment giving `SAFE` such text where the case is an assignment bash does not run, as an earlier remote
+    action's `core.exportVariable` would). Each is fixed by class."""
+
+    SET, WRITE = 'SAFE="${TITLE//[^a-z]/}"', 'echo "SAFE=$SAFE" >> "$GITHUB_ENV"'
+
+    def test_an_index_that_sets_the_name(self):
+        # An index the reader cannot read to its end (`[${#X[0]}]`) hid the `:=` after it.
+        assert_kept(self, f'{self.SET}\n: "${{SAFE[${{#X[0]}}]:=$TITLE}}"\n{self.WRITE}')
+        env = f"TITLE: {TITLE}\nHEAD_REF: ${{{{ github.head_ref }}}}"
+        script = ': "${HEAD_REF[a[0]]:=$TITLE}"\necho "B=$HEAD_REF" >> "$GITHUB_ENV"'
+        self.assertEqual(severities(workflow(script, env=env)), ["high"])
+
+    def test_an_assignment_bash_does_not_run(self):
+        for script in (f"local {self.SET} || true\n{self.WRITE}",            # `local` outside a function fails
+                       f"case x in\nfi) {self.SET} ;;\nesac\n{self.WRITE}",  # the lexer pairs `fi)` with nothing
+                       f"cat <<EOF >/dev/null\nx\\\nEOF\n{self.SET}\nEOF\n{self.WRITE}",   # bash joins `x\` and `EOF`
+                       f"(({self.SET}); :)\n{self.WRITE}"):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_compound_commands_in_a_pipeline(self):
+        # Each side of a pipeline runs at the same time; bash wrote the two long lines in interleaved pieces.
+        q = "printf '{0}=%q\\n' \"$TITLE\" >> \"$GITHUB_ENV\""
+        for script in ("{ " + q.format("NOTES") + "; } | { :; " + q.format("COPY1") + "; }",
+                       "for i in 1; do " + q.format("NOTES") + "; done | for j in 1; do " + q.format("COPY1") + "; done",
+                       "if true; then " + q.format("NOTES") + "; fi | if true; then " + q.format("COPY1") + "; fi",
+                       "( " + q.format("NOTES") + " ) | ( " + q.format("COPY1") + " )",
+                       "git log -1 | cat\n" + q.format("NOTES")):
+            with self.subTest(script=script):
+                assert_kept(self, script)
+
+    def test_arithmetic_that_runs_the_text(self):
+        # `: $(( TITLE ))` evaluates `a[$(printf "MARKER_X=1\n" >> "$GITHUB_ENV")]` from the title.
+        line = 'echo "HAS_TITLE=${TITLE:+yes}" >> "$GITHUB_ENV"'
+        for other in (": $(( TITLE ))", "(( TITLE > 0 )) || true", '[[ "$TITLE" -eq 1 ]] || true', ': "${A:TITLE}"',
+                      ': "${A[TITLE]}"', "A[TITLE]=1", "N=$((N + 1))"):
+            with self.subTest(other=other):
+                assert_kept(self, f"{line}\n{other}")
+        self.assertEqual(severities(workflow(f"{line}\nN=$((1 + 1))")), [])
+
+
 def _bash():
     return shutil.which("bash")
 

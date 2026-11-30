@@ -1277,16 +1277,17 @@ rules:
       steers by. The text was fixed when the event started the run, before the delimiter was drawn, so no
       line of it ends the value. A fixed delimiter (`EOF`), or one drawn otherwise (`$RANDOM`, `date +%s`),
       is reported as before. Not a finding either (slice 2d.45): a line of 2d.41's kind, on its terms, whose
-      text the step makes into text with no line break whatever the outsider wrote, read only quoted, outside
-      a pipeline, in a script with no background job, process substitution or subshell: an expansion
+      text the step makes into text with no line break whatever the outsider wrote, read only quoted, in a
+      script with no pipeline, background job, process substitution, subshell or arithmetic that names a
+      variable: an expansion
       `${#X}`, `${X:+word}` or `${X+word}` with a literal word, or `${X//[^SET]}` or `${X//[!SET]/word}` where
       SET is only the classes `alnum`, `alpha`, `digit`, `lower`, `upper`, `xdigit`, `word` and `blank`,
       letter-to-letter and digit-to-digit ranges and the characters `_.,:@+=%`, space and `-` (first or
       last), and the word only letters, digits and `_.,:@+=/%-`; bash's builtin `printf` (in bash, not `sh`)
       with a literal format of one line ending `\n` whose directives are `%q`, which quotes its argument on
       one line, `%s` and `%%`, with no more arguments than directives; and a variable the script sets once,
-      at its top and before the line, by an assignment of its own whose value is literal text and such
-      expansions, that nothing else in the script names or sets and the step's `env` does not set.
+      at its top and before the line, by an assignment of its own (not `local`) whose value is literal text
+      and such expansions, that nothing else in the script names or sets and the step's `env` does not set.
     fix: >-
       Do not write the text to GITHUB_ENV or GITHUB_PATH. Give each later step that needs it the same
       expression in its own `env:` (`env: TITLE: ${{ github.event.pull_request.title }}`) and read it there

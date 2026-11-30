@@ -981,19 +981,20 @@ def _free_value(value: str) -> bool:
 
 
 # A subshell's `(` where a command begins (the lexer keeps no mark of it, so a command inside reads as one at the top of
-# the script; the review of 2d.45), read the widest way: also inside quotes, and `((` aside.
+# the script; the review of 2d.45), read the widest way: also inside quotes. It is searched for once `$((`, `((`, `$(`,
+# `<(` and `>(` are taken out of the text.
 _SUBSHELL_RE = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|elif|if|while|until|time)\b)[ \t]*\((?!\()", re.M)
 # What `_mentions` reads: a word that may be a name (after `-`, an option cluster whose tail may be one, `-vSAFE`), and
-# what after `${NAME` makes the expansion set NAME (`${NAME=...}`, `${NAME:=...}`, `${NAME[0]:=...}`).
+# what after `${NAME` may make the expansion set NAME (`${NAME=...}`, `${NAME:=...}`, any index: `${NAME[0]:=...}`).
 _NAME_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])-?[A-Za-z_][A-Za-z0-9_]*")
 _EXPANSION_HEAD_RE = re.compile(r"\$(\{)?([A-Za-z_][A-Za-z0-9_]*)")
-_SETS_AFTER_RE = re.compile(r"\s*(?:\[[^\]]*\])?\s*:?=")
+_SETS_AFTER_RE = re.compile(r"\s*(?:\[|:?=)")      # an index too: `${SAFE[${#X[0]}]:=...}` (the second review)
 
 
 def _mentions(text: str, names: frozenset, longest: int) -> collections.Counter:
     """How often each of `names` stands in `text` as a word bash may read as that name (flagship slice 2d.45): outside
-    an expansion that only reads it (`$NAME`, `${NAME}`, `${NAME:0:9}`, but not `${NAME=...}` or `${NAME:=...}`,
-    which set it), with an option cluster's tail counted (`-vNAME`) and lines bash joins joined. Linear in `text`:
+    an expansion that only reads it (`$NAME`, `${NAME}`, `${NAME:0:9}`, but not `${NAME=...}`, `${NAME:=...}` or
+    an index, `${NAME[...]...}`, which may set it), with an option cluster's tail counted (`-vNAME`) and lines bash joins joined. Linear in `text`:
     each word is looked up once, with at most `longest` characters of an option cluster's tails."""
     text = text.replace("\\\n", "")
 
@@ -1786,6 +1787,17 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     joined = script.replace("\\\n", "")
     arithmetic_commands = "((" in joined and _loud_arithmetic(re.sub(r"\$\(\(", "$( (", joined), numbers)
     herestring_arithmetic = "<<<" in script and _loud_arithmetic(joined, numbers)
+    # Flagship slice 2d.45, from its second review: what makes a line with a form of its own unread (`line_name`):
+    # a pipeline anywhere in the script, and arithmetic anywhere that names a variable (`$(( TITLE ))`, `(( ))`, an
+    # offset or an index, `[[ X -eq 1 ]]`, `A[X]=1`), which evaluates an outsider's text as code.
+    pipelines = any(info[0].piped or info[0].ended_by in ("|", "|&") for info in infos)
+    # A subshell, whose `(` and `)` the lexer does not keep (nor a `|` after its `)`; the second review).
+    subshell = bool(_SUBSHELL_RE.search(re.sub(r"\$?\(\(|\$\(|[<>]\(", " ", script.replace("\\\n", ""))))
+    arithmetic_anywhere = free_forms and (
+        arithmetic_commands or herestring_arithmetic or _loud_arithmetic(joined, numbers) or _loud_braces(joined)
+        or "[[" in joined and any(w.text in _ARITHMETIC_TESTS for info in infos for w in info[0].words)
+        or any((m := _ASSIGNMENT_RE.match(w.text)) and m.group(2) and not re.fullmatch(r"\[[0-9]*\]", m.group(2))
+               for info in infos for w in info[0].words if not w.redirect))
 
     def runs(command, parts) -> bool:
         return _runs_code(command, parts, numbers) or herestring_arithmetic and any(
@@ -1893,7 +1905,7 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         # Flagship slice 2d.45, from its review: an expansion that sets the name (`${HEAD_REF:=...}` in a redirection's
         # target, which `_command_parts` does not read for its defaults) stays a mention.
         spelled_line = "|".join(sorted(map(re.escape, single_line), key=len, reverse=True))
-        expansion_re = re.compile(r"\$(?:\{(?:" + spelled_line + r")(?![A-Za-z0-9_])(?!\s*(?:\[[^\]]*\])?\s*:?=)|(?:"
+        expansion_re = re.compile(r"\$(?:\{(?:" + spelled_line + r")(?![A-Za-z0-9_])(?!\s*(?:\[|:?=))|(?:"
                                   + spelled_line + r")(?![A-Za-z0-9_]))") if single_line else None
         for command, name, _p, _s, _o in infos:
             if name == "echo":
@@ -1928,16 +1940,21 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
     # name holds whatever the step was started with, which an earlier remote action can set.
     free_names: set = set()
     defined_at: dict = {}           # a free name: the index of the command that sets it
-    if free_forms and not opaque and not _SUBSHELL_RE.search(script.replace("\\\n", "")):
+    # A continued line in a script with a here-document: bash joins `x\` and the delimiter's line in the body, so the
+    # document goes on where the lexer ends it (the second review).
+    if free_forms and not opaque and not subshell and not (
+            re.search(r"<<(?!<)", script) and "\\\n" in script):
         defined: dict = {}          # a name: (its command's index, its word's index), or None where it is not free
         for k, (command, name, _p, _s, _o) in enumerate(infos):
             at = _command_name(command.words)[1]
             places = list(enumerate(command.words[:at]))
             if name in _DECLARERS:
+                # `local` sets nothing outside a function, where it fails (the second review); a function makes the
+                # script opaque, so a `local` here is at the top.
                 later = [(j, w) for j, w in enumerate(command.words) if j > at and not w.redirect]
                 # An option, or a word the checker cannot read that may be one (`declare "$o" SAFE=...`).
-                options = any(not _ASSIGNMENT_RE.match(w.text) and (w.computed or w.text.startswith(("-", "+")))
-                              for _j, w in later)
+                options = name == "local" or any(
+                    not _ASSIGNMENT_RE.match(w.text) and (w.computed or w.text.startswith(("-", "+"))) for _j, w in later)
                 places += [(j, w) for j, w in later if not (options or w.text.startswith(("-", "+")))]
                 for _j, word in later if options else ():
                     match = _ASSIGNMENT_RE.match(word.text)
@@ -1987,9 +2004,10 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
         """Whether free name `name`'s assignment has run, with nothing else between, when command `k` runs: it comes
         before `k`, at the top of the script (no `if`, loop, group or subshell round it), as a command of its own
         (not a prefix of another command's, which sets the name for that command only), and neither in a pipeline
-        nor in the background nor after `&&` or `||` (the review of 2d.45)."""
+        nor in the background nor after `&&` or `||` (the review of 2d.45), in a script whose openers and closers the
+        stack pass paired (a `case` pattern `fi)` empties the stack; the second review)."""
         place = defined_at.get(name)
-        if place is None or place >= k or ctx.get(place, (1, None))[0] != 0:
+        if place is None or place >= k or not balanced or ctx.get(place, (1, None))[0] != 0:
             return False
         command, command_name = infos[place][0], infos[place][1]
         before = infos[place - 1][0] if place else None
@@ -2065,13 +2083,15 @@ def _runner_file_writes(script: str, held: frozenset, every: bool = False, clean
             return None
         command = infos[k][0]
         words = [w for w in command.words if not w.redirect]
-        # Flagship slice 2d.45, from its review: where the line holds a form of its own, it is read only quoted (an
+        # Flagship slice 2d.45, from its reviews: where the line holds a form of its own, it is read only quoted (an
         # unquoted result is split and globbed against the files a pull request adds, whose names may hold a line
-        # feed), not in a pipeline, and in a script that runs nothing at the same time (bash writes a line longer
-        # than 4,096 bytes in pieces, between which a write running beside it may put its own).
-        free_ok = free_forms and not (any(w.unquoted for w in words) or command.piped
-                                      or command.ended_by in ("|", "|&", "&") or _BACKGROUND_RE.search(script)
-                                      or re.search(r"[<>]\(", script))
+        # feed), in a script with no pipeline, background job or process substitution, which runs nothing at the
+        # same time (bash writes a line longer than 4,096 bytes in pieces, between which a write running beside it
+        # may put its own; `{ ...; } | { ...; }` too), and with no arithmetic that names a variable (`: $(( TITLE ))`
+        # runs `a[$(...)]` from the text, which the line would no longer stand for).
+        free_ok = free_forms and not (any(w.unquoted for w in words) or pipelines or subshell
+                                      or _BACKGROUND_RE.search(script)
+                                      or re.search(r"[<>]\(", script) or arithmetic_anywhere)
         for part in pieces[1::2]:
             if free_ok and (part == _QUOTED_PIECE or _free_form(part)):
                 continue
