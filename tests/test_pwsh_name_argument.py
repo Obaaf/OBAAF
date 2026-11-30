@@ -295,6 +295,134 @@ class PowerShellWordsTest(Expect):
         ], PWSH_PLACES)
 
 
+class FirstReviewTest(Expect):
+    """What the first review of slice 2d.46 found, each a case: ways past the first version (the base was high), and
+    new findings it gave where the base gave none."""
+
+    def test_a_windows_virtual_environment_s_python(self):
+        self.expect([
+            (".venv\\Scripts\\python.exe -m openhands --headless", "hit"),
+            ("venv\\Scripts\\python.exe -m openhands --always-approve", "hit"),
+        ], PWSH_PLACES + CMD_PLACES)
+        self.expect([(".venv\\Scripts\\python.exe -m openhands $ARGS", "cannot")], PWSH_PLACES)
+        self.expect([(".venv\\Scripts\\python.exe -m openhands %ARGS%", "cannot")], CMD_PLACES)
+
+    def test_a_runner_or_an_interpreter_inside_a_group(self):
+        self.expect([
+            (f"Write-Host (docker run img claude {D})", "hit"),
+            (f"Write-Output \"r: $(docker run img claude {D})\"", "hit"),
+            (f"echo (wsl claude {D})", "hit"),
+            (f"python eval.py $(wsl claude {D})", "hit"),
+            (f"if (docker run img claude {D}) {{ echo ok }}", "hit"),
+            (f"while (wsl claude {D}) {{ break }}", "hit"),
+            (f"[void](wsl claude {D})", "hit"),
+            (f"[string](docker run img claude {D})", "hit"),
+            (f"Set-Content out.txt -Value (docker run img claude {D})", "hit"),
+            (f"Test-Path (wsl claude {D})", "hit"),
+            (f"return (wsl claude {D})", "hit"),
+            (f"function F {{ param($a) docker run img claude {D} }}", "hit"),
+            (f"$r = $(docker run img claude {D})", "hit"),
+            (f"$r = @(wsl claude {D})", "hit"),
+            (f"[scriptblock]::Create('wsl claude {D}')", "hit"),
+        ], PWSH_PLACES)
+
+    def test_start_process_given_another_program(self):
+        self.expect([
+            (f"Start-Process docker -ArgumentList 'run img claude {D}'", "hit"),
+            (f"Start-Process wsl 'claude {D}'", "hit"),
+            (f"Start-Process npx '@anthropic-ai/claude-code {D}'", "hit"),
+            (f"Start-Process cmd '/c claude {D}'", "hit"),
+            (f"Start-Process -FilePath \"cmd.exe\" -ArgumentList \"/c claude {D}\"", "hit"),
+            (f"Start-Process pwsh '-c claude {D}'", "hit"),
+            ("Start-Process python '-m openhands --headless'", "hit"),
+            ("Start-Process uvx 'openhands --headless'", "hit"),
+            (f"saps docker 'run img claude {D}'", "hit"),
+            (f"Start-Process python 'eval.py claude {D}'", "hit"),
+            ("Start-Process python -ArgumentList \"eval.py --agent openhands --headless\"", "none"),
+        ], PWSH_PLACES)
+
+    def test_other_assignments_and_pipeline_keywords(self):
+        self.expect([
+            (f"[string]$out = claude {D}", "hit"),
+            (f"$a, $b = claude {D}", "hit"),
+            (f"$x ??= claude {D}", "hit"),
+            (f"$x= claude {D}", "hit"),
+            (f"[string]$out = docker run img claude {D}", "hit"),
+            (f"return claude {D}", "hit"),
+            (f"function F {{ return claude {D} }}", "hit"),
+            (f"return wsl claude {D}", "hit"),
+            (f"exit (claude {D})", "hit"),
+            ("throw \"claude --dangerously-skip-permissions is refused here\"", "none"),
+        ], PWSH_PLACES)
+
+    def test_a_pipe_into_a_reader_of_code(self):
+        self.expect([
+            (f"echo 'claude {D}' | iex", "hit"),
+            (f"Write-Output 'claude {D}' | iex", "hit"),
+            (f"echo 'claude {D}' | pwsh -", "hit"),
+            (f"echo 'claude {D}' | powershell -", "hit"),
+            (f"echo 'claude {D}' | cmd", "hit"),
+            (f"echo 'claude {D}' | bash", "hit"),
+            (f"echo 'claude {D}' | wsl bash", "hit"),
+            ("echo 'echo hello' | bash; claude --version", "none"),
+            ("'echo hello' | bash; claude --version", "none"),
+            ("Write-Output 'uname -a' | wsl bash; claude --version", "none"),
+        ], PWSH_PLACES)
+
+    def test_cmd_for_f_and_start(self):
+        self.expect([
+            (f"for /f %%i in ('docker run img claude {D}') do echo %%i", "hit"),
+            (f"for /f %%i in ('wsl claude {D}') do echo %%i", "hit"),
+            ("for /f %%i in ('python -m openhands --headless') do echo %%i", "hit"),
+            (f"for /f \"usebackq\" %%i in (`docker run img claude {D}`) do echo %%i", "hit"),
+            (f"start cmd /c claude {D}", "hit"),
+            (f"start /b cmd /k claude {D}", "hit"),
+            (f"start powershell -Command claude {D}", "hit"),
+        ], CMD_PLACES)
+
+    def test_cmd_or_pwsh_given_the_rest_of_the_line(self):
+        self.expect([
+            (f"C:\\Windows\\System32\\cmd.exe /c claude {D}", "hit"),
+            (f"wsl pwsh -c claude {D}", "hit"),
+            (f"ssh winhost cmd /c claude {D}", "hit"),
+            (f"ssh winhost powershell -Command claude {D}", "hit"),
+            (f"docker run img pwsh -c claude {D}", "hit"),
+            (f"cross-env A=1 cmd /c claude {D}", "hit"),
+        ], PWSH_PLACES)
+        # The same in a bash step: PowerShell's `-Command` and cmd's `/c` run every word after them.
+        self.expect([
+            (f"pwsh -c claude {D}", "hit"),
+            (f"cmd /c claude {D}", "hit"),
+            ("pwsh -c python eval.py --agent openhands --headless", "none"),
+            (f"cmd /c echo claude {D}", "none"),
+        ], [(None, "ubuntu-latest")])
+
+    def test_a_command_word_the_checker_cannot_read_before_a_runner(self):
+        self.expect([
+            (f"& \"$env:ProgramFiles\\Docker\\docker.exe\" run img claude {D}", "hit"),
+            (f"& $env:DOCKER run img claude {D}", "hit"),
+            (f"$docker='docker'; & $docker run img claude {D}", "hit"),
+        ], PWSH_PLACES)
+        # Stated in D-172: an interpreter at a path the checker cannot read is "cannot tell", where the base was high
+        # too; the widest reading takes the backslashes out, and taking them for folders' separators instead made a
+        # path with a space in it (`C:\\Program Files\\...`) a program's name (the generated cases of `test_shell_lanes`).
+        self.expect([("& \"$env:pythonLocation\\python.exe\" -m openhands --headless", "cannot")], PWSH_PLACES)
+
+    def test_a_splat_with_a_scope(self):
+        self.expect([("claude -p hi @script:flags", "cannot"), ("claude -p hi @global:AgentArgs", "cannot")],
+                    PWSH_PLACES)
+
+    def test_a_message_given_to_a_cmdlet_is_no_command_line(self):
+        self.expect([
+            ("Invoke-RestMethod -Uri $u -Method Post -Body \"claude finished: $result\"", "none"),
+            ("irm $u -Method Post -Body \"claude finished: $result\"", "none"),
+            ("iwr $u -Body \"claude says $msg\"", "none"),
+            ("Send-MailMessage -Subject \"claude run $env:GITHUB_RUN_ID\"", "none"),
+            ("Set-Variable -Name r -Value \"claude finished: $result\"", "none"),
+            ("Write-Log \"claude exited with $LASTEXITCODE\"", "none"),
+        ], PWSH_PLACES)
+
+
 class TheWindowsPythonLauncherTest(Expect):
     """`py` is the Python launcher for Windows: its `-m` runs a module, as Python's own does (D-170)."""
 

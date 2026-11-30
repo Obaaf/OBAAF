@@ -1202,7 +1202,9 @@ def _command_path(text: str) -> bool:
 
 
 # The folders a package manager installs commands into, inside a repository or the home directory.
-_BIN_FOLDER_RE = re.compile(r"(^|/)(node_modules/\.bin|\.?venv/bin|vendor/bin|\.local/bin)/[^/]+\Z|^(/|~/|\$\{?HOME\b)")
+# A Windows virtual environment keeps its programs in `Scripts` (`.venv\\Scripts\\python.exe`, flagship slice 2d.46).
+_BIN_FOLDER_RE = re.compile(r"(^|/)(node_modules/\.bin|\.?venv/bin|\.?venv/[Ss]cripts|vendor/bin|\.local/bin)/[^/]+\Z"
+                            r"|^(/|~/|\$\{?HOME\b)")
 
 
 def _in_bin_folder(text: str) -> bool:
@@ -1672,6 +1674,13 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
             return False                # an awk program from a file: not read, as a repository script is not
         if t in options:
             code = rest[n + 1] if n + 1 < len(rest) else None
+            if _shell_language(family) and len(rest) > n + 2:
+                # PowerShell's `-Command` and cmd's `/c` run every word after them as one command line (`pwsh -c claude
+                # --yolo`, `cmd /c claude --yolo`; flagship slice 2d.46, from its review): joined, as the shell joins
+                # them, or as written where one of them is a word the checker cannot read.
+                after = rest[n + 1:]
+                joined = " ".join(x.shown if x.computed else x.text for x in after)
+                code = Word(text=joined, shown=joined, unquoted=any(x.computed for x in after))
             break
         if t.startswith("-") and not t.startswith("--") and len(t) > 2 and any(
                 len(o) == 2 and o[0] == "-" and t.endswith(o[1]) for o in options) and all(
@@ -1730,12 +1739,12 @@ def _interpreter(family: str, rest: list, ctx: _Context, command: Command) -> bo
         if at is not None:
             _read_program_args(_arguments(after[at + 1:]), ctx)
     # PowerShell or cmd code (`pwsh -Command "..."`, `cmd /c "..."`) is read as a step in that shell is (flagship slice
-    # 2d.46): the program where a command starts in the widest reading, and the commands word by word, so that
-    # `pwsh -Command "python eval.py --agent openhands --headless"` is no run of OpenHands.
+    # 2d.46): the widest reading as D-170 reads bash, and the commands word by word, so that `pwsh -Command "python
+    # eval.py --agent openhands --headless"` is no run of OpenHands.
     shell = _shell_language(family)
     for text in texts:
         probe = Reading()
-        _read_widest(text, ctx.programs, ctx.packages, ctx.flags, probe, anywhere=not shell)
+        _read_widest(text, ctx.programs, ctx.packages, ctx.flags, probe, anywhere=True, shell=shell, depth=ctx.depth)
         ctx.reading.merge(probe)
         # "Cannot tell" where the code names the tool and holds the start of a warned option it does not
         # complete; code given as a variable is not read at all.
@@ -1989,15 +1998,21 @@ def _strip_comment_line(line: str) -> str:
 
 
 def _read_widest(text: str, programs: list, packages: list, flags: list, reading: Reading,
-                  anywhere: bool = False) -> None:
+                  anywhere: bool = False, shell: bool = False, depth: int = 0) -> None:
     """The second reading: quotes, backslashes, brackets and commas taken out, cut where a shell starts a
-    command; a command that starts with the program has its words matched as known text."""
+    command; a command that starts with the program has its words matched as known text. `anywhere`: the
+    program anywhere in a command (code in another language). `shell`: with `anywhere`, PowerShell or cmd, where
+    the program found after a command's first word is read as D-170 reads it in bash (`_shell_widest`)."""
     plain = re.sub(r"[\[\],]", " ", re.sub(r"[\"'\\]", "", _strip_data(text).replace("$'", "'")))
+    code_pipe = shell and bool(_CODE_PIPE_RE.search(plain))
     for segment in command_segments(plain):
         words = segment.split()
         if not words:
             continue
         first = words[0]
+        if anywhere and shell:
+            _shell_widest(words, programs, packages, flags, reading, code_pipe, depth)
+            continue
         if anywhere:
             # Code in another language: the program anywhere in it (`system "claude ..."`, `%x(claude ...)`).
             at = next((n for n, w in enumerate(words) if _base(w) in programs or _is_package(w, packages)), None)
@@ -2009,6 +2024,52 @@ def _read_widest(text: str, programs: list, packages: list, flags: list, reading
         elif _base(first) in ("node", "nodejs", "bun", "deno") and len(words) > 1 and _names_package_path(
                 words[1], packages):
             _match_known(words[2:], flags, reading)
+
+
+# A pipe into a reader of code in PowerShell or cmd (`echo 'claude ...' | iex`, `| pwsh -`, `| cmd`, `| bash`): the
+# output of a data command before it may be code there.
+_CODE_PIPE_RE = re.compile(r"\|\s*(?:iex|invoke-expression|pwsh|powershell|cmd|bash|sh|wsl)(?:\.exe)?(?![\w-])", re.I)
+# Words a PowerShell or cmd command line is gathered past before its command's own word: the call and dot operators,
+# cmd's `call` and its `@`, and PowerShell's `return` and `exit`, which take a pipeline (`return claude ...`; bash's
+# reader has them on its data list).
+_SHELL_PREFIX = frozenset({"&", ".", "call", "@", "return", "exit"})
+# What writes its words to a pipe (`echo 'claude ...' | iex`).
+_SHELL_WRITERS = frozenset({"echo", "write-output", "write", "printf"})
+
+
+def _shell_widest(words: list, programs: list, packages: list, flags: list, reading: Reading,
+                  code_pipe: bool, depth: int = 0) -> None:
+    """The widest reading of one command of a PowerShell or cmd script (flagship slice 2d.46, #466). It catches what
+    the word readers do not place: the program inside a group or a subexpression, in `Start-Process`'s arguments, in
+    `for /f`'s command, after a pipeline keyword or a typed assignment. Before this slice it took the program anywhere
+    in the command, so `python eval.py --agent openhands --headless` was high. Now the command's words, quotes taken
+    out, are read by bash's reader of a command (`_read_command`), and only the warned options it finds are kept: a
+    runner reads the program among its arguments, a data command nothing, any other command only a warned option after
+    the name and never the name as an option's value (D-170). PowerShell's output commands and `throw`, whose words
+    are a message, read nothing, unless the script pipes into a reader of code (`| iex`, `| pwsh -`, `| bash`), where
+    what `echo` or `Write-Output` writes is read as a command."""
+    from obaaf.checker import agent_code
+    if depth > _MAX_DEPTH:
+        return                      # the word readers say "cannot tell" for nesting this deep
+    k = 0
+    while k < len(words) and words[k].casefold() in _SHELL_PREFIX:
+        k += 1
+    if k >= len(words):
+        return
+    head = _base(words[k])
+    if code_pipe and head in _SHELL_WRITERS:
+        k += 1                      # what it writes is read as a command line
+        if k >= len(words):
+            return
+        head = _base(words[k])
+    elif head in agent_code._PS_DATA_COMMANDS or head == "throw":
+        return
+    probe = Reading()
+    ctx = _Context(list(programs), list(packages), flags, {}, False, set(), probe, depth=depth + 1, loose=True)
+    _read_command(Command(words=[Word(text=w, shown=w) for w in words[k:]]), ctx,
+                  script_head=agent_code._script_file(words[k]) or head in agent_code._BASH_ONLY)
+    for hit in probe.hits.values():
+        reading.hit(*hit)
 
 
 def _shell_language(language: str) -> bool:
@@ -2069,11 +2130,11 @@ def read_script(text: str, programs: list, packages: list, flags: list, variable
                     out[word] = None
                 shown[fid] = out
             reading.unknown = shown
-    # In PowerShell and cmd the program counts only where a command starts, as in bash (flagship slice 2d.46, #466):
-    # their commands are read word by word by `agent_code.read_shell_lines`, which reads another command's arguments as
-    # bash's reader does since D-170. The widest reading took the program anywhere in a command there, so an
-    # evaluation script's `--agent openhands --headless` was high. Code in another language is still read so.
-    _read_widest(text, programs, packages, flags, reading, anywhere=not bash and not _shell_language(language))
+    # In PowerShell and cmd the program found after a command's first word is read as D-170 reads bash (flagship slice
+    # 2d.46, #466, `_shell_widest`): their commands are also read word by word by `agent_code.read_shell_lines`, which
+    # gives another command's words to bash's reader. The widest reading took the program anywhere in a command there,
+    # so an evaluation script's `--agent openhands --headless` was high. Code in another language is still read so.
+    _read_widest(text, programs, packages, flags, reading, anywhere=not bash, shell=_shell_language(language))
     if bash and not prose and not held and reading.hits:
         _unclosed_hits(text, programs, packages, flags, variables, mentioned, unread, written_files, loose, reading)
     if not bash and mentioned:

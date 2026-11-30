@@ -2144,7 +2144,7 @@ _CMD_VARIABLE_RE = re.compile(r"%[^%\s]+%|%[*~0-9]|%%\w|![^!\s]+!")
 # tell") once a command's words were read as bash's reader reads them; the advisory CI job "Runner premise: @ in a
 # PowerShell word" shows what PowerShell hands a program.
 _PS_VARIABLE_RE = re.compile(r"\$[\w{(:]")
-_PS_SPLAT_RE = re.compile(r"@\w+(?![\w/\\:@-])")
+_PS_SPLAT_RE = re.compile(r"@(?:\w+:)?\w+(?![\w/\\:@-])")      # a scope too: `@script:flags`, `@global:a`
 
 
 def _ps_words(line: str, family: str, stop: list | None = None) -> list:
@@ -2354,11 +2354,12 @@ def read_shell_lines(text: str, ctx: af._Context, family: str) -> None:
         literal = 0
         # Whether the command being gathered reads the output of the one before it (`Get-Content s.sh | bash`), as a
         # `Command`'s `piped` says for bash's reader (flagship slice 2d.46).
-        piped = False
+        piped, previous = False, []
         for w in words + [(";", "op")]:
             if w[1] == "op":
-                _shell_command(segment, ctx, family, aliases, mentioned, maybe, piped=piped)
-                piped = w[0] == "|"
+                _shell_command(segment, ctx, family, aliases, mentioned, maybe, piped=piped,
+                               before=previous if piped else None)
+                piped, previous = w[0] == "|", segment
                 head = [x for x in segment if x[0] != "@"]
                 if family == "cmd" and w[0] == "(" and (literal or head and head[0][0].lstrip("@").lower() != "if"):
                     literal += 1
@@ -2432,7 +2433,7 @@ def _used_names(raw: str, ps: bool) -> set:
 
 
 def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, mentioned: bool,
-                   maybe: set = frozenset(), piped: bool = False) -> None:
+                   maybe: set = frozenset(), piped: bool = False, before: list | None = None) -> None:
     ps = family == "pwsh"
     i = 0
     runner_target = False       # the program is a package runner's target (`npx @anthropic-ai/claude-code ...`)
@@ -2440,6 +2441,12 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
         i = 2                               # `$out = claude -p x`
     while i < len(words) and words[i][1] == "plain" and words[i][0].lower() in (("&", ".") if ps else ("@", "call")):
         i += 1
+    if ps and i + 1 < len(words) and words[i][1] == "plain" and words[i][0].lower() in ("return", "throw", "exit"):
+        # `return`, `throw` and `exit` take a pipeline, whose first word may be a command (`return claude -p x`; flagship
+        # slice 2d.46, from its review); a string after them is a value (`throw "claude failed"`).
+        i += 1
+        while i < len(words) and words[i][1] == "plain" and words[i][0] in ("&", "."):
+            i += 1
     while not ps and i < len(words) and words[i][0].lower() == "if":
         # `if [not] [/i] (exist X | defined X | errorlevel N | A==B | A op B) command`, any number of times
         # (`if a==a if b==b claude ...`; flagship slice 2d.27a, from its review)
@@ -2561,7 +2568,7 @@ def _shell_command(words: list, ctx: af._Context, family: str, aliases: dict, me
             # `Start-Process`, `iex` and `Invoke-Expression` have readings of their own above, which the lanes share
             # (2d.27a): `iex` runs one string as code and refuses more words, so `iex '& ' claude.exe --print x` runs
             # nothing (found by the generated cases of `test_shell_lanes`).
-            _other_command(words, i, ctx, family, mentioned, piped)
+            _other_command(words, i, ctx, family, mentioned, piped, before)
         return
     args = _command_args(rest, family)
     _ran(ctx, runs, args)
@@ -2606,7 +2613,8 @@ def _command_args(rest: list, family: str, quoted_shown: bool = False) -> list:
     return args
 
 
-def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned: bool, piped: bool) -> None:
+def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned: bool, piped: bool,
+                   before: list | None = None) -> None:
     """A PowerShell or cmd command whose own word names a command that is not the program (`python eval.py ...`,
     `docker run img claude ...`, `wsl claude ...`, `uvx openhands ...`): its words are read as bash's reader reads a
     command's (`agent_flags._read_command`, flagship slice 2d.46, #466), so that a runner the checker knows reads the
@@ -2620,7 +2628,12 @@ def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned
     if not ctx.flags:
         return
     raw, kind = words[i]
-    if family == "pwsh" and af._base(raw) in _PS_DATA_COMMANDS:
+    if family == "pwsh" and (af._base(raw) in _PS_DATA_COMMANDS or (
+            _PS_CMDLET_RE.fullmatch(raw) and af._base(raw) not in af._ARGUMENT_RUNNERS)):
+        # Also a cmdlet or function named as PowerShell names them, `Verb-Noun` (`Invoke-RestMethod -Body "claude
+        # finished: $result"`, `Send-MailMessage`, `Set-Variable`, `Write-Log`): its words are values given to its
+        # parameters, not a command line (found by the review). The widest reading still reads such a command as D-170
+        # reads bash, and `Start-Process`, `Invoke-Expression` and `Invoke-Command`'s blocks are read elsewhere.
         return
     if kind not in ("plain", "single", "double") or (family == "pwsh" and kind != "plain" and not (
             i > 0 and words[i - 1][0] in ("&", "."))):
@@ -2636,7 +2649,13 @@ def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned
     if ctx.depth > af._MAX_DEPTH:
         ctx.cannot_tell("nesting deeper than the checker reads: " + af._fact_text(" ".join(w[0] for w in words)))
         return
-    command = af.Command(words=head + _command_args(words[i + 1:], family, quoted_shown=True), piped=piped)
+    # What the command before a pipe writes, where it is known (`'echo hi' | bash`, `Write-Output 'uname -a' | wsl bash`):
+    # bash's reader reads a shell's or an interpreter's code from it, as from `echo` in bash (from the review).
+    literal = _literal_words(before, family) if piped and before else None
+    written = af.Command(words=[af.Word(text="echo", shown="echo")] + [af.Word(text=t, shown=t) for t in literal]) if (
+        literal is not None) else None
+    command = af.Command(words=head + _command_args(words[i + 1:], family, quoted_shown=True), piped=piped,
+                         before=written)
     # A context of its own, as `_read_shell_args` has: the reading is shared, the program list is copied (bash's reader
     # adds an alias's name to it), "cannot tell" follows whether the script names the tool, and the lanes' `runs` are
     # not given what bash's reader finds.
@@ -2652,8 +2671,30 @@ def _other_command(words: list, i: int, ctx: af._Context, family: str, mentioned
 _PS_DATA_COMMANDS = frozenset({
     "write-host", "write-output", "write", "write-error", "write-warning", "write-verbose", "write-debug",
     "write-information", "write-progress", "out-file", "out-host", "out-null", "out-string", "set-content",
-    "add-content", "get-content", "gc", "select-string", "sls", "get-command", "gcm", "get-help", "test-path",
-    "join-path", "split-path", "resolve-path", "throw"})
+    "add-content", "get-content", "gc", "select-string", "sls", "get-command", "gcm", "get-help", "test-path", "irm",
+    "iwr",
+    "join-path", "split-path", "resolve-path"})
+
+
+# A PowerShell cmdlet's or function's name, `Verb-Noun` (`Invoke-RestMethod`, `Write-Log`).
+_PS_CMDLET_RE = re.compile(r"[A-Za-z]+-[A-Za-z][A-Za-z0-9]*")
+
+
+def _literal_words(words: list, family: str) -> list | None:
+    """The words a PowerShell or cmd command writes to a pipe where the checker knows them: a string on its own
+    (`'echo hi'`, `"y"`), or `echo`, `Write-Output` or `write` given only literal words; None otherwise."""
+    words = [w for w in words if not (w[1] == "plain" and w[0] in ("&", ".", "@"))]
+    if family == "pwsh" and len(words) == 1 and words[0][1] in ("single", "double"):
+        return None if words[0][1] == "double" and _PS_VARIABLE_RE.search(words[0][0]) else [words[0][0]]
+    if not words or words[0][1] != "plain" or af._base(words[0][0]) not in ("echo", "write-output", "write"):
+        return None
+    out = []
+    for raw, kind in words[1:]:
+        made = _shell_words(raw, kind, family)
+        if kind not in ("plain", "single", "double") or len(made) != 1 or made[0].computed:
+            return None
+        out.append(made[0].text)
+    return out
 
 
 # Builtins of bash that bash's reader reads by their name (`eval`, `source`, `alias`, `trap`, `command`, `builtin`,
