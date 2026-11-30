@@ -47,6 +47,16 @@ class UnreadFilesTest(unittest.TestCase):
                 self.assertIn("1 workflow file could not be read (.github/workflows/broken.yml)", result["message"])
                 self.assertIn("so whether it reports on every pull request is not known", result["message"])
                 self.assertFalse([r for r in set007(found) if r["state"] == "finding"])
+                # A token in a file not read matters only where the route never runs on a pull request's commit:
+                # a readable job's token leaves a paths or types finding standing (the review of slice 2b.14).
+                self.assertEqual("or hold a token that may write checks" in result["message"], on == NEVER)
+
+    def test_a_file_github_refuses_runs_nothing_and_does_not_count(self):
+        # Read, and refused by GitHub (a job with no runs-on): it reports nothing (the review of slice 2b.14).
+        refused = "on: pull_request\njobs:\n  x:\n    steps:\n      - run: echo\n"
+        found = assess(requiring("test"), {"ci.yml": wf(PATHS, job("test")), "r.yml": refused})
+        self.assertEqual(answered(found, "OBAAF-SET-007", subject='required check "test"'), "finding medium")
+        self.assertTrue([r for r in set007(found) if r["subject"] == "workflow files that were not read"])
 
     def test_the_rule_still_says_the_file_was_not_read(self):
         found = assess(requiring("test"), {"ci.yml": wf(PATHS, job("test")), "broken.yml": UNREADABLE})
@@ -67,13 +77,22 @@ class UnreadFilesTest(unittest.TestCase):
         self.assertNotIn("could not be read", result["message"])
 
     def test_a_rival_is_still_named_first(self):
-        # Another job that reports the check on every pull request decides, as before; the unread file is not needed.
+        # A job that a dispatch starts may also report the check: it is named, as before, ahead of the unread file.
+        rival = wf("  workflow_dispatch:\n", "  x:\n    name: test\n    runs-on: ubuntu-latest\n    steps:\n"
+                                              "      - run: echo\n")
+        found = assess(requiring("test"), {"ci.yml": wf(PATHS, job("test")), "b.yml": rival,
+                                           "broken.yml": UNREADABLE})
+        result, = [r for r in set007(found) if r["subject"].endswith('required check "test"')]
+        self.assertEqual(result["state"], "cannot-tell")
+        self.assertIn(".github/workflows/b.yml#x may also report it", result["message"])
+        self.assertNotIn("could not be read", result["message"])
+
+    def test_a_job_that_reports_it_on_every_pull_request_needs_nothing_more(self):
         files = {"ci.yml": wf(PATHS, job("test")), "b.yml": wf(PR, "  x:\n    name: test\n    runs-on: ubuntu-latest\n"
                                                                   "    steps:\n      - run: echo\n"),
                  "broken.yml": UNREADABLE}
         found = assess(requiring("test"), files)
-        results = [r for r in set007(found) if r["subject"].endswith('required check "test"')]
-        self.assertEqual(results, [])     # the check reports on every pull request: no finding, no doubt
+        self.assertEqual([r for r in set007(found) if r["subject"].endswith('required check "test"')], [])
 
     def test_a_check_that_reports_everywhere_is_unaffected(self):
         found = assess(requiring("test"), {"ci.yml": wf(PR, job("test")), "broken.yml": UNREADABLE})
@@ -87,12 +106,24 @@ class AnyAppTest(unittest.TestCase):
                 "app, and no commit status, reports \"test\" on those pull requests; what other apps report is not read.")
 
     def test_the_finding_stands_and_says_what_it_rests_on(self):
-        for on in (PATHS, TYPES, NEVER):
+        # The job reports the check on some pull requests, so GitHub Actions is shown to be a source.
+        for on in (PATHS, TYPES):
             with self.subTest(on=on):
                 found = assess(required(("test", None)), {"ci.yml": wf(on, job("test"))})
                 self.assertEqual(answered(found, "OBAAF-SET-007"), "finding medium")
                 result, = [r for r in set007(found) if r["state"] == "finding"]
                 self.assertIn(self.SENTENCE, result["message"])
+
+    def test_a_job_that_never_runs_on_a_pull_requests_commit_is_cannot_tell(self):
+        # Nothing from GitHub Actions ever meets it there, so something else would have to: as OBAAF-SET-006 says for
+        # such a requirement (the review of slice 2b.14: the finding said "nothing else reports it" and then that it
+        # held only if nothing else did).
+        found = assess(required(("test", None)), {"ci.yml": wf(NEVER, job("test"))})
+        self.assertEqual(answered(found, "OBAAF-SET-007"), "cannot-tell")
+        result, = [r for r in set007(found) if r["subject"].endswith('required check "test"')]
+        self.assertIn("another app or a commit status may report it there", result["message"])
+        found = assess(required(("test", ACTIONS)), {"ci.yml": wf(NEVER, job("test"))})
+        self.assertEqual(answered(found, "OBAAF-SET-007"), "finding medium")
 
     def test_a_requirement_from_github_actions_says_nothing_more(self):
         for checks in ((("test", ACTIONS),), (("test", ACTIONS), ("test", None))):
