@@ -117,8 +117,8 @@ def problems(snapshot: object) -> list[str]:
             wrong = [key for key in ORGANISATION_ONLY if isinstance(settings.get(key), dict)
                      and settings[key].get("status") == "not_applicable"]
             if wrong:
-                return ["marked as not applicable, which these settings are only for a repository a user owns, and "
-                        "this repository is not known to be one: " + ", ".join(wrong)]
+                return ["marked as not applicable, though these settings are absent only for a repository a user "
+                        "owns, and this repository is not known to be one: " + ", ".join(wrong)]
     found = []
     for err in sorted(_validator().iter_errors(snapshot), key=lambda e: [str(p) for p in e.absolute_path]):
         where = "/".join(plain(p, 40) for p in err.absolute_path) or "(root)"
@@ -145,10 +145,17 @@ def groups_out_of_place(snapshot: dict) -> list[str]:
         return []
     repository = snapshot["settings"]["repository"]
     visibility = repository["value"].get("visibility") if repository.get("status") == "read" else None
+    named = {str(p.get("key")) for p in entry.get("problems") or [] if isinstance(p, dict)}
     out = []
     for group in entry.get("value") or []:
         name = quoted(group["name"], 60)
-        if "this_repository" in group and group["visibility"] != "selected":
+        if (group.get("runners") is None or ("this_repository" in group and group["this_repository"] is None)) \
+                and group["name"] not in named:
+            # The reader writes a null only beside a problem keyed by the group's name, and so marks the setting as
+            # read in part; without one, `--fail-on-unread` would pass a part not read (the second review).
+            out.append(f"settings/runner_groups/value: the group {name} holds a part as not read (null), and no "
+                       "problem names it")
+        elif "this_repository" in group and group["visibility"] != "selected":
             out.append(f"settings/runner_groups/value: the group {name} says whether it lists this repository, "
                        "which only a group whose visibility is selected does")
         elif group_reaches(group, visibility) is False:

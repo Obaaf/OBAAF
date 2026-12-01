@@ -3325,6 +3325,9 @@ def _reach_doubts(group: dict, visibility) -> list[str]:
         why.append(f"its visibility, {_q(kind, 30)}, is not a word GitHub's reference gives")
     if visibility == "public" and not isinstance(group.get("allows_public_repositories"), bool):
         why.append("GitHub did not say whether public repositories may use it")
+    elif visibility == "public" and kind == "private" and group.get("allows_public_repositories") is True:
+        why.append("it is limited to private repositories and also allows public ones, and which of the two wins is "
+                   "not said")
     if kind == "selected" and not isinstance(group.get("this_repository"), bool):
         why.append("its list of repositories was not read")
     if visibility not in ("public", "private"):

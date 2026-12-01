@@ -198,6 +198,7 @@ class ReachTest(unittest.TestCase):
             # Limited to private repositories with the public switch on: which wins is not said (the review).
             ({"visibility": "private", "allows_public_repositories": True}, "public", None),
             ({"visibility": "private", "allows_public_repositories": False}, "public", False),
+            ({"visibility": "private", "allows_public_repositories": None}, "public", None),   # the second review
             ({"visibility": "private", "allows_public_repositories": False}, "private", True),
             ({"visibility": "private", "allows_public_repositories": False}, "internal", None),
             ({"visibility": "all", "allows_public_repositories": False}, "internal", True),
@@ -266,6 +267,12 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         self.assertIn('"sel": its list of repositories was not read, it holds 1 self-hosted runner', message)
         self.assertIn('"unsaid": GitHub did not say whether public repositories may use it', message)
         self.assertIn('"odd": its visibility, "everyone", is not a word GitHub\'s reference gives', message)
+        both = with_groups(ADMIN, group(5, "priv", "private"), group(6, "quiet", "private", allows_public_repositories=...),
+                           runners={5: [runner("p")], 6: [runner("q")]})
+        result, = of(assess_files(both, QUIET), "OBAAF-SET-014")
+        self.assertIn('"priv": it is limited to private repositories and also allows public ones, and which of the two '
+                      'wins is not said, it holds 1 self-hosted runner', result["message"])
+        self.assertIn('"quiet": GitHub did not say whether public repositories may use it', result["message"])
         self.assertIn('"lost": its runners were not read', message)
         self.assertIn("\"The organisation's runner groups that may reach this repository\" was only partly read",
                       message)
@@ -373,9 +380,17 @@ class SnapshotTest(unittest.TestCase):
             change(snap["settings"]["runner_groups"]["value"][0])
             with self.subTest(group=snap["settings"]["runner_groups"]["value"][0]):
                 self.assertIn('the group "builders"', " ".join(snapshot_mod.problems(snap)))
-        snap = self.snap()
-        snap["settings"]["runner_groups"]["value"][0].update(visibility="selected", this_repository=None)
-        self.assertEqual(snapshot_mod.problems(snap), [])
+        # A part not read (null) needs a problem keyed by the group, as the reader writes it (the second review).
+        for part in ({"runners": None}, {"visibility": "selected", "this_repository": None}):
+            snap = self.snap()
+            snap["settings"]["runner_groups"]["value"][0].update(part)
+            with self.subTest(part=part):
+                self.assertIn("holds a part as not read (null), and no problem names it",
+                              " ".join(snapshot_mod.problems(snap)))
+                entry = snap["settings"]["runner_groups"]
+                entry.update(status="partial", needs=settings_mod.BY_KEY["runner_groups"].needs, problems=[
+                    {"key": "builders", "what": "x", "reason_code": "forbidden", "reason": "x"}])
+                self.assertEqual(snapshot_mod.problems(snap), [])
 
 
 class DriftTest(unittest.TestCase):
@@ -431,7 +446,9 @@ class NullWithoutAProblemTest(unittest.TestCase):
         # The review: a "read" entry whose group's runners are null in both files, with no problem, gave "NO DRIFT".
         snap = take(with_groups(ADMIN, group(7, "builders"), runners={7: [runner("farm-1")]}), token=TOKEN)[0]
         snap["settings"]["runner_groups"]["value"][0]["runners"] = None
-        self.assertEqual(snapshot_mod.problems(snap), [])
+        # Since the second review such a file is refused when it is read; drift, given one directly, still does not
+        # take the null for a value.
+        self.assertTrue(snapshot_mod.problems(snap))
         result = drift.compare(snap, copy.deepcopy(snap))
         # Neither side read the runners: the rest of the group is compared, and the runners are listed as not covered,
         # as for an environment both sides read in part.
