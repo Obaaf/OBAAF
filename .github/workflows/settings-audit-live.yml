@@ -88,8 +88,8 @@ jobs:
       # then be read, so a workflow file there that OBAAF cannot read turns this job red with no change
       # here; that is a real file OBAAF fails on, which is what this job exists to find, and the job is
       # not a required check. If the clone fails (the repository was made private or deleted), the
-      # settings are audited without the files, those twelve rules answer "cannot tell", and the report
-      # must say so.
+      # settings are audited without the files, eleven of those twelve rules answer "cannot tell"
+      # (OBAAF-SET-014 still runs, slice 2b.11), and the report must say so.
       - name: A public repository that has rulesets, with no token
         run: |
           code=0

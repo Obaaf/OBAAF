@@ -56,7 +56,9 @@
         "workflow_permissions": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/workflow_permissions"}}},
         "fork_pull_requests": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/fork_pull_requests"}}},
         "actions_policies": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/policy"}}}},
-        "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}}
+        "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}},
+        "self_hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner"}}}},
+        "hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/hosted_runner"}}}}
       }
     },
     "requests": {
@@ -270,6 +272,16 @@
         },
         "prevent_self_review": {"$ref": "#/$defs/flag_or_null"},
         "other_protection_rules": {"$ref": "#/$defs/names"},
+        "custom_protection_rules": {
+          "description": "The environment's custom deployment protection rules, each the GitHub App that runs it: a list (empty when there is none), or null when it could not be read. A snapshot taken before this field existed has none, which means not read.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["app", "app_id", "enabled"],
+            "properties": {"app": {"type": "string"}, "app_id": {"type": ["integer", "null"]}, "enabled": {"type": "boolean"}}
+          }
+        },
         "can_admins_bypass": {"$ref": "#/$defs/flag_or_null"}
       },
       "if": {"properties": {"deployment_branches": {"const": "selected"}}},
@@ -341,6 +353,36 @@
         }
       }
     },
+    "runner": {
+      "description": "A self-hosted runner registered to the repository (since flagship slice 2b.10). ephemeral is null where GitHub did not say.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "os", "ephemeral", "labels"],
+      "properties": {
+        "name": {"type": "string"},
+        "os": {"$ref": "#/$defs/text_or_null"},
+        "ephemeral": {"$ref": "#/$defs/flag_or_null"},
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {"name": {"type": "string"}, "type": {"$ref": "#/$defs/text_or_null"}}
+          }
+        }
+      }
+    },
+    "hosted_runner": {
+      "description": "A GitHub-hosted larger runner of the repository's organisation (since flagship slice 2d.47). platform is null where GitHub did not give it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "platform"],
+      "properties": {
+        "name": {"type": "string"},
+        "platform": {"$ref": "#/$defs/text_or_null"}
+      }
+    },
     "problem": {
       "type": "object",
       "additionalProperties": false,
@@ -354,7 +396,7 @@
       }
     },
     "reason_code": {
-      "enum": ["no_token", "unauthorized", "forbidden", "not_found", "rate_limited", "network", "server_error", "unexpected", "withheld", "depends"]
+      "enum": ["no_token", "unauthorized", "forbidden", "not_found", "rate_limited", "network", "server_error", "unexpected", "withheld", "depends", "not_recorded"]
     },
     "entry": {
       "type": "object",

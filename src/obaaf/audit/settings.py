@@ -52,6 +52,9 @@ REASONS = {
     "unexpected": "the answer did not have the shape GitHub documents",
     "withheld": "GitHub left it out of an answer it otherwise gave, or may have",
     "depends": "not requested, because something it depends on was not read",
+    # Only ever in a snapshot read back from a file: a setting added to this list after an earlier version of
+    # obaaf wrote the file (snapshot.ADDED_LATER), which that version did not read.
+    "not_recorded": "this snapshot was taken by a version of obaaf that did not read it",
 }
 OWNER_REPO = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}\Z")
 ROLE_ORDER = ("admin", "maintain", "push", "triage", "pull")
@@ -93,6 +96,20 @@ CLASSIC_CHECK_FIELDS = ("context", "app_id")
 CLASSIC_CHECKS = "required_status_checks.checks"
 # Every place ``other_fields`` may name.
 CLASSIC_PLACES = tuple(k or CLASSIC_TOP for k in CLASSIC_FIELDS) + (CLASSIC_CHECKS,)
+# An environment's custom deployment protection rules (flagship slice 2b.9b), each a GitHub App that must
+# approve a job that names the environment before the job runs. GitHub lists them on their own,
+# "GET /repos/{owner}/{repo}/environments/{environment_name}/deployment_protection_rules" (REST reference
+# "Deployment protection rules", API version 2026-03-10, read on 2026-11-26): "Gets all custom deployment
+# protection rules that are enabled for an environment. Anyone with read access to the repository can use
+# this endpoint", with the "Actions" repository permission (read), and "without authentication ... if only
+# public resources are requested". The answer is {"total_count", "custom_deployment_protection_rules": [{"id",
+# "node_id", "enabled", "app": {"id", "node_id", "slug", "integration_url"}}]}; the reference lists no paging.
+# The page on environments does not say whether such a rule also appears in an environment's
+# `protection_rules`, so both are read. Each environment of a snapshot this version writes has the field:
+# a list (empty when there is none), or null when it could not be read, with a problem keyed by the
+# environment's name. A snapshot an earlier version wrote has no such field, and that means "not read".
+CUSTOM_RULES = "custom_protection_rules"
+CUSTOM_RULES_KEY = "custom_deployment_protection_rules"
 
 
 @dataclass(frozen=True)
@@ -130,7 +147,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("environments", "Environments: reviewers and which branches may deploy",
             '"Actions" repository permission (read)', True,
             ("/repos/{owner}/{repo}/environments",
-             "/repos/{owner}/{repo}/environments/{name}/deployment-branch-policies"),
+             "/repos/{owner}/{repo}/environments/{name}/deployment-branch-policies",
+             "/repos/{owner}/{repo}/environments/{name}/deployment_protection_rules"),
             "whether a job on any branch can reach an environment's secrets"),
     Setting("environment_secrets", "Names of the secrets in each environment",
             '"Environments" repository permission (read)', False,
@@ -165,6 +183,41 @@ SETTINGS: tuple[Setting, ...] = (
             "write, maintain or admin access to the repository, by GitHub's reference", False,
             ("/repos/{owner}/{repo}/collaborators",),
             "whether a required approval can be given by anyone other than the author (counts only, no names)"),
+    # Added by flagship slice 2b.10 (#456 item 4). Read from GitHub's REST reference "REST API endpoints for
+    # self-hosted runners" (https://docs.github.com/en/rest/actions/self-hosted-runners, API version 2026-03-10,
+    # read on 2026-11-30): "List self-hosted runners for a repository" needs the "Administration" repository
+    # permission (read), and "Authenticated users must have admin access to the repository"; nothing on the
+    # page says it can be read without a token. Its answer is {"total_count", "runners": [...]}, each runner
+    # with `id`, `name`, `os`, `status`, `busy`, `ephemeral`, `version` and `labels` ({"id", "name", "type"},
+    # the type "read-only" for the labels GitHub gives and "custom" for the others). Runners registered to the
+    # organisation (which reach a repository through a runner group's policy) and GitHub-hosted larger runners
+    # are not in this list, and runners registered just in time for one job are in it only while they exist.
+    # On 2026-11-30 GitHub answered a workflow's own token 403, "Resource not accessible by integration", with
+    # X-Accepted-GitHub-Permissions "administration=read" (the live workflow on slice 2b.10's pull request).
+    Setting("self_hosted_runners", "The repository's own self-hosted runners",
+            '"Administration" repository permission (read)', False, ("/repos/{owner}/{repo}/actions/runners",),
+            "whether a fork's pull request can name a self-hosted runner of the repository, and which of them "
+            "are not ephemeral (names, systems and labels only)",
+            "GitHub shows this list only to an administrator of the repository, or to an app with the "
+            "\"Administration\" permission. An administrator can see it in the repository's settings, under "
+            "Actions, Runners."),
+    # Added by flagship slice 2d.47 (#470 item 1, the checker's half of #456 item 4). "List GitHub-hosted runners
+    # for an organization" (https://docs.github.com/en/rest/actions/hosted-runners). This session could not read
+    # that page (a web fetch of docs.github.com needs a permission no one is there to give); what is written here
+    # rests on two readings of it posted on issue #470 on 2026-11-30: the endpoint needs the organisation's
+    # "Administration" permission (read), there is no repository-level endpoint, and each runner has a `name` and a
+    # `runner_group_id` and no labels. The answer is taken to be {"total_count", "runners": [...]}, as GitHub's other
+    # runner lists are; an answer of another shape is recorded as not read, never as an empty list. Only the name
+    # and the platform are kept: the public IP addresses, sizes, status and activity are left out of a file meant
+    # to be committed, and no rule weighs them. Larger runners shared from an enterprise, if any, are not taken to
+    # be in this list.
+    Setting("hosted_runners", "The organisation's GitHub-hosted larger runners",
+            '"Administration" organization permission (read)', False, ("/orgs/{org}/actions/hosted-runners",),
+            "which runner labels name a GitHub-hosted larger runner, which takes each job on a new virtual machine "
+            "(names and platforms only)",
+            "GitHub shows this list only to an owner of the organisation, or to an app with the organisation's "
+            "\"Administration\" permission. An owner can see the larger runners in the organisation's settings, "
+            "under Actions, Runners."),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -574,9 +627,27 @@ class _Reader:
                     env["branch_policies"] = None
                     problems.append(_answer_problem(
                         env["name"], f"the branch and tag patterns of environment {quoted(env['name'])}", answer))
+            self.read_custom_rules(env, problems)
             value.append(env)
         value.sort(key=lambda e: e["name"])
         self.settings["environments"] = _partial(setting, value, problems) if problems else _read(value)
+
+    def read_custom_rules(self, env: dict, problems: list[dict]) -> None:
+        """One environment's custom deployment protection rules (:data:`CUSTOM_RULES`). An answer that fails,
+        or that does not have the documented shape, makes this part of the environment not read (null, with a
+        problem keyed by its name), never "none", and leaves the rest of what was read of it."""
+        what = f"the custom deployment protection rules of environment {quoted(env['name'])}"
+        answer = self.client.get_all(f"{self.base}/environments/{_segment(env['name'])}/deployment_protection_rules",
+                                     key=CUSTOM_RULES_KEY)
+        env[CUSTOM_RULES] = None
+        if not answer.ok:
+            problems.append(_answer_problem(env["name"], what, answer))
+            return
+        try:
+            env[CUSTOM_RULES] = _custom_rules(answer.data, what)
+        except Shape as exc:
+            problems.append(_problem(env["name"], what, "unexpected",
+                                     f"the answer did not have the shape GitHub documents: {plain(exc)}"))
 
     def read_environment_secrets(self) -> None:
         setting = BY_KEY["environment_secrets"]
@@ -741,6 +812,30 @@ class _Reader:
             counts[ROLE_NAMES[role]] += 1
         self.settings["collaborators"] = _read({"total": len(seen), "by_role": counts})
 
+    # -- 16. the repository's own self-hosted runners (flagship slice 2b.10)
+    def read_self_hosted_runners(self) -> None:
+        if self._skip_without_token("self_hosted_runners"):
+            return
+        answer = self.client.get_all(f"{self.base}/actions/runners", key="runners")
+        if not answer.ok:
+            self.settings["self_hosted_runners"] = _failed(BY_KEY["self_hosted_runners"], answer)
+            return
+        self.settings["self_hosted_runners"] = _read(_runners(answer.data))
+
+    # -- 17. the organisation's GitHub-hosted larger runners (flagship slice 2d.47)
+    def read_hosted_runners(self) -> None:
+        if self.repository["owner_type"] == "User":
+            self.settings["hosted_runners"] = _not_applicable("the repository belongs to a user, not an organisation")
+            return
+        if self._skip_without_token("hosted_runners"):
+            return
+        answer = self.client.get_all(f"/orgs/{_segment(self.repository['owner'])}/actions/hosted-runners",
+                                     key="runners")
+        if not answer.ok:
+            self.settings["hosted_runners"] = _failed(BY_KEY["hosted_runners"], answer)
+            return
+        self.settings["hosted_runners"] = _read(_hosted_runners(answer.data))
+
     # -- everything
     def run(self) -> None:
         self._guarded("repository", self.read_repository)
@@ -766,6 +861,47 @@ class _Reader:
         self._guarded("fork_pull_requests", self.read_fork_pull_requests)
         self._guarded("actions_policies", self.read_actions_policies)
         self._guarded("collaborators", self.read_collaborators)
+        self._guarded("self_hosted_runners", self.read_self_hosted_runners)
+        self._guarded("hosted_runners", self.read_hosted_runners)
+
+
+def _runners(items: list) -> list[dict]:
+    """The repository's self-hosted runners, by name. Kept: the name, the system, whether the runner is ephemeral
+    and its labels. Left out: the id, the status, whether it is busy and its version, which change from one read
+    to the next and which no rule weighs, so that a drift check is not about them. ``ephemeral`` is null where
+    GitHub did not give it: not known, which no rule reads as ephemeral. Two runners with one name are refused,
+    as two collaborators with one login are: one would hide the other."""
+    runners, seen = [], set()
+    for item in items:
+        item = _obj(item, "a self-hosted runner")
+        name = _text(item, "name", "a self-hosted runner")
+        if name in seen:
+            raise Shape("two self-hosted runners had the same name")
+        seen.add(name)
+        labels = []
+        for label in _array(item, "labels", "a self-hosted runner"):
+            label = _obj(label, "a runner's label")
+            labels.append({"name": _text(label, "name", "a runner's label"),
+                           "type": _text(label, "type", "a runner's label", optional=True)})
+        runners.append({"name": name, "os": _text(item, "os", "a self-hosted runner", optional=True),
+                        "ephemeral": _flag(item, "ephemeral", "a self-hosted runner", optional=True),
+                        "labels": sorted(labels, key=lambda l: (l["name"], l["type"] or ""))})
+    return sorted(runners, key=lambda r: r["name"])
+
+
+def _hosted_runners(items: list) -> list[dict]:
+    """The organisation's GitHub-hosted larger runners, by name: the name and the platform (null where GitHub did
+    not give it). A job names a larger runner by a label GitHub gives it, its name (the readings on #470), so two
+    with one name are refused: which of them a label names would not be known."""
+    runners, seen = [], set()
+    for item in items:
+        item = _obj(item, "a GitHub-hosted runner")
+        name = _text(item, "name", "a GitHub-hosted runner")
+        if name in seen:
+            raise Shape("two GitHub-hosted runners had the same name")
+        seen.add(name)
+        runners.append({"name": name, "platform": _text(item, "platform", "a GitHub-hosted runner", optional=True)})
+    return sorted(runners, key=lambda r: r["name"])
 
 
 def _status_checks(value) -> dict:
@@ -942,6 +1078,20 @@ def _environment(item: dict) -> dict:
             env["other_protection_rules"].append(kind)
     env["other_protection_rules"].sort()
     return env
+
+
+def _custom_rules(items: list, what: str) -> list[dict]:
+    """Each custom deployment protection rule as the app that runs it and whether it is enabled. GitHub's
+    reference says the list holds the enabled ones; a rule it marks as not enabled is kept as it came, and
+    the settings rules count only one marked enabled."""
+    rules = []
+    for item in items:
+        item = _obj(item, f"a rule in {what}")
+        app = _obj(item.get("app"), f"the app of a rule in {what}")
+        rules.append({"app": _text(app, "slug", f"the app of a rule in {what}"),
+                      "app_id": _number(app, "id", f"the app of a rule in {what}", optional=True),
+                      "enabled": _flag(item, "enabled", f"a rule in {what}")})
+    return sorted(rules, key=lambda r: (r["app"], r["app_id"] if r["app_id"] is not None else -1, r["enabled"]))
 
 
 def check_branches(branches) -> None:

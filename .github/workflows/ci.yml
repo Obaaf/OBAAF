@@ -32,7 +32,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 35, not 20 (run `oriole`, 2026-11-30): the suite took up to 1,184 s on Python 3.10, and the job was cancelled at
+    # 20 minutes after every test had passed (#471, #474, flagship `9d784d5`).
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +44,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The full history: a test checks that every listed release of the egress action
+          # is at or after egress_action_floor in detection.yaml.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -60,7 +65,39 @@ jobs:
           obaaf docs build --check
 
       - name: Check this repository's own workflows
-        run: obaaf check . --fail-on medium
+        run: obaaf check . --baseline .github/obaaf-baseline.json --fail-on medium
+
+  companion-scanner:
+    # The report-only scanner steps `obaaf init --with-scanner` writes (plan slice 3.3b, #333 item 1):
+    # in a disposable Git repository it writes the workflow with all three scanners, runs one generated
+    # step's script as written against its pinned image, and checks the step's exit status, a finding
+    # the fixture should give, the workflow-command markers around the scanner's output, and that the
+    # step wrote nothing to standard error, which would reach the runner outside those markers (#340).
+    name: Generated scanner step (${{ matrix.scanner }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Advisory: it depends on ghcr.io and Docker Hub, and is not a required check of main, so its failure
+    # is reported and does not fail the run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        scanner: [zizmor, actionlint, poutine]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install OBAAF
+        run: python -m pip install --constraint actions/setup-obaaf/constraints.txt -e .
+      - name: Check the generated step against its pinned image
+        env:
+          SCANNER: ${{ matrix.scanner }}
+        run: python scripts/check_companion_scanner.py "$SCANNER"
 
   package:
     runs-on: ubuntu-latest
@@ -81,10 +118,19 @@ jobs:
       - name: Build and smoke-test the wheel
         run: |
           python -m pip install --constraint actions/setup-obaaf/constraints.txt setuptools
-          python -m pip wheel --no-deps --no-build-isolation --wheel-dir wheelhouse .
+          python -c 'from setuptools.build_meta import build_sdist; build_sdist("dist")'
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir wheelhouse dist/obaaf-*.tar.gz
           python -m venv "$RUNNER_TEMP/clean"
           "$RUNNER_TEMP/clean/bin/python" -m pip install --constraint actions/setup-obaaf/constraints.txt wheelhouse/obaaf-*.whl
           cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/clean/bin/obaaf" templates install --dest studio --obaaf-repo Obaaf/OBAAF --obaaf-sha "$GITHUB_SHA"
+          for workflow in "$GITHUB_WORKSPACE"/templates/github-actions/workflows/*.yml; do
+            test -s "studio/.github/workflows/$(basename "$workflow")"
+          done
+          test -s studio/.github/obaaf.yml
+          test -s studio/.github/obaaf-policy.yaml
+          test -s studio/obaaf-sources.yaml
+          test -x studio/.github/obaaf/agent.sh
           "$RUNNER_TEMP/clean/bin/obaaf" catalog
           "$RUNNER_TEMP/clean/bin/obaaf" assess form --output form.html
           "$RUNNER_TEMP/clean/bin/obaaf" check "$GITHUB_WORKSPACE/tests/fixtures/workflows/risky/pwn-request.yml" --fail-on never
@@ -125,6 +171,9 @@ jobs:
     # constraints.txt (D-011).
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Advisory: a maintainer chose on 2026-11-13 not to make this a required check of
+    # main, so its failure is reported and does not fail the run (OBAAF-SET-008).
+    continue-on-error: true
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,6 +204,84 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  zizmor-parity:
+    # The parity test of plan slice 2d.3b (F-19): on the rules OBAAF shares with zizmor, OBAAF must
+    # report what a pinned zizmor reports on the same workflows, or tests/parity/zizmor.yaml must say
+    # why it does not. It runs zizmor on OBAAF's risky workflows and on zizmor's own test workflows,
+    # checks that what zizmor reports is what tests/parity/zizmor-cases.json records, and compares.
+    name: Parity with zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Advisory: it depends on PyPI and github.com, and is not a required check of main, so its failure
+    # is reported and does not fail the run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # zizmor's test workflows at the commit tests/parity/zizmor.yaml names (its release v1.32.0).
+      # They are read by zizmor and OBAAF, and nothing in them is run.
+      - name: Check out zizmor's test workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zizmorcore/zizmor
+          ref: 21bd300700d43d9ba04b0c1fce72a89391ac80b4
+          path: third-party/zizmor
+          persist-credentials: false
+          sparse-checkout: crates/zizmor/tests/integration/test-data
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install OBAAF
+        run: python -m pip install --constraint actions/setup-obaaf/constraints.txt -e .
+
+      # tests/parity/zizmor-requirements.txt must hold PyPI's SHA-256 for every file of the pinned
+      # zizmor. When it does not, the file it should be is printed on one line (LOCK) for a reviewer to
+      # check and commit.
+      - name: Check the zizmor pin against PyPI
+        id: lock
+        run: python scripts/zizmor_parity.py lock --check
+
+      - name: Print the expected zizmor pin
+        if: failure() && steps.lock.outcome == 'failure'
+        run: python scripts/zizmor_parity.py lock --print
+
+      - name: Install the pinned zizmor
+        # Run when only the pin check failed: pip checks every file against the pin anyway.
+        if: ${{ !cancelled() && steps.lock.outcome != 'skipped' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/zizmor"
+          "$RUNNER_TEMP/zizmor/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps \
+            --requirement tests/parity/zizmor-requirements.txt
+
+      - name: Run zizmor on each set
+        if: ${{ !cancelled() && steps.lock.outcome != 'skipped' }}
+        run: |
+          python scripts/zizmor_parity.py run --zizmor "$RUNNER_TEMP/zizmor/bin/zizmor" --out "$RUNNER_TEMP/parity" \
+            --root zizmor-tests=third-party/zizmor/crates/zizmor/tests/integration/test-data
+
+      - name: Compare OBAAF with zizmor
+        if: ${{ !cancelled() && steps.lock.outcome != 'skipped' }}
+        run: |
+          python scripts/zizmor_parity.py ci \
+            --zizmor risky="$RUNNER_TEMP/parity/risky.json" \
+            --zizmor zizmor-tests="$RUNNER_TEMP/parity/zizmor-tests.json" \
+            --root zizmor-tests=third-party/zizmor/crates/zizmor/tests/integration/test-data
+
+      - name: Keep zizmor's output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zizmor-parity
+          path: ${{ runner.temp }}/parity/
+          if-no-files-found: warn
+          retention-days: 7
+
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -176,3 +303,685 @@ jobs:
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$(go env GOPATH)/bin/actionlint" -ignore 'cache-mode' .github/workflows/*.yml templates/github-actions/workflows/*.yml
+
+  send-us-the-result:
+    # docs/send-us-the-result.md is what people asked to try OBAAF run on their own machines. This runs
+    # its bash blocks as written, with the runner's own python3 as theirs would be, on a checkout of this
+    # repository: the install from the pinned commit (which needs github.com and PyPI), the check, the
+    # audit with no token, and the result file; then it checks the file holds counts only.
+    name: The send-us-the-result page, as written (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # Advisory: it depends on github.com and PyPI, and is not a required check of main, so its failure
+    # is reported and does not fail the run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    env:
+      PAGE: docs/send-us-the-result.md
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A Python the page says to use when the runner's own python3 is too new for the lock. It is not
+      # put on the PATH, so the first try below uses the runner's own python3.
+      - name: Set up Python 3.14 beside the runner's own
+        id: py
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          update-environment: false
+
+      - name: Step 1, install, with the runner's own python3
+        run: |
+          test "$(python3 scripts/page_blocks.py "$PAGE" --count)" = 6
+          python3 --version
+          python3 scripts/page_blocks.py "$PAGE" 1 > "$RUNNER_TEMP/install.sh"
+          if time bash "$RUNNER_TEMP/install.sh" 2> "$RUNNER_TEMP/install.err"; then
+            touch "$RUNNER_TEMP/installed"
+          else
+            cat "$RUNNER_TEMP/install.err"
+            # Allowed only where the page says the block stops: a python3 newer than 3.14, with its message.
+            python3 -c 'import sys; assert sys.version_info[:2] > (3, 14), "the install failed on a Python the page says works"'
+            grep -q 'use Python 3.10 to 3.14 (see step 1)' "$RUNNER_TEMP/install.err"
+            test ! -e "$HOME/obaaf-try"
+          fi
+
+      - name: Step 1 again with OBAAF_PYTHON, as the page says for a newer python3
+        env:
+          SETUP_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: |
+          if [ -e "$RUNNER_TEMP/installed" ]; then echo "installed with the runner's own python3"; exit 0; fi
+          "$SETUP_PYTHON" --version
+          time OBAAF_PYTHON="$SETUP_PYTHON" bash "$RUNNER_TEMP/install.sh"
+
+      - name: Steps 2 to 5, with no token, in this checkout
+        run: |
+          for n in 2 3 4 5; do python3 scripts/page_blocks.py "$PAGE" "$n"; done > "$RUNNER_TEMP/run.sh"
+          cat "$RUNNER_TEMP/run.sh"
+          time bash "$RUNNER_TEMP/run.sh"
+
+      - name: The result file holds counts only
+        run: |
+          "$HOME/obaaf-try/venv/bin/python" - <<'PY'
+          import json, os
+          from obaaf.result import FORMAT, check_sendable
+          path = os.path.expanduser("~/obaaf-try/obaaf-result.json")
+          text = open(path, encoding="ascii").read()
+          data = json.loads(text)
+          check_sendable(data)
+          assert data["format"] == FORMAT, data["format"]
+          assert data["check"]["exit"] == 0, data["check"]["exit"]
+          assert data["check"]["files"]["checked"] >= 7, data["check"]["files"]
+          assert data["audit"] is not None and data["audit"]["token"]["used"] is False, data["audit"]
+          for word in ("Obaaf", "obaaf.yml", ".github", "@", "runner"):
+              assert word not in text, word
+          print(f"{path}: {len(text)} bytes, check {data['check']['seconds']} s, exit {data['check']['exit']}")
+          PY
+
+      - name: Step 8, clean up
+        run: |
+          python3 scripts/page_blocks.py "$PAGE" 6 > "$RUNNER_TEMP/clean.sh"
+          bash -c '. "$HOME/obaaf-try/venv/bin/activate" && . "$RUNNER_TEMP/clean.sh"'
+          test ! -e "$HOME/obaaf-try"
+
+  github-env-premise:
+    # What OBAAF-GHA-016 assumes of the runner (plan slice 2d.13, F-278). A step's write to GITHUB_ENV
+    # reaches every later step of the job, so a PATH written there decides which `obaaf` a later check
+    # runs, and SHELLOPTS=noexec makes bash read a later step's script and run none of it: the step
+    # succeeds. This job shows both on a GitHub-hosted runner. It checks nothing out, holds no secret
+    # and writes only under the runner's temporary folder.
+    name: "Runner premise: what GITHUB_ENV sets for later steps (OBAAF-GHA-016)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    steps:
+      - name: Put a stand-in obaaf first on the PATH through GITHUB_ENV
+        run: |
+          mkdir -p "$RUNNER_TEMP/premise/bin"
+          cat > "$RUNNER_TEMP/premise/bin/obaaf" <<'SH'
+          #!/bin/sh
+          touch "$RUNNER_TEMP/premise/stand-in-ran"
+          SH
+          chmod +x "$RUNNER_TEMP/premise/bin/obaaf"
+          echo "PATH=$RUNNER_TEMP/premise/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: A check as a release job writes it (the stand-in runs)
+        run: obaaf verify release --policy .github/obaaf-policy.yaml --artifacts dist
+
+      - name: Turn on noexec through GITHUB_ENV
+        run: echo "SHELLOPTS=noexec" >> "$GITHUB_ENV"
+
+      - name: A step that fails if bash runs any of it
+        run: |
+          touch "$RUNNER_TEMP/premise/noexec-step-ran"
+          exit 1
+
+      # Run whatever happened before, so a step that failed (the stand-in not found, or bash running the
+      # step that ends with exit 1) is reported here and fails the job, never skipped.
+      - name: Judge what the two steps did
+        if: always()
+        shell: /usr/bin/python3 -I -S {0}
+        run: |
+          import os, subprocess
+          tmp = os.environ["RUNNER_TEMP"]
+          bash = subprocess.run(["/usr/bin/bash", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), "|", bash)
+          print("PATH starts with:", os.environ["PATH"].split(":")[0])
+          print("SHELLOPTS:", os.environ.get("SHELLOPTS"))
+          ran = os.path.exists(os.path.join(tmp, "premise", "stand-in-ran"))
+          skipped = not os.path.exists(os.path.join(tmp, "premise", "noexec-step-ran"))
+          print("the check's step ran the stand-in obaaf:", ran)
+          print("the step that ends with exit 1 succeeded without running:", skipped)
+          assert os.environ["PATH"].startswith(os.path.join(tmp, "premise", "bin") + ":")
+          assert os.environ.get("SHELLOPTS") == "noexec"
+          assert ran and skipped
+
+  env-context-case-premise:
+    # What slice 2d.19 (#382) must know before the checker folds `env` names: on a GitHub-hosted runner,
+    # does `${{ env.NAME }}` in a step's `run` find a value set under another letter case, and which value
+    # does it give when the job's `env` and the step's own `env` set one name in two cases? The process
+    # environment is printed beside it. It checks nothing out, holds no secret and writes nothing. Plan
+    # slice 2d.19a (#387). Each system's answer is asserted as these runs showed it: Linux on ubuntu24
+    # 20261122.23.1 (run 45856719413), Windows on win25-vs2026 20261116.315.1 (run 45857766790) and macOS
+    # on macos26 20261123.0526.1 (run 45859375180, the first to show macOS and the first run of the
+    # asserting script on all three); run 45861795094 showed the rows for `ENV.` and `env['...']` too, on
+    # ubuntu-24.04, win25-vs2026 20261123.321.1 and macos26 20261117.0516.1:
+    # - Linux and macOS: the context is case-sensitive. Both spellings keep their own value, in the
+    #   context and in the process; a spelling nobody set is empty; `env['name']` reads as `env.name`
+    #   does, letter case included. `ENV.` reads the `env` context (probed only with a name set in the case it is read in).
+    # - Windows: it is not. The step's `premise_two_cases` replaces the job's `PREMISE_TWO_CASES`, the
+    #   one variable keeps the job's spelling, and every spelling gives the step's value.
+    # On every system the step's own value of one name wins over the job's. Not probed here: a name in
+    # the workflow's own `env` (it would reach every job of this file), and self-hosted runners. Only
+    # the Linux release is pinned; macOS and Windows images follow `-latest`, and a change on a new image
+    # turns that leg red (the run stays green, as for the job above), which is how it would be seen.
+    name: "Runner premise: letter case in the env context (2d.19, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    env:
+      PREMISE_TWO_CASES: from-job
+      PREMISE_JOB_ONLY: job-only
+      PREMISE_SAME: same-from-job
+    steps:
+      - name: Read the env context in other letter cases
+        env:
+          premise_two_cases: from-step
+          PREMISE_SAME: same-from-step
+          PREMISE_SEEN_IN_STEP_ENV: ${{ env.premise_job_only }}
+        shell: pwsh
+        run: |
+          # A list of objects, not a hashtable: PowerShell's hashtables fold the case of their keys.
+          # `sensitive` is what Linux and macOS give, `folded` what Windows gives. The three rows that read
+          # `ENV.` and `env['...']` were added after the first runs; run 45861795094 shows them on all three.
+          $seen = @(
+            [pscustomobject]@{ read = 'env.PREMISE_TWO_CASES'; got = '${{ env.PREMISE_TWO_CASES }}'; sensitive = 'from-job'; folded = 'from-step' }
+            [pscustomobject]@{ read = 'env.premise_two_cases'; got = '${{ env.premise_two_cases }}'; sensitive = 'from-step'; folded = 'from-step' }
+            [pscustomobject]@{ read = 'env.Premise_Two_Cases'; got = '${{ env.Premise_Two_Cases }}'; sensitive = ''; folded = 'from-step' }
+            [pscustomobject]@{ read = "env['premise_two_cases']"; got = '${{ env['premise_two_cases'] }}'; sensitive = 'from-step'; folded = 'from-step' }
+            [pscustomobject]@{ read = 'env.premise_job_only'; got = '${{ env.premise_job_only }}'; sensitive = ''; folded = 'job-only' }
+            [pscustomobject]@{ read = 'ENV.premise_two_cases'; got = '${{ ENV.premise_two_cases }}'; sensitive = 'from-step'; folded = 'from-step' }
+            [pscustomobject]@{ read = "env['Premise_Two_Cases']"; got = '${{ env['Premise_Two_Cases'] }}'; sensitive = ''; folded = 'from-step' }
+            [pscustomobject]@{ read = "env['premise_job_only']"; got = '${{ env['premise_job_only'] }}'; sensitive = ''; folded = 'job-only' }
+            [pscustomobject]@{ read = 'env.PREMISE_SAME'; got = '${{ env.PREMISE_SAME }}'; sensitive = 'same-from-step'; folded = 'same-from-step' }
+            [pscustomobject]@{ read = 'step env: env.premise_job_only'; got = $env:PREMISE_SEEN_IN_STEP_ENV; sensitive = ''; folded = 'job-only' }
+          )
+          "image: $env:ImageOS $env:ImageVersion ($env:RUNNER_OS)"
+          $seen | Format-Table read, got -AutoSize | Out-String -Width 200
+          'process environment, names as the process holds them:'
+          $process = @(Get-ChildItem env: | Where-Object Name -like 'premise_*' | Sort-Object Name)
+          $process | Format-Table Name, Value -AutoSize | Out-String -Width 200
+          $folds = $env:RUNNER_OS -eq 'Windows'
+          foreach ($row in $seen) {
+            $expected = if ($folds) { $row.folded } else { $row.sensitive }
+            # `-ceq` and `-not`, not the case-sensitive "not equal" operator, whose letters OBAAF-GHA-026 reads
+            # as a tool's name in a script it cannot read to the end (#388).
+            if (-not ("$($row.got)" -ceq $expected)) { throw "$($row.read) gave '$($row.got)', expected '$expected'" }
+          }
+          $names = @($process | Where-Object Name -like 'premise_two_cases' | ForEach-Object { "$($_.Name)=$($_.Value)" })
+          $want = if ($folds) { @('PREMISE_TWO_CASES=from-step') } else { @('PREMISE_TWO_CASES=from-job', 'premise_two_cases=from-step') }
+          if (-not ((($names | Sort-Object -CaseSensitive) -join ',') -ceq (($want | Sort-Object -CaseSensitive) -join ','))) {
+            throw "the process held $($names -join ', '), expected $($want -join ', ')"
+          }
+          "$($env:RUNNER_OS): as recorded."
+
+  shell-env-premise:
+    # What slice 2d.25 (#411) assumes when the lanes and OBAAF-GHA-026 put a step's `env` into PowerShell's
+    # `$env:NAME` and cmd's `%NAME%`: the process holds the `env` the step runs with, the nearest scope winning;
+    # PowerShell looks a name up as written on GitHub-hosted Linux and macOS and without regard to case on Windows;
+    # cmd (Windows only) without regard to case; a single-quoted string, a backtick and cmd's `%%` keep a reference
+    # as written. Advisory, as the job above: a change on a new image turns its leg red and is seen there.
+    name: "Runner premise: $env:NAME and %NAME% letter case (2d.25, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    env:
+      PREMISE_TWO_CASES: from-job
+      PREMISE_JOB_ONLY: job-only
+    steps:
+      - name: Read the environment in PowerShell
+        env:
+          premise_two_cases: from-step
+        shell: pwsh
+        run: |
+          # `sensitive` is what Linux and macOS are taken to give, `folded` what Windows is.
+          $seen = @(
+            [pscustomobject]@{ read = '$env:PREMISE_TWO_CASES'; got = $env:PREMISE_TWO_CASES; sensitive = 'from-job'; folded = 'from-step' }
+            [pscustomobject]@{ read = '$env:premise_two_cases'; got = $env:premise_two_cases; sensitive = 'from-step'; folded = 'from-step' }
+            [pscustomobject]@{ read = '$env:Premise_Two_Cases'; got = $env:Premise_Two_Cases; sensitive = ''; folded = 'from-step' }
+            [pscustomobject]@{ read = '${env:premise_job_only}'; got = ${env:premise_job_only}; sensitive = ''; folded = 'job-only' }
+            [pscustomobject]@{ read = '$ENV:PREMISE_JOB_ONLY'; got = $ENV:PREMISE_JOB_ONLY; sensitive = 'job-only'; folded = 'job-only' }
+            [pscustomobject]@{ read = 'in single quotes'; got = '$env:PREMISE_JOB_ONLY'; sensitive = '$env:PREMISE_JOB_ONLY'; folded = '$env:PREMISE_JOB_ONLY' }
+            [pscustomobject]@{ read = 'after a backtick'; got = "`$env:PREMISE_JOB_ONLY"; sensitive = '$env:PREMISE_JOB_ONLY'; folded = '$env:PREMISE_JOB_ONLY' }
+            [pscustomobject]@{ read = 'in double quotes'; got = "$env:PREMISE_JOB_ONLY"; sensitive = 'job-only'; folded = 'job-only' }
+          )
+          "image: $env:ImageOS $env:ImageVersion ($env:RUNNER_OS), PowerShell $($PSVersionTable.PSVersion)"
+          $seen | Format-Table read, got -AutoSize | Out-String -Width 200
+          $folds = $env:RUNNER_OS -eq 'Windows'
+          foreach ($row in $seen) {
+            $expected = if ($folds) { $row.folded } else { $row.sensitive }
+            if (-not ("$($row.got)" -ceq $expected)) { throw "$($row.read) gave '$($row.got)', expected '$expected'" }
+          }
+          "$($env:RUNNER_OS): as recorded."
+      - name: Read the environment in cmd
+        if: runner.os == 'Windows'
+        env:
+          premise_two_cases: from-step
+        shell: cmd
+        run: |
+          echo two cases: [%PREMISE_TWO_CASES%] [%premise_two_cases%] [%Premise_Two_Cases%]
+          echo job only: [%premise_job_only%] escaped: [%%PREMISE_JOB_ONLY%%]
+          if not "%Premise_Two_Cases%"=="from-step" exit /b 1
+          if not "%premise_job_only%"=="job-only" exit /b 1
+          if "%%PREMISE_JOB_ONLY%%"=="job-only" exit /b 1
+          echo Windows cmd: as recorded.
+
+  composite-env-premise:
+    # What slice 2d.19f (#382) assumes before OBAAF-GHA-026 works out `${{ }}` expressions that read `env` in a
+    # local composite action's steps: on a GitHub-hosted runner, a composite step's `env` context holds the job's,
+    # the using step's and the composite step's own `env`, the nearest winning, and a later composite step does
+    # not see an earlier one's; the caller's `with:` is worked out with the caller's `env` (its own included), not
+    # with the action step's; and a value put in is not read again as an expression. The action,
+    # tests/premise/composite-env, prints and asserts each value. What an input's `default` that reads `env` gives
+    # is printed by a second action, tests/premise/composite-env-default, in a step that may fail (F-425). It checks
+    # out the repository without keeping its token, holds no secret and writes nothing. Run 45955337311 showed
+    # every asserted value as recorded on ubuntu-24.04, macos-latest and windows-latest, and GitHub refusing the
+    # second action's manifest ("Unrecognized named-value: 'env'" in the input's `default`), so an action whose
+    # input default reads `env` does not load at all. Not probed: the workflow's own `env` (it would reach every
+    # job of this file), a further local action used by the action, and self-hosted runners.
+    name: "Runner premise: the env context in a local composite action (2d.19f, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    env:
+      PREMISE_JOB: from-job
+      PREMISE_USING: from-job
+      PREMISE_OWN: from-job
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the premise action
+        uses: ./tests/premise/composite-env
+        env:
+          PREMISE_USING: from-using-step
+          PREMISE_OWN: from-using-step
+          PREMISE_USING_ONLY: using-only
+        with:
+          given_using: ${{ env.PREMISE_USING }}
+          given_own: ${{ env.PREMISE_OWN }}
+          given_job: ${{ env.PREMISE_JOB }}
+          dollar: $
+      - name: Print what an input's default that reads env gives (not asserted)
+        if: always()
+        continue-on-error: true
+        uses: ./tests/premise/composite-env-default
+
+  github-env-line-premise:
+    # What slice 2d.41 (#424) assumes before OBAAF-GHA-028 lets a branch's or a repository's name written after a
+    # literal `NAME=` stand: that such text cannot end a line of GITHUB_ENV. Git refuses a branch name with a line
+    # feed or a carriage return (any byte below 0x20), and takes one with U+2028; the runner ends a line of
+    # GITHUB_ENV only at a line feed (and, on Windows, a carriage return before one), so U+0085, U+2028, U+2029
+    # and the other characters Python's `splitlines` breaks at leave the variable whole and set nothing else. The
+    # first step shows git's side, the second writes one such line, and the third asserts what the runner set. The
+    # last two show that a step's own `env` is given over a value an earlier step wrote to GITHUB_ENV, which is why
+    # only a name the step's own `env` sets is vouched for. It checks nothing out, holds no secret and writes only
+    # to the steps' own GITHUB_ENV. The characters do not include a lone carriage return (git refuses one). Run
+    # 46284931103 showed every assertion on ubuntu24 20261122.23.1 (runner 2.338.2) and win25-vs2026 20261123.321.1.
+    name: "Runner premise: a line of GITHUB_ENV ends only at a line feed (2d.41, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Git refuses a branch name with a line break, and takes one with U+2028
+        shell: bash
+        run: |
+          git --version
+          if git check-ref-format --branch "$(printf 'premise\nPREMISE_X=1')"; then exit 1; fi
+          if git check-ref-format --branch "$(printf 'premise\rPREMISE_X=1')"; then exit 1; fi
+          echo "git: a line feed and a carriage return refused"
+          # Git for Windows is given its arguments through the system's code page, so U+2028 is shown elsewhere.
+          if [ "$RUNNER_OS" != Windows ]; then
+            git check-ref-format --branch "$(printf 'premise\342\200\250PREMISE_X=1')"
+            echo "git: U+2028 taken"
+          fi
+
+      - name: Write one line that holds every other character a reader might break at
+        shell: bash
+        run: |
+          printf 'PREMISE_LINE=a\302\205PREMISE_C1=1\342\200\250PREMISE_C2=1\342\200\251PREMISE_C3=1\013PREMISE_C4=1\014PREMISE_C5=1\034PREMISE_C6=1\035PREMISE_C7=1\036PREMISE_C8=1\n' >> "$GITHUB_ENV"
+
+      - name: The runner set that one variable to the whole text
+        shell: python
+        run: |
+          import os
+          want = ("a\x85PREMISE_C1=1\u2028PREMISE_C2=1\u2029PREMISE_C3=1\x0bPREMISE_C4=1\x0cPREMISE_C5=1\x1c"
+                  "PREMISE_C6=1\x1dPREMISE_C7=1\x1ePREMISE_C8=1")
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = os.environ.get("PREMISE_LINE")
+          print("PREMISE_LINE:", ascii(got))
+          others = sorted(name for name in os.environ if name.upper().startswith("PREMISE_C"))
+          print("other PREMISE_C variables:", others)
+          assert got == want, ascii(got)
+          assert not others, others
+
+      - name: Write a name the next step's own env also sets
+        shell: bash
+        run: echo "PREMISE_OWN=from-github-env" >> "$GITHUB_ENV"
+
+      - name: The step's own env is given over GITHUB_ENV
+        shell: python
+        env:
+          PREMISE_OWN: from-step-env
+        run: |
+          import os
+          print("PREMISE_OWN:", os.environ.get("PREMISE_OWN"))
+          assert os.environ.get("PREMISE_OWN") == "from-step-env"
+
+  github-env-delimiter-premise:
+    # What slice 2d.42 (#424) assumes before OBAAF-GHA-028 lets an outsider's text written in the runner's
+    # multi-line form of GITHUB_ENV stand, where the step draws the delimiter at random: that each command the
+    # checker takes as drawing one prints one line with no space, and a new value each time; that the runner ends
+    # the value only at a line that is the delimiter, so lines that look like `NAME=value` or `NAME<<EOF` inside it
+    # set nothing; and that the runner refuses an empty delimiter, so a draw that printed nothing (a missing
+    # command) cannot leave a block that the value's first empty line ends. It checks nothing out, holds no secret
+    # and writes only to the steps' own GITHUB_ENV.
+    name: "Runner premise: the multi-line form with a delimiter drawn at random (2d.42, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Each drawing command prints one line, and two draws differ
+        shell: bash
+        run: |
+          draw() {
+            local name="$1" first second
+            first="$(eval "$2")" || first=""
+            second="$(eval "$2")" || second=""
+            if [ -z "$first" ]; then
+              echo "$name: printed nothing here (absent: $3)"
+              [ "$3" = optional ] || exit 1
+              return 0
+            fi
+            case "$first" in *[!A-Za-z0-9+/=-]*) echo "$name: unexpected character in '$first'"; exit 1;; esac
+            [ "$first" != "$second" ] || { echo "$name: the same value twice"; exit 1; }
+            echo "$name: one line of ${#first} characters, two values differ"
+          }
+          draw dd "dd if=/dev/urandom bs=15 count=1 status=none | base64" required
+          draw dd-57 "dd if=/dev/urandom bs=57 count=1 2>/dev/null | base64" required
+          draw head "head -c 32 /dev/urandom | base64" required
+          draw openssl-hex "openssl rand -hex 16" required
+          draw openssl-hex-4096 "openssl rand -hex 4096" required
+          draw openssl-base64 "openssl rand -base64 48" required
+          draw uuidgen "uuidgen" optional
+          draw uuidgen-r "uuidgen -r" optional
+          draw proc-uuid "cat /proc/sys/kernel/random/uuid" optional
+          for each in "$(uuidgen 2>/dev/null)" "$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"; do
+            [ -z "$each" ] || case "$each" in ????????-????-4???-[89abAB]???-????????????) ;; *) echo "not v4: $each"; exit 1;; esac
+          done
+
+      - name: Write an outsider's text in the multi-line form with a delimiter drawn at random
+        shell: bash
+        run: |
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          TEXT=$'first line\nPREMISE_DLM_INJ=1\nPREMISE_DLM_B<<EOF\nEOF\n\nBASH_ENV=/tmp/premise\nlast line'
+          # One redirection for each line, as the checker's first form reads it (shellcheck's SC2129 suggests a group).
+          # shellcheck disable=SC2129
+          echo "PREMISE_DLM<<$EOF" >> "$GITHUB_ENV"
+          echo "$TEXT" >> "$GITHUB_ENV"
+          echo "$EOF" >> "$GITHUB_ENV"
+
+      - name: The runner set that one variable to the whole text
+        shell: python
+        run: |
+          import os
+          want = "first line\nPREMISE_DLM_INJ=1\nPREMISE_DLM_B<<EOF\nEOF\n\nBASH_ENV=/tmp/premise\nlast line"
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = os.environ.get("PREMISE_DLM")
+          print("PREMISE_DLM:", ascii(got))
+          others = sorted(name for name in os.environ if name.upper().startswith(("PREMISE_DLM_", "PREMISE_DLM_B")))
+          print("other PREMISE_DLM variables:", others, "BASH_ENV:", ascii(os.environ.get("BASH_ENV")))
+          assert got == want, ascii(got)
+          assert not others, others
+          assert os.environ.get("BASH_ENV") != "/tmp/premise"
+
+      - name: Write the multi-line form with an empty delimiter
+        id: empty
+        continue-on-error: true
+        shell: bash
+        run: |
+          D=""
+          echo "PREMISE_EMPTY<<$D" >> "$GITHUB_ENV"
+          printf 'x\n\nPREMISE_EMPTY_INJ=1\n\n' >> "$GITHUB_ENV"
+
+      - name: The runner refused the empty delimiter and set nothing from it
+        if: always()
+        shell: python
+        env:
+          OUTCOME: ${{ steps.empty.outcome }}
+        run: |
+          import os
+          print("outcome:", os.environ["OUTCOME"])
+          print("PREMISE_EMPTY:", ascii(os.environ.get("PREMISE_EMPTY")),
+                "PREMISE_EMPTY_INJ:", ascii(os.environ.get("PREMISE_EMPTY_INJ")))
+          assert "PREMISE_EMPTY_INJ" not in os.environ
+          assert os.environ["OUTCOME"] == "failure", os.environ["OUTCOME"]
+
+  github-env-free-forms-premise:
+    # What slice 2d.45 (#424) assumes before OBAAF-GHA-028 lets an outsider's text stand that a step makes into text
+    # with no line break and writes after a literal `NAME=`: that in the runner's bash each such form prints one
+    # line whatever the text holds, so the runner sets that one variable and nothing else. The text is a literal
+    # value of the step's own `env` with line feeds, a CR LF, `NAME=` lines, quotes, a command substitution, glob
+    # characters and characters outside ASCII; nothing an outsider writes reaches the job. It checks nothing out,
+    # holds no secret and writes only to the steps' own GITHUB_ENV.
+    name: "Runner premise: text with no line break written after NAME= (2d.45, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Write the text through each form the checker reads as one line
+        shell: bash
+        env:
+          TEXT: "Fix it\nPREMISE_X=1\r\nPREMISE_Y=2\n\u2028\u00e9 $(id) `id` '\" \\ *?[x] %s%q\n-n\n"
+        run: |
+          bash --version | head -n 1
+          # One redirection for each line, as an adopter writes it (shellcheck's SC2129 suggests a group).
+          # shellcheck disable=SC2129
+          echo "PREMISE_F1=${TEXT:+yes}" >> "$GITHUB_ENV"
+          echo "PREMISE_F2=${TEXT+set}" >> "$GITHUB_ENV"
+          echo "PREMISE_F3=${TEXT//[^a-zA-Z0-9._-]/}" >> "$GITHUB_ENV"
+          echo "PREMISE_F4=${TEXT//[![:alnum:]]/-}" >> "$GITHUB_ENV"
+          echo "PREMISE_F5=${TEXT//[^[:alpha:][:blank:]]/}" >> "$GITHUB_ENV"
+          echo "PREMISE_F6=${#TEXT}" >> "$GITHUB_ENV"
+          printf 'PREMISE_F7=%q\n' "$TEXT" >> "$GITHUB_ENV"
+          SAFE="${TEXT//[^a-z0-9 ]/}"
+          # shellcheck disable=SC2129
+          echo "PREMISE_F8=$SAFE" >> "$GITHUB_ENV"
+          printf '%s=%q\n' PREMISE_F9 "$TEXT" >> "$GITHUB_ENV"
+          printf 'PREMISE_F10=%s\n' "${TEXT//[^a-z]/}" >> "$GITHUB_ENV"
+          echo "what was written:"
+          cat -v "$GITHUB_ENV"
+
+      - name: The runner set those ten variables and nothing else
+        shell: python
+        run: |
+          import os
+          text = "Fix it\nPREMISE_X=1\r\nPREMISE_Y=2\n\u2028\u00e9 $(id) `id` '\" \\ *?[x] %s%q\n-n\n"
+          print("image:", os.environ.get("ImageOS"), os.environ.get("ImageVersion"), os.environ.get("RUNNER_OS"))
+          got = {name: os.environ[name] for name in sorted(os.environ) if name.upper().startswith("PREMISE_")}
+          for name, value in got.items():
+              print(name, ascii(value))
+          assert sorted(got) == sorted(f"PREMISE_F{n}" for n in range(1, 11)), sorted(got)
+          assert got["PREMISE_F1"] == "yes" and got["PREMISE_F2"] == "set"
+          # Where bash reads a range in the locale's order, it keeps more than the ASCII letters (macOS's /bin/bash
+          # 3.2.57 kept `\u00e9` for `a-z`, and the capitals for `[^a-z0-9 ]`, in runs 46357115836 and
+          # 46357748747), so only what matters is asserted: each value is taken from the text and holds no line feed.
+          for name in ("PREMISE_F3", "PREMISE_F8", "PREMISE_F10"):
+              assert set(got[name]) <= set(text) and got[name].strip(), (name, ascii(got[name]))
+          for name in got:
+              assert "\n" not in got[name] and got[name], (name, ascii(got[name]))
+
+  shell-quote-premise:
+    # What slice 2d.43 (#461) assumes when OBAAF-GHA-028 reads tracing turned on in a step's `shell:` or its script:
+    # that the runner hands the words after the program to it with double quotes taken out, so `bash -"x" {0}` and
+    # `bash "-x" {0}` trace (what it does with single quotes is recorded, not assumed: the checker takes them out
+    # too); and that, in the runner's own bash, every `set` and `shopt` form the checker reads as leaving tracing off
+    # does leave it off. It checks nothing out, holds no secret and writes nothing outside its temporary folder.
+    name: "Runner premise: tracing turned on in quoted forms (2d.43, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - name: Double quotes inside the shell's option
+        shell: bash -"x" {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off"; exit 1 ;; esac
+
+      - name: A double-quoted option
+        shell: bash "-x" {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off"; exit 1 ;; esac
+
+      - name: A single-quoted option (recorded, not assumed)
+        id: single
+        continue-on-error: true
+        shell: bash -'x' {0}
+        run: |
+          echo "options: $-"
+          case $- in *x*) echo "tracing is on" ;; *) echo "tracing is off" ;; esac
+
+      - name: What the single-quoted option did
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.single.outcome }}
+        run: |
+          echo "outcome of the step whose shell is bash -'x' {0}: $OUTCOME"
+
+      - name: The set and shopt forms the checker reads as leaving tracing off leave it off
+        shell: bash
+        run: |
+          bash --version | head -n 1
+          off=("set -e" "set -euo pipefail" "set -o pipefail" "set +x" "set -- -x" "set - -x" "set a -x"
+               "set +o xtrace" "set -o +x" "set -o nounset xtrace" "shopt -o xtrace" "shopt -u -o xtrace"
+               "shopt -s xtrace" "shopt -s extglob" "command -v set" "command -V set")
+          on=("set -x" "set -\"x\"" "set \"-x\"" "set -'x'" "set -o \"xtrace\"" "set -o x\"trace\"" "set -vx"
+              "set -oe xtrace" "set -o -x" "set +o -x" "set + -x" "set -oo pipefail xtrace" "shopt -s -o xtrace"
+              "shopt -os xtrace" "builtin set -x" "command set -x" "command -- set -x" "time -p set -x")
+          fail=0
+          for form in "${off[@]}"; do
+            got=$(bash -c "$form >/dev/null 2>&1; echo \"\$-\"" 2>/dev/null)
+            case $got in *x*) echo "TRACES, though the checker reads it as off: $form"; fail=1 ;; *) echo "off: $form" ;; esac
+          done
+          for form in "${on[@]}"; do
+            got=$(bash -c "$form >/dev/null 2>&1; echo \"\$-\"" 2>/dev/null)
+            case $got in *x*) echo "traces: $form" ;; *) echo "off here (the checker reads it as tracing, the wider reading): $form" ;; esac
+          done
+          exit "$fail"
+
+  powershell-at-premise:
+    # Flagship slice 2d.46 (#466): OBAAF-GHA-026 reads a PowerShell word that begins with `@name` as a splat (any words,
+    # "cannot tell") only where the name is followed by nothing a word goes on with, and reads `@` anywhere else as
+    # text: inside a word (`user@host`, a path through a scoped package's folder), in a double-quoted string
+    # (`"mail a@b"`) and at the start of a scoped package's name. This job shows what PowerShell 7 and Windows
+    # PowerShell 5.1 hand a program in each case, by running a Python one-liner that prints the arguments it was given;
+    # the package is `@acme-co/tool-x`, a name no agent tool has, so that this is no agent job. The splat and the three
+    # texts are asserted; a scope with a dot (`@trigger.dev/cli`), which PowerShell's issue #21291 says is refused by
+    # design, is recorded, not assumed. It checks nothing out, holds no secret and writes nothing outside its folder.
+    name: "Runner premise: @ in a PowerShell word (2d.46, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    # Advisory: it is not a required check of main, so its failure is reported and does not fail the
+    # run (OBAAF-SET-008). A maintainer may make it required.
+    continue-on-error: true
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: What PowerShell 7 hands a program for each word
+        shell: pwsh
+        env:
+          PY: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $code = 'import sys, json; print(json.dumps(sys.argv[1:]))'
+          $got = & $env:PY -c $code @acme-co/tool-x user@host node_modules/@acme-co/tool-x/cli.js "mail a@b"
+          Write-Output "texts: $got"
+          $want = '["@acme-co/tool-x", "user@host", "node_modules/@acme-co/tool-x/cli.js", "mail a@b"]'
+          if ($got -ne $want) { Write-Output "expected: $want"; exit 1 }
+          $words = @('one', 'two')
+          $got = & $env:PY -c $code @words
+          Write-Output "splat: $got"
+          if ($got -ne '["one", "two"]') { Write-Output 'expected: ["one", "two"]'; exit 1 }
+
+      - name: What Windows PowerShell 5.1 hands a program for each word
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $code = 'import sys, json; print(json.dumps(sys.argv[1:]))'
+          $got = & python -c $code @acme-co/tool-x user@host node_modules/@acme-co/tool-x/cli.js "mail a@b"
+          Write-Output "texts: $got"
+          $want = '["@acme-co/tool-x", "user@host", "node_modules/@acme-co/tool-x/cli.js", "mail a@b"]'
+          if ($got -ne $want) { Write-Output "expected: $want"; exit 1 }
+          $words = @('one', 'two')
+          $got = & python -c $code @words
+          Write-Output "splat: $got"
+          if ($got -ne '["one", "two"]') { Write-Output 'expected: ["one", "two"]'; exit 1 }
+
+      - name: A scope with a dot (recorded, not assumed)
+        id: dotted
+        continue-on-error: true
+        shell: pwsh
+        env:
+          PY: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          & $env:PY -c 'import sys, json; print(json.dumps(sys.argv[1:]))' @trigger.dev/cli
+
+      - name: What the scope with a dot did
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.dotted.outcome }}
+        run: |
+          echo "outcome of the step given @trigger.dev/cli: $OUTCOME"

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import FIXTURES, ROOT, TEMPLATES, TEST_SHA, TempDir, run_cli
+from test_settings_audit import with_no_custom_rules
 
 from obaaf import audit
 from obaaf.audit import drift, github, settings as settings_mod, snapshot as snapshot_mod
@@ -40,7 +41,10 @@ def take(name: str = "admin-token", token: str | None = TOKEN, repository: str =
 
 
 def expectrail() -> dict:
-    return take("live-expectrail-no-token", token=None, repository="Expectrail/Expectrail")
+    # GitHub's answers of 2026-11-12, which predate the read of custom deployment protection rules (slice 2b.9b):
+    # an answer of none is added for each environment, so that this is the snapshot today's reader would make.
+    return take("live-expectrail-no-token", token=None, repository="Expectrail/Expectrail",
+                entries=with_no_custom_rules(recording("live-expectrail-no-token")))
 
 
 def env(snap: dict, name: str) -> dict:
@@ -174,7 +178,8 @@ class EachKindOfChangeTest(unittest.TestCase):
         self.live["settings"]["repository_secrets"]["value"].append("DEPLOY_KEY")
         self.live["settings"]["environments"]["value"].append(
             {"name": "staging", "deployment_branches": "any", "wait_timer": 0, "reviewers": [],
-             "prevent_self_review": None, "other_protection_rules": [], "can_admins_bypass": None})
+             "prevent_self_review": None, "other_protection_rules": [], "custom_protection_rules": [],
+             "can_admins_bypass": None})
         policy = copy.deepcopy(self.live["settings"]["actions_policies"]["value"][0])
         policy["id"], policy["name"] = 8, "another"
         self.live["settings"]["actions_policies"]["value"].append(policy)
@@ -339,7 +344,8 @@ class HolesInTheExpectedSnapshotTest(unittest.TestCase):
             "problems": [{"key": "staging", "what": "x", "reason_code": "network", "reason": "x"}], "needs": "x"}
         live["settings"]["environments"]["value"].append(
             {"name": "staging", "deployment_branches": "any", "wait_timer": 0, "reviewers": [],
-             "prevent_self_review": None, "other_protection_rules": [], "can_admins_bypass": None})
+             "prevent_self_review": None, "other_protection_rules": [], "custom_protection_rules": [],
+             "can_admins_bypass": None})
         self.assertEqual(snapshot_mod.problems(forged), [])
         result = drift.compare(forged, live)
         not_compared = [(e["setting"], e["item"]) for e in result["not_compared"]]
@@ -527,12 +533,12 @@ class CommittedFileTest(unittest.TestCase):
         snap = take()
         code, out, err = self.run_files(snap, snap, "--fail-on", "never")
         self.assertEqual(code, 0, err)
-        self.assertIn("NO DRIFT in the 15 setting(s) compared", out)
+        self.assertIn("NO DRIFT in the 17 setting(s) compared", out)
         self.assertIn("Settings audit of example-studio/game", out)  # the audit's own report follows
         # The settings rules run in the same command and gate on their own: no drift, and still exit 1.
         code, out, err = self.run_files(snap, snap)
         self.assertEqual(code, 1)
-        self.assertIn("NO DRIFT in the 15 setting(s) compared", out)
+        self.assertIn("NO DRIFT in the 17 setting(s) compared", out)
         self.assertIn("(--fail-on medium)", err)
         self.assertNotIn("drifted", err)
         changed_snap = copy.deepcopy(snap)
@@ -602,7 +608,8 @@ class CommittedFileTest(unittest.TestCase):
         doubled["settings"]["repository_secrets"]["value"] = ["A", "A"]
         code, _, err = self.run_files(doubled, snap)
         self.assertEqual(code, 2)
-        self.assertIn("a name is listed twice", err)
+        # Since slice 2b.11 the file is refused when it is read, with the name it holds twice.
+        self.assertIn('the name "A" is listed twice', err)
 
     def test_a_file_that_is_not_a_snapshot_is_refused(self):
         with TempDir() as tmp:
@@ -631,7 +638,9 @@ class CommittedFileTest(unittest.TestCase):
         doubled["settings"]["environments"]["value"].append(copy.deepcopy(env(doubled, "release")))
         code, _, err = self.run_files(snap, doubled)
         self.assertEqual(code, 2)
-        self.assertIn("the snapshot", err)
+        # Since slice 2b.11 the file is refused when it is read, before drift compares it, as it is for the rules.
+        self.assertIn("not a usable settings snapshot", err)
+        self.assertIn('two entries have the name "release"', err)
         self.assertIn("live.json", err)
         self.assertNotIn("expected snapshot", err)
 
