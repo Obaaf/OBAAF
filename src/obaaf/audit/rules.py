@@ -3186,7 +3186,8 @@ def rule_014(run: _Run) -> None:
                         f"workflows run is required only for {_q(policy)}. Anyone else can run their code on that "
                         "machine by opening a pull request: a fork's pull request runs its own copy of the "
                         "workflow files and can name the runner, whatever the jobs here say."
-                        + _registered_text(registered, whole) + _groups_text(holding, groups_whole))
+                        + _registered_text(registered, whole) + _groups_text(holding, groups_whole)
+                        + _doubts_text(doubts))
             return
         # Without the workflow files a registered runner is still a finding: a fork's workflow names it, not
         # these files (#470 item 3). Read only in part, the list shows at least what it names (#470 item 4).
@@ -3202,19 +3203,20 @@ def rule_014(run: _Run) -> None:
                         f"{names_none}, and that does not matter: a fork's pull request runs its own copy of the "
                         "workflow files and can name a runner's labels, so anyone else can run their code on it "
                         "by opening a pull request." + _registered_text(registered, whole)
-                        + _groups_text(holding, groups_whole))
+                        + _groups_text(holding, groups_whole) + _doubts_text(doubts))
             return
         if holding:
             count = sum(len(group["runners"]) for group in holding)
             run.finding("fork pull requests on self-hosted runners", "high",
-                        ("" if groups_whole else "At least ")
+                        ("" if groups_whole and not doubts else "At least ")
                         + f"{_n(len(holding), 'runner group')} of the organisation that this "
                         f"repository may use {'holds' if len(holding) == 1 else 'hold'} "
                         f"{_n(count, 'self-hosted runner')} ({_names(_q(g['name'], 60) for g in holding)}), and "
                         f"approval before a fork's workflows run is required only for {_q(policy)}. {names_none}, "
                         "and that does not matter: a fork's pull request runs its own copy of the workflow files and "
                         "can name a runner's labels, so anyone else can run their code on one by opening a pull "
-                        "request." + _registered_text(registered, whole) + _groups_text(holding, groups_whole, True))
+                        "request." + _registered_text(registered, whole) + _groups_text(holding, groups_whole, True)
+                        + _doubts_text(doubts))
             return
         stranger = (f"Approval before a fork's workflows run is required only for {_q(policy)}. A fork's pull "
                     "request runs its own copy of the workflow files, so it can ask for any runner label, and if "
@@ -3331,6 +3333,15 @@ def _reach_doubts(group: dict, visibility) -> list[str]:
     return why or ["whether it may reach this repository is not known"]
 
 
+def _doubts_text(doubts: list[str]) -> str:
+    """The groups OBAAF-SET-014 could not settle, beside a finding that rests on others (the review of slice 2b.16):
+    named, so that a finding never hides them."""
+    if not doubts:
+        return ""
+    return (" Not settled, of the organisation's runner groups that may reach the repository: " + "; ".join(doubts)
+            + ".")
+
+
 def _groups_text(holding: list[dict], whole: bool, lead: bool = False) -> str:
     """What the organisation's runner groups add to a finding of OBAAF-SET-014 (flagship slice 2b.16): the groups
     that hold self-hosted runners this repository may use, unless the finding already led with them, and their
@@ -3343,14 +3354,15 @@ def _groups_text(holding: list[dict], whole: bool, lead: bool = False) -> str:
         f"{'group' if len(holding) == 1 else 'groups'} {_names(_q(g['name'], 60) for g in holding)}, which this "
         f"repository may use, also {'holds' if len(holding) == 1 else 'hold'} {_n(count, 'self-hosted runner')}.")
     kept = [(group, runner) for group in holding for runner in group["runners"] if runner["ephemeral"] is not True]
+    where = "that group" if len(holding) == 1 else "those groups"
     if not kept:
-        return text + (" The runner in that group is ephemeral: it takes one job." if count == 1 else
-                       f" The {count} runners in those groups are ephemeral: each takes one job.")
+        return text + (f" The runner in {where} is ephemeral: it takes one job." if count == 1 else
+                       f" The {count} runners in {where} are ephemeral: each takes one job.")
     unknown = [runner for _, runner in kept if runner["ephemeral"] is None]
     unsaid = (" (GitHub did not say whether " + ("it is" if len(unknown) == 1 else f"{len(unknown)} of them are")
               + " ephemeral)" if unknown else "")
     shown = [f"{_q(runner['name'], 60)} in {_q(group['name'], 60)}" for group, runner in kept]
-    return (text + " In those groups, not known to be ephemeral, so able to keep what one job leaves for the next: "
+    return (text + f" In {where}, not known to be ephemeral, so able to keep what one job leaves for the next: "
             f"{_names(shown)}{unsaid}.")
 
 

@@ -1673,7 +1673,17 @@ class AbsentIsNotTheComfortableValueTest(unittest.TestCase):
         for key in snapshot_mod.MAY_NOT_APPLY:
             allowed = copy.deepcopy(snap)
             allowed["settings"][key] = {"status": "not_applicable", "reason": "there is none"}
+            if key in snapshot_mod.ORGANISATION_ONLY:
+                # Since the review of slice 2b.16: only for a repository a user owns, which this one is not.
+                self.assertIn(key, " ".join(snapshot_mod.problems(allowed)))
+                allowed["settings"]["repository"]["value"]["owner_type"] = "User"
             self.assertEqual(snapshot_mod.problems(allowed), [])
+        # An organisation-only setting marked so where the repository itself was not read is refused too.
+        forged = copy.deepcopy(snap)
+        forged["settings"]["repository"] = {"status": "unread", "reason_code": "forbidden", "reason": "x",
+                                            "needs": audit.BY_KEY["repository"].needs}
+        forged["settings"]["runner_groups"] = {"status": "not_applicable", "reason": "there is none"}
+        self.assertIn("runner_groups", " ".join(snapshot_mod.problems(forged)))
 
     def test_the_order_github_lists_things_in_changes_nothing_in_the_settings(self):
         def both(order, token=None, name="public-no-token"):

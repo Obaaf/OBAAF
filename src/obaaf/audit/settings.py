@@ -995,7 +995,8 @@ def group_reaches(group: dict, visibility: str | None):
     - a group that does not allow public repositories (`allows_public_repositories` false) does not reach a public
       one ("Whether the runner group can be used by public repositories");
     - `selected` reaches only the repositories listed for it (``this_repository``);
-    - `private` reaches private repositories and not public ones ("limit access to private repositories");
+    - `private` reaches private repositories, and not public ones unless public repositories are allowed too ("limit
+      access to private repositories"; with both set, which wins is not said, so that is not known);
     - `all` reaches every repository of the organisation, a public one only where the first point allows it.
 
     Not known, and so None: a `visibility` word the reference does not list, `allows_public_repositories` not
@@ -1016,7 +1017,11 @@ def group_reaches(group: dict, visibility: str | None):
         listed = group.get("this_repository")
         answers.append(listed if isinstance(listed, bool) else None)
     elif kind == "private":
-        answers.append(True if visibility == "private" else False if visibility == "public" else None)
+        # A public repository and a group limited to private ones: kept out only where the public switch is off as
+        # well (the review of slice 2b.16). The guide calls the switch an override, and no page says which of the
+        # two wins when both are set.
+        answers.append(True if visibility == "private" else None if visibility == "public" and allowed is True
+                       else False if visibility == "public" else None)
     else:
         answers.append(None)
     if False in answers:

@@ -92,7 +92,8 @@ def _group_text(group: dict) -> str:
     else:
         kept = [r["name"] for r in runners if r["ephemeral"] is not True]
         held = (f"{_count(len(runners), 'self-hosted runner')}"
-                + (f", not known to be ephemeral: {_list(kept, 8)}" if kept else ", each ephemeral"))
+                + (f", not known to be ephemeral: {_list(kept, 8)}" if kept else
+                   ", ephemeral" if len(runners) == 1 else ", each ephemeral"))
     return f"{quoted(group['name'])} ({', '.join(facts)}): {held}"
 
 

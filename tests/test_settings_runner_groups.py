@@ -117,10 +117,14 @@ class ReaderTest(unittest.TestCase):
         self.assertNotIn(f"{ORG}/4/runners?per_page=100", asked(transport))
 
     def test_a_group_closed_to_public_repositories_is_not_asked_about_for_a_public_one(self):
-        entries = with_groups(ADMIN, group(3, "closed", "selected", public=False), group(5, "priv", "private"))
+        entries = with_groups(ADMIN, group(3, "closed", "selected", public=False),
+                              group(5, "priv", "private", public=False))
         snap, transport = take(entries, token=TOKEN)
         self.assertEqual(snap["settings"]["runner_groups"]["value"], [])
         self.assertEqual(asked(transport), [GROUPS])
+        # A group limited to private repositories with the public switch on is kept: which wins is not said.
+        snap, _ = take(with_groups(ADMIN, group(5, "priv", "private")), token=TOKEN)
+        self.assertEqual([g["name"] for g in snap["settings"]["runner_groups"]["value"]], ["priv"])
 
     def test_a_private_repository_keeps_private_and_closed_groups(self):
         entries = private(with_groups(ADMIN, group(3, "closed", public=False), group(5, "priv", "private")))
@@ -191,7 +195,9 @@ class ReachTest(unittest.TestCase):
             ({"visibility": "selected", "allows_public_repositories": True, "this_repository": False}, "public", False),
             ({"visibility": "selected", "allows_public_repositories": True, "this_repository": None}, "public", None),
             ({"visibility": "selected", "allows_public_repositories": False, "this_repository": None}, "public", False),
-            ({"visibility": "private", "allows_public_repositories": True}, "public", False),
+            # Limited to private repositories with the public switch on: which wins is not said (the review).
+            ({"visibility": "private", "allows_public_repositories": True}, "public", None),
+            ({"visibility": "private", "allows_public_repositories": False}, "public", False),
             ({"visibility": "private", "allows_public_repositories": False}, "private", True),
             ({"visibility": "private", "allows_public_repositories": False}, "internal", None),
             ({"visibility": "all", "allows_public_repositories": False}, "internal", True),
@@ -347,9 +353,28 @@ class SnapshotTest(unittest.TestCase):
         snap["settings"]["runner_groups"]["value"][0]["runners"] = "none"
         self.assertTrue(snapshot_mod.problems(snap))
 
-    def test_the_groups_may_be_marked_as_not_applying(self):
+    def test_the_groups_may_be_marked_as_not_applying_only_for_a_users_repository(self):
+        # The review: a file that said so of an organisation's repository passed, and the rule then said "no runner
+        # group of the organisation that may reach it held a self-hosted runner", which nothing had read.
         snap = self.snap()
         snap["settings"]["runner_groups"] = {"status": "not_applicable", "reason": "a user's repository"}
+        self.assertIn("only for a repository a user owns, and this repository is not known to be one: "
+                      "runner_groups", " ".join(snapshot_mod.problems(snap)))
+        snap["settings"]["repository"]["value"]["owner_type"] = "User"
+        self.assertEqual(snapshot_mod.problems(snap), [])
+
+    def test_a_group_the_reader_would_not_keep_is_refused(self):
+        # The review: such groups were listed as ones that may reach the repository.
+        for change in (lambda g: g.update(this_repository=False),               # an `all` group
+                       lambda g: g.update(visibility="selected", this_repository=False),
+                       lambda g: g.update(allows_public_repositories=False),    # for a public repository
+                       lambda g: g.update(visibility="private", allows_public_repositories=False)):
+            snap = self.snap()
+            change(snap["settings"]["runner_groups"]["value"][0])
+            with self.subTest(group=snap["settings"]["runner_groups"]["value"][0]):
+                self.assertIn('the group "builders"', " ".join(snapshot_mod.problems(snap)))
+        snap = self.snap()
+        snap["settings"]["runner_groups"]["value"][0].update(visibility="selected", this_repository=None)
         self.assertEqual(snapshot_mod.problems(snap), [])
 
 
@@ -399,6 +424,23 @@ class DriftTest(unittest.TestCase):
         result = drift.compare(after, copy.deepcopy(after))
         self.assertEqual(result["differences"], [])
         self.assertEqual([e["item"] for e in result["not_covered"] if e["setting"] == "runner_groups"], ["builders"])
+
+
+class NullWithoutAProblemTest(unittest.TestCase):
+    def test_a_null_part_no_problem_names_is_never_no_change(self):
+        # The review: a "read" entry whose group's runners are null in both files, with no problem, gave "NO DRIFT".
+        snap = take(with_groups(ADMIN, group(7, "builders"), runners={7: [runner("farm-1")]}), token=TOKEN)[0]
+        snap["settings"]["runner_groups"]["value"][0]["runners"] = None
+        self.assertEqual(snapshot_mod.problems(snap), [])
+        result = drift.compare(snap, copy.deepcopy(snap))
+        # Neither side read the runners: the rest of the group is compared, and the runners are listed as not covered,
+        # as for an environment both sides read in part.
+        self.assertEqual([e["item"] for e in result["not_covered"] if e["setting"] == "runner_groups"], ["builders"])
+        other = copy.deepcopy(snap)
+        other["settings"]["runner_groups"]["value"][0]["runners"] = [runner("farm-1")]
+        del other["settings"]["runner_groups"]["value"][0]["runners"][0]["id"]
+        result = drift.compare(other, snap)
+        self.assertEqual([e["item"] for e in result["not_compared"] if e["setting"] == "runner_groups"], ["builders"])
 
 
 class ReportTest(unittest.TestCase):
