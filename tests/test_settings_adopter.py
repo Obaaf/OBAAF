@@ -81,6 +81,9 @@ class TheRecordIsGitHubsAnswersTest(unittest.TestCase):
         # Since slice 2d.47 the same holds for the organisation's larger runners.
         self.assertEqual(again["settings"].pop("hosted_runners")["reason_code"], "no_token")
         self.assertEqual(snap["settings"].pop("hosted_runners")["reason_code"], "not_recorded")
+        # Since slice 2b.16 the same holds for the organisation's runner groups.
+        self.assertEqual(again["settings"].pop("runner_groups")["reason_code"], "no_token")
+        self.assertEqual(snap["settings"].pop("runner_groups")["reason_code"], "not_recorded")
         self.assertEqual(again["settings"], snap["settings"])
         self.assertEqual(again["branches"], snap["branches"])
         self.assertEqual([r for r in again["requests"] if r not in custom], snap["requests"])
@@ -105,7 +108,8 @@ class WhatThePageSaysTest(unittest.TestCase):
     # record says "of 15". The setting added, the repository's own self-hosted runners, is not read in it, so
     # the lines under READ are the same.
     # Since slice 2d.47 it knows 17: the organisation's larger runners are not read in it either.
-    NOW_READ = "READ: 5 of 17\n"
+    # Since slice 2b.16 it knows 18: the organisation's runner groups are not read in it either.
+    NOW_READ = "READ: 5 of 18\n"
 
     def test_the_read_block_is_the_reports_own_but_for_the_quotes_added_since(self):
         # The block is the report as the development version printed it on 2026-11-13, and the page keeps it
@@ -146,10 +150,11 @@ class WhatThePageSaysTest(unittest.TestCase):
         # predates it; the record names the ten it had then.
         # Since slice 2d.47 a twelfth, the organisation's larger runners, is not in it either.
         unread = report.unread_keys(self.snap)
-        self.assertEqual(unread[-2:], ["self_hosted_runners", "hosted_runners"])
-        for key in unread[-2:]:
+        # Since slice 2b.16 a thirteenth, the organisation's runner groups, is not in it either.
+        self.assertEqual(unread[-3:], ["self_hosted_runners", "hosted_runners", "runner_groups"])
+        for key in unread[-3:]:
             self.assertEqual(self.snap["settings"][key]["reason_code"], "not_recorded")
-        unread = unread[:-2]
+        unread = unread[:-3]
         self.assertEqual(sorted(unread), sorted([
             "ruleset_bypass_actors", "branch_protection", "environment_secrets", "repository_secrets",
             "organization_secrets", "actions_permissions", "workflow_permissions", "fork_pull_requests",
@@ -164,7 +169,7 @@ class WhatThePageSaysTest(unittest.TestCase):
         for title in (titles[k] for k in unread):
             usage = workflows.not_read("not part of this test")
             self.assertIn(title, report.to_text(self.snap, assessment=rules.evaluate(self.snap, usage), usage=usage)
-                          .split("NOT READ: 12 of 17.")[1].split("READ: 5 of 17")[0])
+                          .split("NOT READ: 13 of 18.")[1].split("READ: 5 of 18")[0])
         self.assertIn("**10 of the 15 settings were not read**", self.page)
 
     def test_the_rules_that_read_settings_only_answer_as_the_page_says(self):

@@ -189,8 +189,11 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         self.assertEqual(result["state"], "cannot-tell")
         self.assertEqual(result["unread"], [])
         self.assertIn("none was registered to the repository when it was read", result["message"])
-        self.assertIn("a runner of the organisation that a runner group lets this repository use", result["message"])
-        self.assertIn("may not show a runner of the organisation", result["message"])
+        # Since slice 2b.16 the organisation's runner groups are read too (here, none may reach the repository), so
+        # the message no longer names runners of the organisation as a list it may lack.
+        self.assertIn("no runner group of the organisation that may reach it held a self-hosted runner",
+                      result["message"])
+        self.assertIn("Those lists may not show a runner registered for a single job", result["message"])
         # A repository of a user has no organisation, and so no runner of one.
         result, = of(assess_files(owned_by_user(ADMIN), QUIET), "OBAAF-SET-014")
         self.assertEqual(result["state"], "cannot-tell")
@@ -202,7 +205,8 @@ class ForkPullRequestRuleTest(unittest.TestCase):
         entry_for(refused, RUNNERS).update(status=403, body={"message": "Resource not accessible by integration"})
         result, = of(assess_files(refused, QUIET), "OBAAF-SET-014")
         self.assertEqual((result["state"], result["unread"]), ("cannot-tell", ["self_hosted_runners"]))
-        self.assertIn("whether the repository has one is not known", result["message"])
+        # Since slice 2b.16 the organisation's runner groups, read here, are said beside it.
+        self.assertIn("whether one is registered to the repository is not known", result["message"])
         self.assertIn("\"The repository's own self-hosted runners\" was not read (forbidden)", result["message"])
         # A refused list never counts as an empty one, whatever the jobs say.
         result, = of(assess_files(refused, NAMED), "OBAAF-SET-014")

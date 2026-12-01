@@ -251,20 +251,23 @@ RULES: tuple[Rule, ...] = (
          why="Anyone who can push a branch can have a workflow approve their own pull request, so a required "
              "approval may not be a person's review."),
     Rule("OBAAF-SET-014", "Fork pull requests run on the repository's runners or with its secrets", "high",
-         ("fork_pull_requests", "repository", "self_hosted_runners", "actions_permissions"),
+         ("fork_pull_requests", "repository", "self_hosted_runners", "actions_permissions", "runner_groups"),
          "the runners the jobs name (a fork's pull request runs its own copy of the workflows)",
          "In a public repository approval is not required for every outside contributor and the repository "
-         "has a self-hosted runner, named by a job here or registered to the repository: a stranger's code runs "
-         "on a machine that may keep state, because a fork's pull request runs its own copy of the workflow files "
-         "and can name any runner. Or, in a private repository, fork pull requests are sent secrets or a write "
-         "token, which a fork's own workflow can read whatever the jobs here do. The repository's own runners are "
-         "read where the token may (an administrator's); runners of the organisation, and runners registered for "
-         "a single job or after the read, may not be in that list, so an empty list is \"cannot tell\", not "
+         "has a self-hosted runner, named by a job here, registered to the repository, or in a runner group of the "
+         "organisation that the repository may use: a stranger's code runs on a machine that may keep state, "
+         "because a fork's pull request runs its own copy of the workflow files and can name any runner. Or, in a "
+         "private repository, fork pull requests are sent secrets or a write token, which a fork's own workflow "
+         "can read whatever the jobs here do. The repository's own runners are read where the token may (an "
+         "administrator's), and the organisation's runner groups where it may (an owner's); runners registered for "
+         "a single job or after the read may not be in either list, so an empty list is \"cannot tell\", not "
          "\"none\". Nothing is reported where GitHub Actions is turned off for the repository.",
          "Require approval for all external contributors. Otherwise, in a public repository, run no job on a "
-         "self-hosted runner and remove the self-hosted runners registered to the repository (moving the jobs "
-         "alone is not enough: a fork's workflow can still name a runner that is there). In a private "
-         "repository, do not send secrets or write tokens to fork pull requests.",
+         "self-hosted runner, remove the self-hosted runners registered to the repository (moving the jobs "
+         "alone is not enough: a fork's workflow can still name a runner that is there), and do not let public "
+         "repositories use the organisation's runner groups that hold self-hosted runners (GitHub's API calls "
+         "the switch `allows_public_repositories`), or take this repository out of them. In a private repository, do not send secrets or write tokens to fork pull "
+         "requests.",
          runs_without_files=True,
          why="Code in a fork's pull request may run on the repository's self-hosted runner, which may keep state, "
              "or with its secrets or a write token."),
@@ -3170,6 +3173,11 @@ def rule_014(run: _Run) -> None:
         # A runner the list names is there even when the list was read only in part; an empty list says "none"
         # only when it was read in full.
         registered = runners if runners is not None and (whole or runners) else None
+        # The organisation's runner groups that may reach the repository (flagship slice 2b.16, #470 item 2): a
+        # group a fork's workflow can reach that holds a self-hosted runner shows the repository can run on one,
+        # as a registered runner does. For a repository a user owns there are none (not applicable: [], whole).
+        groups, groups_whole = run.got("runner_groups")
+        holding, doubts = _groups_for_forks(groups, repository["visibility"])
         if hosted_here:
             file, job = hosted_here[0]
             run.finding("fork pull requests on self-hosted runners", "high",
@@ -3178,7 +3186,8 @@ def rule_014(run: _Run) -> None:
                         f"workflows run is required only for {_q(policy)}. Anyone else can run their code on that "
                         "machine by opening a pull request: a fork's pull request runs its own copy of the "
                         "workflow files and can name the runner, whatever the jobs here say."
-                        + _registered_text(registered, whole))
+                        + _registered_text(registered, whole) + _groups_text(holding, groups_whole)
+                        + _doubts_text(doubts))
             return
         # Without the workflow files a registered runner is still a finding: a fork's workflow names it, not
         # these files (#470 item 3). Read only in part, the list shows at least what it names (#470 item 4).
@@ -3193,21 +3202,48 @@ def rule_014(run: _Run) -> None:
                         f"and approval before a fork's workflows run is required only for {_q(policy)}. "
                         f"{names_none}, and that does not matter: a fork's pull request runs its own copy of the "
                         "workflow files and can name a runner's labels, so anyone else can run their code on it "
-                        "by opening a pull request." + _registered_text(registered, whole))
+                        "by opening a pull request." + _registered_text(registered, whole)
+                        + _groups_text(holding, groups_whole) + _doubts_text(doubts))
+            return
+        if holding:
+            count = sum(len(group["runners"]) for group in holding)
+            run.finding("fork pull requests on self-hosted runners", "high",
+                        ("" if groups_whole and not doubts else "At least ")
+                        + f"{_n(len(holding), 'runner group')} of the organisation that this "
+                        f"repository may use {'holds' if len(holding) == 1 else 'hold'} "
+                        f"{_n(count, 'self-hosted runner')} ({_names(_q(g['name'], 60) for g in holding)}), and "
+                        f"approval before a fork's workflows run is required only for {_q(policy)}. {names_none}, "
+                        "and that does not matter: a fork's pull request runs its own copy of the workflow files and "
+                        "can name a runner's labels, so anyone else can run their code on one by opening a pull "
+                        "request." + _registered_text(registered, whole) + _groups_text(holding, groups_whole, True)
+                        + _doubts_text(doubts))
             return
         stranger = (f"Approval before a fork's workflows run is required only for {_q(policy)}. A fork's pull "
                     "request runs its own copy of the workflow files, so it can ask for any runner label, and if "
                     f"the repository has a self-hosted runner, strangers' code can run there. {names_none}")
-        if registered is not None:
-            elsewhere = ("" if repository["owner_type"] == "User" else
-                         "a runner of the organisation that a runner group lets this repository use, ")
-            run.cannot_tell("fork pull requests and self-hosted runners",
-                            f"{stranger}, and none was registered to the repository when it was read. That list may "
-                            f"not show {elsewhere}a runner registered for a single job (as runner services register "
-                            "them) or one registered after the read.")
+        organisation = repository["owner_type"] != "User"
+        if registered is None and (groups is None or not organisation):
+            run.unread("fork pull requests and self-hosted runners",
+                       f"{stranger}, and whether the repository has one is not known", "self_hosted_runners",
+                       *(("runner_groups",) if organisation else ()))
             return
-        run.unread("fork pull requests and self-hosted runners",
-                   f"{stranger}, and whether the repository has one is not known", "self_hosted_runners")
+        facts = ["none was registered to the repository when it was read" if registered is not None else
+                 "whether one is registered to the repository is not known"]
+        if organisation and groups is not None:
+            if doubts:
+                facts.append("of the organisation's runner groups that may reach it, " + "; ".join(doubts))
+            else:
+                facts.append(("no runner group of the organisation that may reach it" if groups_whole else
+                              "of the organisation's runner groups that were read, none that may reach it")
+                             + " held a self-hosted runner when they were read")
+        missing = [key for key in ("self_hosted_runners", "runner_groups")
+                   if run.settings[key]["status"] in ("unread", "partial")]
+        lists = "Those lists" if registered is not None and organisation and groups is not None else "That list"
+        unread_lists = "; ".join(run.why(key) for key in missing)
+        run.cannot_tell("fork pull requests and self-hosted runners",
+                        f"{stranger}, and {'; '.join(facts)}. {lists} may not show a runner registered for a single "
+                        "job (as runner services register them) or one registered after the read"
+                        + (f". Not read in full: {unread_lists}" if unread_lists else "") + ".", missing)
         return
     private = value["private_repository"]
     kind = plain(repository["visibility"] or "private", 20)
@@ -3248,6 +3284,89 @@ def _registered_text(registered, whole: bool = True) -> str:
                 f"{'is' if len(registered) == 1 else 'are'} ephemeral: each takes one job.")
     return (f" Registered to the repository and not known to be ephemeral, so able to keep what one job leaves for "
             f"the next: {_names([_q(r['name'], 60) for r in kept])}{unsaid}.")
+
+
+def _groups_for_forks(groups, visibility) -> tuple[list[dict], list[str]]:
+    """For OBAAF-SET-014 in a public repository (flagship slice 2b.16): the organisation's runner groups that reach
+    the repository, take any of its workflows and hold at least one self-hosted runner (``holding``), and, for each
+    group that might do so but of which that is not established, why not (``doubts``). A group known to hold no
+    runner when it was read adds nothing either way; a runner registered for one job, later, is said by the rule's
+    last sentence."""
+    from obaaf.audit.settings import group_reaches
+
+    holding, doubts = [], []
+    for group in groups or []:
+        reaches = group_reaches(group, visibility)
+        runners = group.get("runners")
+        if reaches is False or runners == []:
+            continue
+        restricted = group.get("restricted_to_workflows")
+        if reaches is True and restricted is False and runners:
+            holding.append(group)
+            continue
+        why = _reach_doubts(group, visibility) if reaches is None else []
+        if restricted is True:
+            why.append("it may take only workflows the organisation selected, and which those are is not read")
+        elif restricted is None:
+            why.append("GitHub did not say whether it takes only selected workflows")
+        why.append("its runners were not read" if runners is None else
+                   f"it holds {_n(len(runners), 'self-hosted runner')}")
+        doubts.append(f"{_q(group['name'], 60)}: " + ", ".join(why))
+    return holding, doubts
+
+
+def _reach_doubts(group: dict, visibility) -> list[str]:
+    """Why :func:`settings.group_reaches` could not say whether a group reaches the repository."""
+    from obaaf.audit.settings import GROUP_VISIBILITIES
+
+    why = []
+    kind = group.get("visibility")
+    if kind not in GROUP_VISIBILITIES:
+        why.append(f"its visibility, {_q(kind, 30)}, is not a word GitHub's reference gives")
+    if visibility == "public" and not isinstance(group.get("allows_public_repositories"), bool):
+        why.append("GitHub did not say whether public repositories may use it")
+    elif visibility == "public" and kind == "private" and group.get("allows_public_repositories") is True:
+        why.append("it is limited to private repositories and also allows public ones, and which of the two wins is "
+                   "not said")
+    if kind == "selected" and not isinstance(group.get("this_repository"), bool):
+        why.append("its list of repositories was not read")
+    if visibility not in ("public", "private"):
+        why.append("whether it reaches a repository whose visibility is "
+                   + (_q(visibility, 20) if isinstance(visibility, str) else "not known") + " is not known")
+    return why or ["whether it may reach this repository is not known"]
+
+
+def _doubts_text(doubts: list[str]) -> str:
+    """The groups OBAAF-SET-014 could not settle, beside a finding that rests on others (the review of slice 2b.16):
+    named, so that a finding never hides them."""
+    if not doubts:
+        return ""
+    return (" Not settled, of the organisation's runner groups that may reach the repository: " + "; ".join(doubts)
+            + ".")
+
+
+def _groups_text(holding: list[dict], whole: bool, lead: bool = False) -> str:
+    """What the organisation's runner groups add to a finding of OBAAF-SET-014 (flagship slice 2b.16): the groups
+    that hold self-hosted runners this repository may use, unless the finding already led with them, and their
+    runners not known to be ephemeral. Nothing when no such group was found."""
+    if not holding:
+        return ""
+    count = sum(len(group["runners"]) for group in holding)
+    text = "" if lead else (
+        f" {'Of the organisation runner groups read, ' if not whole else 'The organisation runner '}"
+        f"{'group' if len(holding) == 1 else 'groups'} {_names(_q(g['name'], 60) for g in holding)}, which this "
+        f"repository may use, also {'holds' if len(holding) == 1 else 'hold'} {_n(count, 'self-hosted runner')}.")
+    kept = [(group, runner) for group in holding for runner in group["runners"] if runner["ephemeral"] is not True]
+    where = "that group" if len(holding) == 1 else "those groups"
+    if not kept:
+        return text + (f" The runner in {where} is ephemeral: it takes one job." if count == 1 else
+                       f" The {count} runners in {where} are ephemeral: each takes one job.")
+    unknown = [runner for _, runner in kept if runner["ephemeral"] is None]
+    unsaid = (" (GitHub did not say whether " + ("it is" if len(unknown) == 1 else f"{len(unknown)} of them are")
+              + " ephemeral)" if unknown else "")
+    shown = [f"{_q(runner['name'], 60)} in {_q(group['name'], 60)}" for group, runner in kept]
+    return (text + f" In {where}, not known to be ephemeral, so able to keep what one job leaves for the next: "
+            f"{_names(shown)}{unsaid}.")
 
 
 def _pin_unclear(ref: str) -> bool:

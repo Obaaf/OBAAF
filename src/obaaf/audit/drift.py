@@ -68,8 +68,14 @@ SHAPES: dict[str, tuple] = {
     # Each of the organisation's larger runners is a part, known by its name (flagship slice 2d.47): a runner added,
     # removed or moved to another platform is drift.
     "hosted_runners": ("list", "name", "larger runner"),
+    # Each of the organisation's runner groups that may reach the repository is a part, known by its name (flagship
+    # slice 2b.16): a group added (one that now reaches the repository), removed, or with other switches or other
+    # runners is drift. Inside a group, ephemeral runners are left out, as for the repository's own runners.
+    "runner_groups": ("list", "name", "runner group"),
 }
 EPHEMERAL_LEFT_OUT = ("self_hosted_runners",)
+# Settings whose parts each hold a list of runners, under this field, from which ephemeral runners are left out.
+EPHEMERAL_LEFT_OUT_INSIDE = {"runner_groups": "runners"}
 # Inside a part, a list of objects is matched element by element when every element carries these fields
 # and no two share them, so that a change reads as "rules[pull_request].parameters...", not as one rule
 # removed and another added. The first that fits is used; a list that none fits is compared as a multiset.
@@ -83,6 +89,10 @@ SIMPLE = re.compile(r"[A-Za-z0-9_-]{1,60}\Z")
 # environment of a snapshot taken by an earlier version, which did not read them; that environment counts as
 # read only in part on that side.
 PARTLY_READ_FIELDS = ("branch_policies", CUSTOM_RULES)
+# The same for each setting kept as a list of parts that may be read only in part. A runner group's repositories
+# and runners (slice 2b.16) are null where their answer failed; `this_repository` is absent where it does not apply
+# (a group whose visibility is not `selected`), which is not "not read".
+PARTLY_READ = {"environments": PARTLY_READ_FIELDS, "runner_groups": ("this_repository", "runners")}
 NOT_RECORDED = {"reason_code": "not_recorded",
                 "reason": "this snapshot was taken by a version of obaaf that did not read custom deployment "
                           "protection rules"}
@@ -261,6 +271,9 @@ def parts(key: str, value, side: str = "") -> dict[str, object]:
         if key in EPHEMERAL_LEFT_OUT and item.get("ephemeral") is True:
             skipped.add(ident)
             continue
+        inside = EPHEMERAL_LEFT_OUT_INSIDE.get(key)
+        if inside and isinstance(item.get(inside), list):
+            item = {**item, inside: [r for r in item[inside] if not (isinstance(r, dict) and r.get("ephemeral") is True)]}
         out[ident] = item
     return out
 
@@ -302,6 +315,17 @@ def _not_recorded(key: str, held: dict) -> dict[str, dict]:
             if isinstance(part, dict) and CUSTOM_RULES not in part}
 
 
+def _null_parts(key: str, held: dict) -> dict[str, dict]:
+    """The parts of a setting kept as a list of parts read in part (``PARTLY_READ``) that hold a field not read, as
+    each side's own file says by its null, whether or not the file lists a problem for it: a hand-edited file can null
+    a field and list none, and "neither read it" must never come out as "no change" (the review of slice 2b.16). A
+    problem the file does list, or the reason a field is absent from an earlier version's file, is said instead."""
+    fields = PARTLY_READ.get(key, ())
+    return {ident: {"reason_code": "unexpected", "reason": "the snapshot holds part of it as not read (null)"}
+            for ident, part in held.items()
+            if isinstance(part, dict) and any(_unread_field(part, name) for name in fields)}
+
+
 def _unread_field(part: dict, name: str) -> bool:
     """Whether an environment's field was not read: null, or (for the custom rules) absent."""
     return part.get(name) is None and (name in part or name == CUSTOM_RULES)
@@ -312,10 +336,10 @@ def _both_read(key: str, expected, live) -> tuple:
     the fields that either side did not read, the fields neither side read, and the fields only one side read,
     each with the side that did not ("expected" or "live"). A field only one side read is not compared and is
     never "no change": the caller lists it as not compared."""
-    if key != "environments" or not isinstance(expected, dict) or not isinstance(live, dict):
+    if key not in PARTLY_READ or not isinstance(expected, dict) or not isinstance(live, dict):
         return expected, live, [], []
     neither, one_side = [], []
-    for name in PARTLY_READ_FIELDS:
+    for name in PARTLY_READ[key]:
         missing = [side for side, part in (("expected", expected), ("live", live)) if _unread_field(part, name)]
         if len(missing) == 2:
             neither.append(name)
@@ -402,8 +426,10 @@ def compare(expected: dict, live: dict, expected_name: str = "", live_name: str 
         l_parts = {} if l_status == "not_applicable" else parts(key, ours.get("value"), our_side)
         e_problems, l_problems = _problem_keys(theirs), _problem_keys(ours)
         names = set(e_parts) | set(l_parts) | set(e_problems) | set(l_problems)
-        e_unknown = {**_branch_gaps(key, expected, names), **_not_recorded(key, e_parts), **e_problems}
-        l_unknown = {**_branch_gaps(key, live, names), **_not_recorded(key, l_parts), **l_problems}
+        e_unknown = {**_branch_gaps(key, expected, names), **_null_parts(key, e_parts), **_not_recorded(key, e_parts),
+                     **e_problems}
+        l_unknown = {**_branch_gaps(key, live, names), **_null_parts(key, l_parts), **_not_recorded(key, l_parts),
+                     **l_problems}
         for ident in sorted(set(e_parts) | set(l_parts) | set(e_unknown) | set(l_unknown)):
             what = label(key, ident, e_parts.get(ident), l_parts.get(ident))
             here = {"setting": key, "item": ident, "what": f"{setting.title}: {what}"}

@@ -237,6 +237,8 @@ class EvidenceTest(unittest.TestCase):
                     self.assertIn(entry["reason"], found.reason)
 
     def test_a_users_repository_is_not_met(self):
+        # A file may say so only of a repository a user owns (the review of slice 2b.16).
+        self.settings["repository"]["value"]["owner_type"] = "User"
         self.settings["hosted_runners"] = {"status": "not_applicable",
                                            "reason": "the repository belongs to a user, not an organisation"}
         self.assertEqual(self.verdict([[LARGER]]).verdict, "not met")

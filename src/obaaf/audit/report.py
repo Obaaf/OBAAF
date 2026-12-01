@@ -72,6 +72,31 @@ def _yes(value) -> str:
     return {True: "yes", False: "no"}.get(value, "not given")
 
 
+def _group_text(group: dict) -> str:
+    """One runner group of the organisation, for "What was read" (flagship slice 2b.16)."""
+    facts = [f"visibility {_token(group['visibility'], 20)}"]
+    if "this_repository" in group:
+        facts.append({True: "lists this repository", False: "does not list this repository"}.get(
+            group["this_repository"], "its repositories were not read"))
+    facts.append(f"public repositories: {_yes(group['allows_public_repositories'])}")
+    facts.append(f"only selected workflows: {_yes(group['restricted_to_workflows'])}")
+    if group["default"]:
+        facts.append("the default group")
+    if group["inherited"]:
+        facts.append("inherited from the enterprise")
+    runners = group["runners"]
+    if runners is None:
+        held = "runners not read"
+    elif not runners:
+        held = "no self-hosted runner"
+    else:
+        kept = [r["name"] for r in runners if r["ephemeral"] is not True]
+        held = (f"{_count(len(runners), 'self-hosted runner')}"
+                + (f", not known to be ephemeral: {_list(kept, 8)}" if kept else
+                   ", ephemeral" if len(runners) == 1 else ", each ephemeral"))
+    return f"{quoted(group['name'])} ({', '.join(facts)}): {held}"
+
+
 def _rule_text(rule: dict) -> str:
     parameters = rule.get("parameters") or {}
     kind = rule.get("type")
@@ -288,6 +313,11 @@ def _describe(key: str, value, settings: dict, whole: bool = True) -> list[str]:
                     "list)" if whole else "no larger runner was read"]
         return [f"{quoted(r['name'])} ({_token(r['platform'], 30) if r['platform'] else 'platform not given'})"
                 for r in value]
+    if key == "runner_groups":
+        if not value:
+            return ["no runner group of the organisation may reach this repository (groups that cannot are not listed)"
+                    if whole else "no runner group was read"]
+        return [_group_text(g) for g in value]
     if key == "collaborators":
         roles = ", ".join(f"{plain(n, 20)} {role}" for role, n in value["by_role"].items()
                           if n and role in ("admin", "maintain", "write", "triage", "read"))

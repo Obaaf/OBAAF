@@ -58,7 +58,8 @@
         "actions_policies": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/policy"}}}},
         "collaborators": {"$ref": "#/$defs/entry", "properties": {"value": {"$ref": "#/$defs/collaborators"}}},
         "self_hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner"}}}},
-        "hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/hosted_runner"}}}}
+        "hosted_runners": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/hosted_runner"}}}},
+        "runner_groups": {"$ref": "#/$defs/entry", "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/runner_group"}}}}
       }
     },
     "requests": {
@@ -354,7 +355,7 @@
       }
     },
     "runner": {
-      "description": "A self-hosted runner registered to the repository (since flagship slice 2b.10). ephemeral is null where GitHub did not say.",
+      "description": "A self-hosted runner registered to the repository (since flagship slice 2b.10), or in one of the organisation's runner groups (since flagship slice 2b.16). ephemeral is null where GitHub did not say.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "os", "ephemeral", "labels"],
@@ -381,6 +382,22 @@
       "properties": {
         "name": {"type": "string"},
         "platform": {"$ref": "#/$defs/text_or_null"}
+      }
+    },
+    "runner_group": {
+      "description": "A runner group of the repository's organisation that may reach the repository (since flagship slice 2b.16). this_repository is present only for a group whose visibility is selected: whether the repository is listed for it, null where the list could not be read. runners is null where they could not be read. A flag is null where GitHub did not give it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "visibility", "default", "inherited", "allows_public_repositories", "restricted_to_workflows", "runners"],
+      "properties": {
+        "name": {"type": "string"},
+        "visibility": {"type": "string"},
+        "default": {"$ref": "#/$defs/flag_or_null"},
+        "inherited": {"$ref": "#/$defs/flag_or_null"},
+        "allows_public_repositories": {"$ref": "#/$defs/flag_or_null"},
+        "restricted_to_workflows": {"$ref": "#/$defs/flag_or_null"},
+        "this_repository": {"$ref": "#/$defs/flag_or_null"},
+        "runners": {"oneOf": [{"type": "null"}, {"type": "array", "items": {"$ref": "#/$defs/runner"}}]}
       }
     },
     "problem": {

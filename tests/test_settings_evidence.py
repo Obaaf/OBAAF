@@ -267,7 +267,12 @@ class EvidenceTests(unittest.TestCase):
 
     def test_personal_repository_requires_observed_owner_type(self):
         self.settings["organization_secrets"] = {"status": "not_applicable", "reason": "personal repository"}
-        self.assertEqual(self.result().verdict, "cannot tell")
+        # Since the review of slice 2b.16 a file that says so of a repository not known to be a user's is not a
+        # usable snapshot at all, where the control was "cannot tell": the settings audit's rules would otherwise
+        # read it as "the organisation gives this repository no secret".
+        with self.assertRaises((snapshot.SnapshotError, snapshot.ReaderFault)) as raised:
+            self.result()
+        self.assertIn("only for a repository a user owns", str(raised.exception))
         self.settings["repository"]["value"]["owner_type"] = "User"
         self.assertEqual(self.result().verdict, "verified")
 

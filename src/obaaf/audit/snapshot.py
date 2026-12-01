@@ -19,13 +19,19 @@ MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024
 MAX_DEPTH = 40
 # The only settings that can fail to exist for a repository. Any other marked "not applicable" is a file
 # saying that something was looked at when it was not.
-MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets", "hosted_runners")
+MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets", "hosted_runners",
+                 "runner_groups")
 # Settings added to the list after the format's first version, each with the slice that added it. A file an
 # earlier version wrote has no entry for one of them, and is still read: ``load`` records the setting as not read
 # (``not_recorded``), so that nothing built on the file can take "not in the file" for "nothing there". Any other
 # setting must be present. The reader always writes every setting.
+# Settings that exist only for a repository an organisation owns. The reader marks them as not applying exactly when
+# the repository's owner is a user; a file that marks one so for any other repository (an organisation's, or one whose
+# owner is not known) would have the rules read "the organisation has none" (the review of slice 2b.16).
+ORGANISATION_ONLY = ("organization_secrets", "hosted_runners", "runner_groups")
 ADDED_LATER = ("self_hosted_runners",   # flagship slice 2b.10
-               "hosted_runners")        # flagship slice 2d.47
+               "hosted_runners",        # flagship slice 2d.47
+               "runner_groups")         # flagship slice 2b.16
 
 
 class SnapshotError(ValueError):
@@ -104,6 +110,15 @@ def problems(snapshot: object) -> list[str]:
                  and settings[key].get("status") == "not_applicable" and key not in MAY_NOT_APPLY]
         if wrong:
             return ["marked as not applicable, which these settings cannot be: " + ", ".join(wrong)]
+        repository = settings.get("repository")
+        owner = (repository.get("value") or {}).get("owner_type") if isinstance(repository, dict) and \
+            repository.get("status") == "read" and isinstance(repository.get("value"), dict) else None
+        if owner != "User":
+            wrong = [key for key in ORGANISATION_ONLY if isinstance(settings.get(key), dict)
+                     and settings[key].get("status") == "not_applicable"]
+            if wrong:
+                return ["marked as not applicable, though these settings are absent only for a repository a user "
+                        "owns, and this repository is not known to be one: " + ", ".join(wrong)]
     found = []
     for err in sorted(_validator().iter_errors(snapshot), key=lambda e: [str(p) for p in e.absolute_path]):
         where = "/".join(plain(p, 40) for p in err.absolute_path) or "(root)"
@@ -113,7 +128,40 @@ def problems(snapshot: object) -> list[str]:
             break
     if not found:
         found = [f"settings/{key}/value: {why}" for key, why in sorted(repeated(snapshot).items())]
+    if not found:
+        found = groups_out_of_place(snapshot)
     return found
+
+
+def groups_out_of_place(snapshot: dict) -> list[str]:
+    """The organisation's runner groups a file lists that the reader would never keep (flagship slice 2b.16, its
+    review): a group that cannot reach the repository, by :func:`settings.group_reaches`, which the report would list
+    as one that may; and `this_repository` on a group whose visibility is not `selected`, which says nothing GitHub
+    said. ``snapshot`` must already match the schema."""
+    from obaaf.audit.settings import group_reaches
+
+    entry = snapshot["settings"].get("runner_groups") or {}
+    if entry.get("status") not in ("read", "partial"):
+        return []
+    repository = snapshot["settings"]["repository"]
+    visibility = repository["value"].get("visibility") if repository.get("status") == "read" else None
+    named = {str(p.get("key")) for p in entry.get("problems") or [] if isinstance(p, dict)}
+    out = []
+    for group in entry.get("value") or []:
+        name = quoted(group["name"], 60)
+        if (group.get("runners") is None or ("this_repository" in group and group["this_repository"] is None)) \
+                and group["name"] not in named:
+            # The reader writes a null only beside a problem keyed by the group's name, and so marks the setting as
+            # read in part; without one, `--fail-on-unread` would pass a part not read (the second review).
+            out.append(f"settings/runner_groups/value: the group {name} holds a part as not read (null), and no "
+                       "problem names it")
+        elif "this_repository" in group and group["visibility"] != "selected":
+            out.append(f"settings/runner_groups/value: the group {name} says whether it lists this repository, "
+                       "which only a group whose visibility is selected does")
+        elif group_reaches(group, visibility) is False:
+            out.append(f"settings/runner_groups/value: the group {name} cannot reach this repository, and only groups "
+                       "that may are listed")
+    return out[:5]
 
 
 def repeated(snapshot: dict) -> dict[str, str]:
@@ -157,6 +205,16 @@ def repeated(snapshot: dict) -> dict[str, str]:
         twice = _first_twice(idents)
         if twice is not None:
             out[key] = f"{title}: two entries have the {field} {quoted(str(twice), 60)}"
+        elif key == "runner_groups":
+            # A group's runners are told apart by name too, as the reader and drift tell them apart (slice 2b.16).
+            for item in value or []:
+                runners = item.get("runners") if isinstance(item, dict) else None
+                twice = _first_twice(r["name"] for r in runners or []
+                                     if isinstance(r, dict) and isinstance(r.get("name"), str))
+                if twice is not None:
+                    out[key] = (f"{title}: two runners in the group {quoted(str(item.get('name')), 60)} have the "
+                                f"name {quoted(twice, 60)}")
+                    break
     return out
 
 

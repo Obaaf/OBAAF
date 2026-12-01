@@ -298,6 +298,7 @@ class NamedTwiceTest(unittest.TestCase):
     def test_unread_and_not_applicable_entries_are_not_looked_into(self):
         snap = copy.deepcopy(self.snap)
         snap["settings"]["hosted_runners"] = {"status": "not_applicable", "reason": "a user's repository"}
+        snap["settings"]["repository"]["value"]["owner_type"] = "User"   # only there (the review of slice 2b.16)
         self.assertEqual(snapshot_mod.problems(snap), [])
 
     def test_the_reader_with_a_doubled_secret_from_github_records_it_as_not_read(self):
