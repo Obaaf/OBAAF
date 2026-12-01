@@ -4,6 +4,15 @@ All notable changes to OBAAF. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### The settings audit reads the organisation's runner groups
+
+Slice 2b.16, #470 item 2; decision D-180, proposed. In a public repository of an organisation, `OBAAF-SET-014` said "cannot tell" whenever no job named a self-hosted runner and none was registered to the repository, because an organisation's runners reach a repository through a runner group and were not read. `obaaf audit` now reads `/orgs/{org}/actions/runner-groups` where the token may (GitHub's reference asks for the organisation's "Self-hosted runners" permission, read; with no token it is not asked for), keeps each group that may reach the repository, with its switches and its self-hosted runners, as the new setting `runner_groups`, and leaves the others out.
+
+- **`OBAAF-SET-014` can fail where it was "cannot tell".** A group that allows public repositories, reaches this one (`all`, or `selected` and listing it) and takes any workflow is a high finding when it holds a self-hosted runner, whether or not a job names one and whether or not the workflow files were read. A group that might reach the repository, takes only selected workflows, or whose runners were not read is "cannot tell" naming it.
+- **Snapshots.** A snapshot written before this is still read, with the groups not read (`not_recorded`). Every report counts 18 settings where it counted 17. `--fail-on-unread` needs the groups read too in an organisation's repository. An earlier `obaaf` refuses a snapshot this version writes.
+- **Drift.** Each kept group is a part, by name; ephemeral runners in it are left out.
+- **Not done:** `obaaf check --settings` does not use the groups, and how a group's selected workflows apply to a fork's pull request is not read, so such a group is "cannot tell". None of it has been seen live.
+
 ### `OBAAF-SET-007` reads which commit each event runs on, and counts filters by what they let through
 
 Slice 2b.15, #209 items 5 to 7; decision D-179, proposed. `OBAAF-SET-007` asks whether a required check reports on every pull request.

@@ -218,6 +218,34 @@ SETTINGS: tuple[Setting, ...] = (
             "GitHub shows this list only to an owner of the organisation, or to an app with the organisation's "
             "\"Administration\" permission. An owner can see the larger runners in the organisation's settings, "
             "under Actions, Runners."),
+    # Added by flagship slice 2b.16 (#470 item 2). Read from GitHub's REST reference "REST API endpoints for
+    # self-hosted runner groups" (https://docs.github.com/en/rest/actions/self-hosted-runner-groups, API version
+    # 2026-03-10, read on 2026-12-01 by a sub-agent of the session that wrote this): "List self-hosted runner
+    # groups for an organization" "Lists all self-hosted runner groups configured in an organization and inherited
+    # from an enterprise"; it needs the "Self-hosted runners" organization permission (read), or `admin:org` for a
+    # classic token, and nothing on the page says it can be read without a token. Its answer is {"total_count",
+    # "runner_groups": [...]}, each group with `id`, `name`, `visibility` (`selected`, `all` or `private`: "You can
+    # select all repositories, select individual repositories, or limit access to private repositories"),
+    # `default`, `inherited`, `allows_public_repositories` ("Whether the runner group can be used by `public`
+    # repositories", false unless set), `restricted_to_workflows` ("the runner group will be restricted to running
+    # only the workflows specified in the `selected_workflows` array") and URLs. The page lists no endpoint under
+    # /repos/{owner}/{repo} for groups. "List repository access to a self-hosted runner group" answers
+    # {"total_count", "repositories": [...]} with full repository objects, and "List self-hosted runners in a group"
+    # answers {"total_count", "runners": [...]} in the shape of the repository's list (that part of the page was read
+    # only through a summary). The page on managing access with groups
+    # (https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/managing-access-to-
+    # self-hosted-runners-using-groups, read the same day) says: "By default, only private repositories can access
+    # runners in a runner group, but you can override this", and "If no group is specified during the registration
+    # process, runners are automatically added to the default group." None of it has been seen live.
+    Setting("runner_groups", "The organisation's runner groups that may reach this repository",
+            '"Self-hosted runners" organization permission (read)', False,
+            ("/orgs/{org}/actions/runner-groups", "/orgs/{org}/actions/runner-groups/{id}/repositories",
+             "/orgs/{org}/actions/runner-groups/{id}/runners"),
+            "whether a fork's pull request can name a self-hosted runner of the organisation through a runner group "
+            "this repository may use (group and runner names, systems and labels only)",
+            "GitHub shows the groups only to an owner of the organisation, or to an app with the organisation's "
+            "\"Self-hosted runners\" permission. An owner can see them in the organisation's settings, under "
+            "Actions, Runner groups."),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -836,6 +864,77 @@ class _Reader:
             return
         self.settings["hosted_runners"] = _read(_hosted_runners(answer.data))
 
+    # -- 18. the organisation's runner groups that may reach this repository (flagship slice 2b.16)
+    def read_runner_groups(self) -> None:
+        """Every runner group of the organisation that may reach this repository (:func:`group_reaches` is not
+        False), with whether this repository is among a `selected` group's repositories and the group's
+        self-hosted runners. A group that cannot reach it is left out, with its runners and its list of
+        repositories, which would only name other repositories. A part of a group that could not be read (its
+        repositories, or its runners) is null, with a problem keyed by the group's name, and the group is kept."""
+        setting = BY_KEY["runner_groups"]
+        if self.repository["owner_type"] == "User":
+            self.settings["runner_groups"] = _not_applicable("the repository belongs to a user, not an organisation")
+            return
+        if self._skip_without_token("runner_groups"):
+            return
+        org = f"/orgs/{_segment(self.repository['owner'])}/actions/runner-groups"
+        listing = self.client.get_all(org, key="runner_groups")
+        if not listing.ok:
+            self.settings["runner_groups"] = _failed(setting, listing)
+            return
+        groups = [_runner_group(_obj(item, "a runner group")) for item in listing.data]
+        names = [group["name"] for group, _ in groups]
+        if len(set(names)) != len(names):
+            # Drift and the report know a group by its name; two with one name would hide one of them.
+            raise Shape("two runner groups had the same name")
+        visibility = self.repository["visibility"]
+        value, problems = [], []
+        for group, ident in sorted(groups, key=lambda pair: pair[0]["name"]):
+            if group["visibility"] == "selected":
+                # Its list of repositories is asked for only where nothing else already keeps the group out (a
+                # group closed to public repositories, for a public one).
+                group["this_repository"] = None
+                if group_reaches(group, visibility) is False:
+                    continue
+                group["this_repository"] = self._this_repository_in(org, ident, group["name"], problems)
+            if group_reaches(group, visibility) is False:
+                continue
+            group["runners"] = self._group_runners(org, ident, group["name"], problems)
+            value.append(group)
+        self.settings["runner_groups"] = _partial(setting, value, problems) if problems else _read(value)
+
+    def _this_repository_in(self, org: str, ident: int, name: str, problems: list[dict]):
+        """Whether this repository is among a `selected` group's repositories: True or False, or None (with a
+        problem) when the list could not be read. Names are compared in any letter case, as GitHub compares them."""
+        what = f"which repositories may use runner group {quoted(name)}"
+        answer = self.client.get_all(f"{org}/{ident}/repositories", key="repositories")
+        if not answer.ok:
+            problems.append(_answer_problem(name, what, answer))
+            return None
+        try:
+            listed = {_text(_obj(item, "a repository of a runner group"), "full_name",
+                            "a repository of a runner group").casefold() for item in answer.data}
+        except Shape as exc:
+            problems.append(_problem(name, what, "unexpected",
+                                     f"the answer did not have the shape GitHub documents: {plain(exc)}"))
+            return None
+        return self.repository["full_name"].casefold() in listed
+
+    def _group_runners(self, org: str, ident: int, name: str, problems: list[dict]):
+        """A group's self-hosted runners as :func:`_runners` keeps them, or None (with a problem) when they could not
+        be read."""
+        what = f"the self-hosted runners in runner group {quoted(name)}"
+        answer = self.client.get_all(f"{org}/{ident}/runners", key="runners")
+        if not answer.ok:
+            problems.append(_answer_problem(name, what, answer))
+            return None
+        try:
+            return _runners(answer.data)
+        except Shape as exc:
+            problems.append(_problem(name, what, "unexpected",
+                                     f"the answer did not have the shape GitHub documents: {plain(exc)}"))
+            return None
+
     # -- everything
     def run(self) -> None:
         self._guarded("repository", self.read_repository)
@@ -863,6 +962,66 @@ class _Reader:
         self._guarded("collaborators", self.read_collaborators)
         self._guarded("self_hosted_runners", self.read_self_hosted_runners)
         self._guarded("hosted_runners", self.read_hosted_runners)
+        self._guarded("runner_groups", self.read_runner_groups)
+
+
+# The words GitHub's reference gives a runner group's `visibility` (flagship slice 2b.16).
+GROUP_VISIBILITIES = ("all", "selected", "private")
+
+
+def _runner_group(item: dict) -> tuple[dict, int]:
+    """One runner group of the organisation as the snapshot keeps it, and its id, which is used only to ask for
+    its repositories and runners and is not kept (the name identifies it, as a runner's does). Kept: the name,
+    `visibility` (as GitHub gives it; a word the reference does not list is kept, and no rule reads it as giving or
+    refusing access), whether it is the default group and whether it is inherited from an enterprise, and the two
+    switches that narrow who may use it, `allows_public_repositories` and `restricted_to_workflows`, each null
+    where GitHub did not give it. Left out: the list of selected workflows, which names other repositories'
+    files, and the URLs."""
+    what = "a runner group"
+    return ({"name": _text(item, "name", what),
+             "visibility": _text(item, "visibility", what),
+             "default": _flag(item, "default", what, optional=True),
+             "inherited": _flag(item, "inherited", what, optional=True),
+             "allows_public_repositories": _flag(item, "allows_public_repositories", what, optional=True),
+             "restricted_to_workflows": _flag(item, "restricted_to_workflows", what, optional=True)},
+            _number(item, "id", what))
+
+
+def group_reaches(group: dict, visibility: str | None):
+    """Whether a runner group's runners may run this repository's jobs, from what the group and the repository
+    say: True, False, or None where that is not known. ``visibility`` is the repository's (`public`, `private` or
+    `internal`, or None). What GitHub's reference establishes, and only that:
+
+    - a group that does not allow public repositories (`allows_public_repositories` false) does not reach a public
+      one ("Whether the runner group can be used by public repositories");
+    - `selected` reaches only the repositories listed for it (``this_repository``);
+    - `private` reaches private repositories and not public ones ("limit access to private repositories");
+    - `all` reaches every repository of the organisation, a public one only where the first point allows it.
+
+    Not known, and so None: a `visibility` word the reference does not list, `allows_public_repositories` not
+    given for a public repository, a `selected` group whose repositories could not be read, an `internal`
+    repository and a `private` group (the reference does not say whether "private" takes in internal ones), and a
+    repository whose visibility is not known. ``restricted_to_workflows`` is not weighed here: a group that reaches
+    the repository may still take only some of its workflows, which the rule weighs."""
+    allowed = group.get("allows_public_repositories")
+    kind = group.get("visibility")
+    answers = []
+    if visibility == "public":
+        answers.append(allowed if isinstance(allowed, bool) else None)
+    elif visibility not in ("private", "internal"):
+        answers.append(None)
+    if kind == "all":
+        answers.append(True)
+    elif kind == "selected":
+        listed = group.get("this_repository")
+        answers.append(listed if isinstance(listed, bool) else None)
+    elif kind == "private":
+        answers.append(True if visibility == "private" else False if visibility == "public" else None)
+    else:
+        answers.append(None)
+    if False in answers:
+        return False
+    return None if None in answers else True
 
 
 def _runners(items: list) -> list[dict]:

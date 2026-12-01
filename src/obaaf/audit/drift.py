@@ -68,8 +68,14 @@ SHAPES: dict[str, tuple] = {
     # Each of the organisation's larger runners is a part, known by its name (flagship slice 2d.47): a runner added,
     # removed or moved to another platform is drift.
     "hosted_runners": ("list", "name", "larger runner"),
+    # Each of the organisation's runner groups that may reach the repository is a part, known by its name (flagship
+    # slice 2b.16): a group added (one that now reaches the repository), removed, or with other switches or other
+    # runners is drift. Inside a group, ephemeral runners are left out, as for the repository's own runners.
+    "runner_groups": ("list", "name", "runner group"),
 }
 EPHEMERAL_LEFT_OUT = ("self_hosted_runners",)
+# Settings whose parts each hold a list of runners, under this field, from which ephemeral runners are left out.
+EPHEMERAL_LEFT_OUT_INSIDE = {"runner_groups": "runners"}
 # Inside a part, a list of objects is matched element by element when every element carries these fields
 # and no two share them, so that a change reads as "rules[pull_request].parameters...", not as one rule
 # removed and another added. The first that fits is used; a list that none fits is compared as a multiset.
@@ -83,6 +89,10 @@ SIMPLE = re.compile(r"[A-Za-z0-9_-]{1,60}\Z")
 # environment of a snapshot taken by an earlier version, which did not read them; that environment counts as
 # read only in part on that side.
 PARTLY_READ_FIELDS = ("branch_policies", CUSTOM_RULES)
+# The same for each setting kept as a list of parts that may be read only in part. A runner group's repositories
+# and runners (slice 2b.16) are null where their answer failed; `this_repository` is absent where it does not apply
+# (a group whose visibility is not `selected`), which is not "not read".
+PARTLY_READ = {"environments": PARTLY_READ_FIELDS, "runner_groups": ("this_repository", "runners")}
 NOT_RECORDED = {"reason_code": "not_recorded",
                 "reason": "this snapshot was taken by a version of obaaf that did not read custom deployment "
                           "protection rules"}
@@ -261,6 +271,9 @@ def parts(key: str, value, side: str = "") -> dict[str, object]:
         if key in EPHEMERAL_LEFT_OUT and item.get("ephemeral") is True:
             skipped.add(ident)
             continue
+        inside = EPHEMERAL_LEFT_OUT_INSIDE.get(key)
+        if inside and isinstance(item.get(inside), list):
+            item = {**item, inside: [r for r in item[inside] if not (isinstance(r, dict) and r.get("ephemeral") is True)]}
         out[ident] = item
     return out
 
@@ -312,10 +325,10 @@ def _both_read(key: str, expected, live) -> tuple:
     the fields that either side did not read, the fields neither side read, and the fields only one side read,
     each with the side that did not ("expected" or "live"). A field only one side read is not compared and is
     never "no change": the caller lists it as not compared."""
-    if key != "environments" or not isinstance(expected, dict) or not isinstance(live, dict):
+    if key not in PARTLY_READ or not isinstance(expected, dict) or not isinstance(live, dict):
         return expected, live, [], []
     neither, one_side = [], []
-    for name in PARTLY_READ_FIELDS:
+    for name in PARTLY_READ[key]:
         missing = [side for side, part in (("expected", expected), ("live", live)) if _unread_field(part, name)]
         if len(missing) == 2:
             neither.append(name)

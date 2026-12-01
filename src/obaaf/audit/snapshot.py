@@ -19,13 +19,15 @@ MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024
 MAX_DEPTH = 40
 # The only settings that can fail to exist for a repository. Any other marked "not applicable" is a file
 # saying that something was looked at when it was not.
-MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets", "hosted_runners")
+MAY_NOT_APPLY = ("ruleset_bypass_actors", "environment_secrets", "organization_secrets", "hosted_runners",
+                 "runner_groups")
 # Settings added to the list after the format's first version, each with the slice that added it. A file an
 # earlier version wrote has no entry for one of them, and is still read: ``load`` records the setting as not read
 # (``not_recorded``), so that nothing built on the file can take "not in the file" for "nothing there". Any other
 # setting must be present. The reader always writes every setting.
 ADDED_LATER = ("self_hosted_runners",   # flagship slice 2b.10
-               "hosted_runners")        # flagship slice 2d.47
+               "hosted_runners",        # flagship slice 2d.47
+               "runner_groups")         # flagship slice 2b.16
 
 
 class SnapshotError(ValueError):
@@ -157,6 +159,16 @@ def repeated(snapshot: dict) -> dict[str, str]:
         twice = _first_twice(idents)
         if twice is not None:
             out[key] = f"{title}: two entries have the {field} {quoted(str(twice), 60)}"
+        elif key == "runner_groups":
+            # A group's runners are told apart by name too, as the reader and drift tell them apart (slice 2b.16).
+            for item in value or []:
+                runners = item.get("runners") if isinstance(item, dict) else None
+                twice = _first_twice(r["name"] for r in runners or []
+                                     if isinstance(r, dict) and isinstance(r.get("name"), str))
+                if twice is not None:
+                    out[key] = (f"{title}: two runners in the group {quoted(str(item.get('name')), 60)} have the "
+                                f"name {quoted(twice, 60)}")
+                    break
     return out
 
 
